@@ -5,7 +5,6 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_ABSTRACT_CHILD_ITERATOR_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_ABSTRACT_CHILD_ITERATOR_H_
 
-#include <optional>
 #include <vector>
 
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
@@ -153,14 +152,11 @@ std::vector<Die> DwarfAbstractChildIteratorBase<Die>::Collect(const Die& die, in
   // The abstract origin can have its own abstract origin, so its children are merged first.
   std::vector<Die> base = Collect(origin, depth - 1, get_origin);
 
-  // The offsets of the DIEs that the children of this DIE reference.
-  std::vector<std::optional<uint64_t>> own_origins;
+  // Keep the origin DIEs because offsets can coincide across sections.
+  std::vector<Die> own_origins;
   own_origins.reserve(own.size());
-  for (const Die& child : own) {
-    Die child_origin = get_origin(child);
-    own_origins.push_back(child_origin.is_valid() ? std::optional<uint64_t>(child_origin.offset())
-                                                  : std::nullopt);
-  }
+  for (const Die& child : own)
+    own_origins.push_back(get_origin(child));
 
   std::vector<Die> result;
   result.reserve(base.size() + own.size());
@@ -170,7 +166,7 @@ std::vector<Die> DwarfAbstractChildIteratorBase<Die>::Collect(const Die& die, in
     // trees are small, so a linear search is fast enough.
     size_t found = own.size();
     for (size_t i = 0; i < own.size(); i++) {
-      if (!used[i] && own_origins[i] == base_child.offset()) {
+      if (!used[i] && own_origins[i].is_valid() && own_origins[i] == base_child) {
         found = i;
         break;
       }

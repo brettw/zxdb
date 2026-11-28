@@ -6,6 +6,11 @@
 
 #include <gtest/gtest.h>
 
+#include "src/developer/debug/zxdb/symbols/dwarf/dwarf_section_builder.h"
+#include "src/developer/debug/zxdb/symbols/dwarf_attr.h"
+#include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
+#include "src/developer/debug/zxdb/symbols/dwarf_form.h"
+
 namespace zxdb {
 
 namespace {
@@ -274,6 +279,67 @@ TEST(DwarfAbstractChildIterator, SelfOrigin) {
   die.abstract_origin() = die;
 
   EXPECT_EQ(std::vector<uint64_t>({100, 101}), ChildOffsets(die));
+}
+
+TEST(DwarfAbstractChildIterator, SameOffsetInDifferentSections) {
+  constexpr uint64_t kSignature = 0x1234;
+  constexpr uint64_t kTypeOffset = 24;  // DWARF 4 type unit header and one root abbreviation code.
+  constexpr auto kOrigin = static_cast<uint64_t>(DwarfAttr::kAbstractOrigin);
+  const AbbrevTable::AttributeSpec name[] = {
+      {static_cast<uint64_t>(DwarfAttr::kName), static_cast<uint64_t>(DwarfForm::kString)}};
+  const AbbrevTable::AttributeSpec function_origin[] = {
+      {kOrigin, static_cast<uint64_t>(DwarfForm::kRef4)}};
+  const AbbrevTable::AttributeSpec type_origin[] = {
+      {kOrigin, static_cast<uint64_t>(DwarfForm::kRefSig8)}};
+  std::vector<uint8_t> abbrev, info, types;
+  DwarfSectionBuilder table(abbrev, Endian::kLittle);
+  table.AbbrevDeclaration(1, static_cast<uint64_t>(DwarfTag::kCompileUnit), true);
+  table.AbbrevDeclaration(2, static_cast<uint64_t>(DwarfTag::kSubprogram), true, name);
+  table.AbbrevDeclaration(3, static_cast<uint64_t>(DwarfTag::kFormalParameter), false);
+  table.AbbrevDeclaration(4, static_cast<uint64_t>(DwarfTag::kSubprogram), true, function_origin);
+  table.AbbrevDeclaration(5, static_cast<uint64_t>(DwarfTag::kStructureType), false, type_origin);
+  table.AbbrevDeclaration(6, static_cast<uint64_t>(DwarfTag::kTypeUnit), true);
+  table.AbbrevDeclaration(7, static_cast<uint64_t>(DwarfTag::kStructureType), false);
+  table.EndAbbrevTable();
+
+  DwarfSectionBuilder cu(info, Endian::kLittle);
+  auto compile_unit = cu.BeginUnit({.version = 4});
+  cu.Uleb(1);
+  const size_t function_offset = info.size();
+  cu.Uleb(2);
+  cu.CString("inline_fun");  // Places the abstract parameter at kTypeOffset in .debug_info.
+  cu.Uleb(3);
+  cu.Uleb(0);
+  cu.Uleb(4);
+  cu.Offset(function_offset, 4);
+  cu.Uleb(5);
+  cu.Fixed(kSignature, 8);
+  cu.Uleb(0);
+  cu.Uleb(0);
+  cu.EndUnit(compile_unit);
+
+  DwarfSectionBuilder tu(types, Endian::kLittle);
+  auto type_unit = tu.BeginUnit({.section = UnitSection::kTypes,
+                                 .version = 4,
+                                 .type_signature = kSignature,
+                                 .type_offset = kTypeOffset});
+  tu.Uleb(6);
+  tu.Uleb(7);
+  tu.Uleb(0);
+  tu.EndUnit(type_unit);
+
+  DwarfBinary binary(DwarfSections{.info = info, .abbrev = abbrev, .types = types});
+  DwarfDie abstract = binary.GetDieAtOffset(DwarfDieRef::Main(function_offset), false);
+  DwarfDie concrete = abstract.sibling();
+  DwarfDie parameter = abstract.first_child();
+  DwarfDie local_type = concrete.first_child();
+  ASSERT_EQ(parameter.ref(), DwarfDieRef::Main(kTypeOffset));
+  ASSERT_EQ(local_type.abstract_origin().ref(), DwarfDieRef::Type(kTypeOffset));
+
+  DwarfAbstractChildIterator merged(concrete,
+                                    [](const DwarfDie& die) { return die.abstract_origin(); });
+  EXPECT_EQ(std::vector<DwarfDie>({parameter, local_type}),
+            std::vector<DwarfDie>(merged.begin(), merged.end()));
 }
 
 }  // namespace zxdb
