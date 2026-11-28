@@ -306,8 +306,9 @@ debugger. Expected values come from the encoded bytes or the DWARF standard.
 File fixtures use `DwarfBinary::Load()`. They cover zlib and zstd
 compression, a separate debug file and stripped library, and a `.dwo` file.
 Small synthetic ELF files cover the first code address and recovery from
-malformed compression headers. The package and skeleton-link tests build
-their sections in memory.
+malformed compression headers. Package and skeleton-link tests use both in-memory sections
+and compiler-generated split units. The [fixture inventory](test_data/README.md#fixture-inventory)
+lists the compiler variants and their tests.
 
 Run these commands to build and test `zxdb/symbols`:
 

@@ -16,3 +16,5 @@ struct TypeUnitOuter {
 };
 
 TypeUnitOuter type_unit_outer;
+
+int TypeUnitValue() { return type_unit_outer.inner.a; }

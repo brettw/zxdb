@@ -1,0 +1,112 @@
+// Copyright 2026 Brett Wilson. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include <sys/resource.h>
+
+#include <cinttypes>
+#include <ctime>
+#include <filesystem>
+#include <iostream>
+
+#include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
+#include "src/developer/debug/zxdb/symbols/function.h"
+#include "src/developer/debug/zxdb/symbols/module_indexer.h"
+#include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
+
+namespace {
+
+using namespace zxdb;
+
+struct Counts {
+  uint64_t functions = 0;
+  uint64_t ranges = 0;
+  uint64_t checksum = 14695981039346656037ULL;
+
+  void Mix(uint64_t value) { checksum = (checksum ^ value) * 1099511628211ULL; }
+
+  void Add(uint64_t offset, const Function& function) {
+    ++functions;
+    Mix(offset);
+    Mix(static_cast<uint64_t>(function.tag()));
+    const auto& name = function.GetAssignedName();
+    Mix(name.size());
+    for (unsigned char c : name)
+      Mix(c);
+    ranges += function.code_ranges().size();
+    Mix(function.code_ranges().size());
+    for (const auto& range : function.code_ranges()) {
+      Mix(range.begin());
+      Mix(range.end());
+    }
+  }
+};
+
+Err Decode(DwarfBinary& binary, bool is_dwo, Counts& counts) {
+  uint32_t units = is_dwo ? binary.GetDWOUnitCount() : binary.GetNormalUnitCount();
+  for (uint32_t i = 0; i < units; ++i) {
+    auto unit = binary.GetUnitAtIndex(UnitIndex(is_dwo, i));
+    for (const auto& die : unit->GetDies()) {
+      if (die.tag() != DwarfTag::kSubprogram && die.tag() != DwarfTag::kInlinedSubroutine)
+        continue;
+      auto symbol = binary.GetSymbolFactory()->CreateSymbol(die.ref());
+      auto* function = symbol->As<Function>();
+      if (!function)
+        return Err("Could not decode function at offset %" PRIu64 " in %s.", die.offset(),
+                   binary.GetName().c_str());
+      counts.Add(die.offset(), *function);
+    }
+    unit->ClearDieCache();
+  }
+  return Err();
+}
+
+double CpuMilliseconds() { return 1000.0 * std::clock() / CLOCKS_PER_SEC; }
+
+Err Measure(const std::filesystem::path& input) {
+  auto build_dir = input.parent_path().string();
+  double start = CpuMilliseconds();
+  TestSymbolModule setup(input.string(), "");
+  if (Err err = setup.Init(build_dir, false); err.has_error())
+    return err;
+  double loaded = CpuMilliseconds();
+  auto* module = setup.symbols();
+  auto& binary = *module->binary();
+  auto indexed = IndexModule(module->GetWeakPtr(), binary, build_dir, nullptr);
+  double indexed_at = CpuMilliseconds();
+
+  Counts counts;
+  if (Err err = Decode(binary, false, counts); err.has_error())
+    return err;
+  for (const auto& dwo : indexed.dwo_info) {
+    if (!dwo)
+      return Err("Missing DWO for %s.", input.c_str());
+    if (Err err = Decode(*dwo->binary(), true, counts); err.has_error())
+      return err;
+  }
+  double decoded = CpuMilliseconds();
+  counts.Mix(counts.functions);
+  counts.Mix(counts.ranges);
+  rusage usage;
+  if (getrusage(RUSAGE_SELF, &usage) != 0)
+    return Err("Could not read peak RSS.");
+  std::cout << "load_ms=" << loaded - start << " index_ms=" << indexed_at - loaded
+            << " decode_ms=" << decoded - indexed_at << " peak_mib=" << usage.ru_maxrss / 1024.0
+            << " dwos=" << indexed.dwo_info.size() << " functions=" << counts.functions
+            << " ranges=" << counts.ranges << " checksum=" << counts.checksum << '\n';
+  return Err();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc > 2) {
+    std::cerr << "Usage: " << argv[0] << " [binary]\n";
+    return 1;
+  }
+  if (auto err = Measure(argc == 2 ? argv[1] : ZXDB_INDEX_BENCHMARK_BINARY); err.has_error()) {
+    std::cerr << err.msg() << '\n';
+    return 1;
+  }
+  return 0;
+}

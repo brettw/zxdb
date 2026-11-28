@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "src/developer/debug/zxdb/symbols/compile_unit.h"
+#include "src/developer/debug/zxdb/symbols/dwarf/data_reader.h"
 #include "src/developer/debug/zxdb/symbols/dwarf/dwarf_section_builder.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die_decoder.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_form.h"
@@ -684,6 +685,25 @@ TEST_P(DwarfPackageTest, LeavesDuplicateSkeletonIdsUnlinked) {
 
 INSTANTIATE_TEST_SUITE_P(Dwarf4And5, DwarfPackageTest, testing::Values(4, 5));
 
+// readelf -wi lists each type's signature and unit-relative Type Offset. In these DWARF32
+// fixtures the offset is a four-byte field after the eight-byte signature (DWARF 4 and 5,
+// section 7.5.1). Its value depends on the size of the DIEs that precede the definition.
+void CheckGccTypeSignature(DwarfBinary& binary, DwarfDieRef start, uint64_t signature,
+                           const char* type_name) {
+  bool version4 = start.section() == DwarfDieRef::Section::kType;
+  const auto& sections = binary.GetSections();
+  DataReader header(version4 ? sections.types : sections.info, sections.endian);
+  header.Seek(start.offset() + (version4 ? 11 : 12));  // Start of the DWARF32 type signature.
+  EXPECT_EQ(signature, header.Fixed(8));
+  auto type_offset = header.Fixed(4);
+  ASSERT_TRUE(header.ok());
+  auto die = binary.GetDieForSignature(signature, false);
+  ASSERT_TRUE(die);
+  EXPECT_EQ(start + type_offset, die.ref());
+  EXPECT_EQ(DwarfTag::kStructureType, die.tag());
+  EXPECT_STREQ(type_name, die.short_name());
+}
+
 }  // namespace
 
 TEST(DwarfBinary, Dwarf4TypeUnits) {
@@ -710,19 +730,22 @@ TEST(DwarfBinary, Dwarf4TypeUnits) {
   ASSERT_TRUE(second_type);
   EXPECT_EQ(0u, info->GetOffset());
   EXPECT_EQ(0u, first_type->GetOffset());
-  EXPECT_EQ(0x5du, second_type->GetOffset());
+  DataReader types(binary.GetSections().types, binary.GetSections().endian);
+  uint64_t second_offset = 4 + types.Fixed(4);  // First DWARF32 initial length and its payload.
+  ASSERT_TRUE(types.ok());
+  EXPECT_EQ(second_offset, second_type->GetOffset());
   EXPECT_EQ(DwarfDieRef::Main(0), info->GetDieRef());
   EXPECT_EQ(DwarfDieRef::Type(0), first_type->GetDieRef());
-  EXPECT_EQ(DwarfDieRef::Type(0x5d), second_type->GetDieRef());
+  EXPECT_EQ(DwarfDieRef::Type(second_offset), second_type->GetDieRef());
 
   DwarfDie root = first_type->GetUnitDie();
   ASSERT_TRUE(root);
   EXPECT_EQ(DwarfDieRef::Type(root.offset()), root.ref());
   EXPECT_EQ(root, binary.GetDieAtOffset(root.ref(), false));
 
-  // TypeUnitOuter is at 0x0 + 0x25, and TypeUnitInner is at 0x5d + 0x25.
-  EXPECT_EQ(DwarfDieRef::Type(0x25), binary.GetDieForSignature(0xde3dca152f8e7c98, false).ref());
-  EXPECT_EQ(DwarfDieRef::Type(0x82), binary.GetDieForSignature(0xc9382c36fccd19d7, false).ref());
+  CheckGccTypeSignature(binary, DwarfDieRef::Type(0), 0xde3dca152f8e7c98, "TypeUnitOuter");
+  CheckGccTypeSignature(binary, DwarfDieRef::Type(second_offset), 0xc9382c36fccd19d7,
+                        "TypeUnitInner");
   EXPECT_FALSE(binary.GetDieForSignature(0, false));  // Absent from the fixture.
 }
 
@@ -739,15 +762,23 @@ TEST(DwarfBinary, Dwarf5TypeUnits) {
   // in .debug_info. It gives the unit offsets and the signatures and Type Offsets for
   // TypeUnitOuter and TypeUnitInner, defined in test_data/type_unit/type_unit_fixture.cc.
   // The section-relative DIE offset is the unit offset plus the Type Offset.
-  constexpr uint64_t kUnitOffsets[] = {0x0, 0x5e, 0xa5};
+  DataReader info(binary.GetSections().info, binary.GetSections().endian);
   ASSERT_EQ(3u, binary.GetNormalUnitCount());
   uint32_t compile_count = 0;
   uint32_t type_count = 0;
   for (uint32_t i = 0; i < binary.GetNormalUnitCount(); ++i) {
     auto unit = binary.GetUnitAtIndex(UnitIndex(false, i));
     ASSERT_TRUE(unit);
-    EXPECT_EQ(kUnitOffsets[i], unit->GetOffset());
-    EXPECT_EQ(DwarfDieRef::Main(kUnitOffsets[i]), unit->GetDieRef());
+    auto start = DwarfDieRef::Main(info.offset());
+    EXPECT_EQ(start.offset(), unit->GetOffset());
+    EXPECT_EQ(start, unit->GetDieRef());
+    if (i == 0)
+      CheckGccTypeSignature(binary, start, 0xde3dca152f8e7c98, "TypeUnitOuter");
+    else if (i == 1)
+      CheckGccTypeSignature(binary, start, 0xc9382c36fccd19d7, "TypeUnitInner");
+    auto length = info.Fixed(4);
+    info.Skip(length);
+    ASSERT_TRUE(info.ok());
     auto tag = unit->GetUnitDie().tag();
     compile_count += tag == DwarfTag::kCompileUnit;
     type_count += tag == DwarfTag::kTypeUnit;
@@ -755,9 +786,7 @@ TEST(DwarfBinary, Dwarf5TypeUnits) {
   EXPECT_EQ(1u, compile_count);
   EXPECT_EQ(2u, type_count);
 
-  // TypeUnitOuter is at 0x0 + 0x26, and TypeUnitInner is at 0x5e + 0x26.
-  EXPECT_EQ(DwarfDieRef::Main(0x26), binary.GetDieForSignature(0xde3dca152f8e7c98, false).ref());
-  EXPECT_EQ(DwarfDieRef::Main(0x84), binary.GetDieForSignature(0xc9382c36fccd19d7, false).ref());
+  EXPECT_EQ(0u, info.remaining());
   EXPECT_FALSE(binary.GetDieForSignature(0, false));  // Absent from the fixture.
 }
 

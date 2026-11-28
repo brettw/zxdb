@@ -12,3 +12,5 @@ struct LineTableSplitPoint {
 };
 
 int LineTableSplitSum(LineTableSplitPoint point) { return point.x + point.y; }
+
+LineTableSplitPoint split_point;

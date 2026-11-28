@@ -696,16 +696,22 @@ TEST(DwarfSymbolFactory, TypeUnitReference) {
 
     const Collection* outer = var->type().Get()->As<Collection>();
     ASSERT_TRUE(outer);
+    // type_unit_fixture.cc puts a four-byte inner struct before an aligned x86-64 pointer.
+    // readelf -sW gives the independently linked address of the global.
+    EXPECT_EQ(binary.GetELFSymbols().at("type_unit_outer").value, locs[0].address());
+    EXPECT_EQ(16u, outer->byte_size());
     EXPECT_EQ("TypeUnitOuter", outer->GetFullName());
     ASSERT_EQ(2u, outer->data_members().size());
 
     const DataMember* inner = outer->data_members()[0].Get()->As<DataMember>();
     ASSERT_TRUE(inner);
+    EXPECT_EQ(0u, inner->member_location());
     EXPECT_EQ("inner", inner->GetAssignedName());
     EXPECT_EQ("TypeUnitInner", inner->type().Get()->GetFullName());
 
     const DataMember* ptr = outer->data_members()[1].Get()->As<DataMember>();
     ASSERT_TRUE(ptr);
+    EXPECT_EQ(8u, ptr->member_location());
     EXPECT_EQ("ptr", ptr->GetAssignedName());
     EXPECT_EQ("TypeUnitInner*", ptr->type().Get()->GetFullName());
   }
@@ -799,7 +805,10 @@ TEST(DwarfSymbolFactory, SpecificationOfType) {
   ASSERT_TRUE(inner);
   EXPECT_EQ("Outer::Inner", inner->GetFullName());
   EXPECT_EQ(4u, inner->byte_size());
-  EXPECT_EQ(1u, inner->data_members().size());
+  ASSERT_EQ(1u, inner->data_members().size());
+  auto member = inner->data_members().front().Get()->As<DataMember>();
+  ASSERT_TRUE(member);
+  EXPECT_EQ(0u, member->member_location());  // .Lmember_x in specification_fixture.s.
 }
 
 TEST(DwarfSymbolFactory, SpecificationThroughAbstractOrigin) {
@@ -902,7 +911,10 @@ TEST(DwarfSymbolFactory, StaticMemberDefinition) {
   EXPECT_EQ("Outer::kStatic", var->GetFullName());
   EXPECT_TRUE(var->is_external());
   EXPECT_EQ("int", var->type().Get()->GetFullName());
-  EXPECT_FALSE(var->location().is_null());
+  // .Ldef_static encodes DW_OP_addr followed by the little-endian address 0x2000.
+  ASSERT_TRUE(var->location().default_expr());
+  EXPECT_EQ(std::vector<uint8_t>({DwarfOp::kAddr, 0, 0x20, 0, 0, 0, 0, 0, 0}),
+            var->location().default_expr()->data());
 }
 
 TEST(DwarfSymbolFactory, LowHighPcFromDifferentDies) {
@@ -1064,6 +1076,18 @@ TEST(DwarfSymbolFactory, VariantDiscriminants) {
     }
     return result;
   };
+
+  // .Lsmall_tag is the i8 discriminant at offset zero in the two-byte Small struct.
+  auto small_symbol = fixture.UnitChild(0, 19);
+  auto small = small_symbol->As<Collection>();
+  ASSERT_TRUE(small);
+  EXPECT_EQ(2u, small->byte_size());
+  auto part = small->variant_part().Get()->As<VariantPart>();
+  ASSERT_TRUE(part);
+  auto tag = part->discriminant().Get()->As<DataMember>();
+  ASSERT_TRUE(tag);
+  EXPECT_EQ("tag", tag->GetAssignedName());
+  EXPECT_EQ(0u, tag->member_location());
 
   // i8: sdata -1, data2 0x00ff, data1 2, and the default.
   EXPECT_EQ(std::vector<int64_t>({0xff, 0xff, 2, -1}), discriminants(19));

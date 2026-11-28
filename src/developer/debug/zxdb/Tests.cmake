@@ -231,6 +231,7 @@ add_executable(zxdb_tests
   symbols/dwarf_die_unittest.cc
   symbols/dwarf_die_ref_unittest.cc
   symbols/dwarf_expr_eval_unittest.cc
+  symbols/dwarf_fixture_unittest.cc
   symbols/dwarf_form_unittest.cc
   symbols/dwarf_lang_unittest.cc
   symbols/dwarf_location_unittest.cc
@@ -283,6 +284,11 @@ set(ZXDB_INDEX_BENCHMARK_BINARY "" CACHE FILEPATH "Optional binary for the symbo
 if(ZXDB_INDEX_BENCHMARK_BINARY)
   target_compile_definitions(zxdb_tests PRIVATE
     ZXDB_INDEX_BENCHMARK_BINARY="${ZXDB_INDEX_BENCHMARK_BINARY}")
+  add_executable(zxdb_symbol_benchmark symbols/symbol_benchmark.cc symbols/test_symbol_module.cc)
+  target_link_libraries(zxdb_symbol_benchmark PRIVATE zxdb_symbols)
+  target_compile_definitions(zxdb_symbol_benchmark PRIVATE
+    ZXDB_INDEX_BENCHMARK_BINARY="${ZXDB_INDEX_BENCHMARK_BINARY}")
+  set_target_properties(zxdb_symbol_benchmark PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 endif()
 
 add_library(zxdb_symbol_test SHARED
@@ -493,6 +499,20 @@ zxdb_add_gnu_split_fixture(clang_split4 "${CMAKE_CXX_COMPILER}" -fbasic-block-se
 if(ZXDB_GXX)
   zxdb_add_gnu_split_fixture(gcc_split4 "${ZXDB_GXX}")
 endif()
+
+# Both GNU and LLVM packagers support the GNU DWARF 4 format. Two contributions
+# exercise section-relative offsets in the second CU.
+find_program(ZXDB_DWP NAMES llvm-dwp dwp HINTS "${LLVM_TOOLS_BINARY_DIR}")
+if(ZXDB_DWP)
+  set(package "${line_table_split_dir}/clang_split4.dwp")
+  add_custom_command(
+    OUTPUT "${package}"
+    COMMAND "${ZXDB_DWP}" clang_split4_first.dwo clang_split4.dwo -o "${package}"
+    DEPENDS "${line_table_split_dir}/clang_split4_first.dwo" "${line_table_split_dir}/clang_split4.dwo"
+    WORKING_DIRECTORY "${line_table_split_dir}"
+    VERBATIM)
+  list(APPEND line_table_fixture_outputs "${package}")
+endif()
 add_custom_target(zxdb_line_table_fixtures DEPENDS ${line_table_fixture_outputs})
 add_dependencies(zxdb_tests zxdb_line_table_fixtures)
 
@@ -507,6 +527,25 @@ foreach(file IN ITEMS test_example_minidump.dmp test_example_minidump_new_cvreco
   configure_file("client/${file}" "${data_dir}/${file}" COPYONLY)
 endforeach()
 configure_file(client/test_dummy_file "${data_dir}/fake_home/.fuchsia/debug/googleapi_auth" COPYONLY)
+
+# Link just the Rust fixture's code and DWARF, without the standard library or startup objects.
+find_program(ZXDB_RUSTC NAMES rustc)
+if(ZXDB_RUSTC)
+  set(rust_source "${CMAKE_CURRENT_SOURCE_DIR}/symbols/test_data/rust/rust_fixture.rs")
+  set(rust_dir "${data_dir}/rust")
+  add_custom_command(
+    OUTPUT "${rust_dir}/rust_fixture.so"
+    BYPRODUCTS "${rust_dir}/rust_fixture.o"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${rust_dir}"
+    COMMAND "${ZXDB_RUSTC}" --crate-type=lib --emit=obj -g
+      --remap-path-prefix "${PROJECT_SOURCE_DIR}=../.." -o "${rust_dir}/rust_fixture.o" "${rust_source}"
+    COMMAND "${CMAKE_CXX_COMPILER}" -shared -nostdlib -o "${rust_dir}/rust_fixture.so"
+      "${rust_dir}/rust_fixture.o"
+    DEPENDS "${rust_source}"
+    VERBATIM)
+  add_custom_target(zxdb_rust_fixture DEPENDS "${rust_dir}/rust_fixture.so")
+  add_dependencies(zxdb_tests zxdb_rust_fixture)
+endif()
 
 include(GoogleTest)
 # This optional Rust fixture is distributed separately by upstream CIPD.

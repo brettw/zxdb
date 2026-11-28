@@ -5,8 +5,40 @@ This is used for the symbol parsing tests.
 There are two flavors of tests. Some build the symbol test and run on that, expecting to find
 certain symbol patterns.
 
-Tests that rely heaving on the binary layout use the checked-in version to avoid compiler and
+Tests that rely heavily on the binary layout use the checked-in version to avoid compiler and
 platform variations.
+
+## Fixture inventory
+
+Paths are relative to the test data directory beside `zxdb_tests`. The compiler
+matrix uses the same source so tests can check the same symbols at different
+optimization levels and DWARF widths. The shared checks are in
+`dwarf_fixture_unittest.cc`. The last column also names existing tests that
+cover a fixture's specific behavior.
+
+| Variant | Fixture | Characterization tests |
+| --- | --- | --- |
+| Checked-in Clang DWARF 5 | `libsymbol_test_so.targetso`, its stripped companion `libsymbol_test_so_stripped.targetso`, and its copy at `build_id/.build-id/9e/b335ffa35de20c.debug` | `SymbolLibrary.Symbols`, `Index.IndexDump`, `ModuleSymbols` line and global lookups, `BuildIDIndex.IndexBuildIdDir` |
+| Clang DWARF 5, zstd, `.debug_names` | `libzxdb_symbol_test.targetso` | `SymbolLibrary.Symbols`, `DwarfBinary.ZstdCompressedSections`, `DwarfDebugNamesTest.LookupBuiltBinary`, `ModuleSymbols.ResolveGlobalVariableExprloc` |
+| Stripped program with separate zlib DWARF 5 and `.debug_names` | `elf_sections/symbols.so` and `symbols.debug` | `SymbolLibrary.Symbols`, `DwarfBinary.SeparateDebugFile` |
+| Clang DWARF 4, DWARF 5, DWARF64 | `line_table/{clang_dwarf4,clang_dwarf4_lld_tombstone,clang_dwarf5_gc,clang_dwarf64}.so` | `LineTableFixture.Symbols`, `LineProgramBinary.FixtureSourceLines` and `StrippedCode` |
+| GCC DWARF 4 and 5 | `line_table/{gcc_dwarf4_gc,gcc_dwarf5}.so` | Same line-table matrix |
+| Checked-in GCC split DWARF 5 | `fission/fission`, `main.dwo`, `other.dwo` | `DwarfFixture.CheckedInFission`, `Index.IndexDwo`, `ModuleSymbols.FissionAddress`, `FunctionAddressMap.SeparateDwoUsesSkeletonAddresses` |
+| Clang split DWARF 5 with a type unit | `line_table_split/clang_split.{so,dwo}`, also copied to `line_table/clang_split.dwo` | `DwarfFixture.SplitTypeUnit`, `ModuleSymbols.SplitCompileUnitForAddress`, `LineProgramBinary.DwoTypeUnitLineTable` |
+| Clang and GCC GNU split DWARF 4 | `line_table_split/{clang_split4,gcc_split4}`, each with `.so`, `.dwo`, and `_first.dwo` | `GnuSplitFixture.CompilationUnits`, `GnuSplitDwarf.ResolveFunctionAndVariable` |
+| Two-CU GNU DWARF 4 package | `line_table_split/clang_split4.dwp` with the linked Clang skeletons | `GnuSplitFixture.CompilationUnits/package` |
+| GCC DWARF 4 and 5 type units | `type_unit/gcc_dwarf{4,5}.so` | `DwarfBinary.Dwarf4TypeUnits` and `Dwarf5TypeUnits`, `DwarfSymbolFactory.TypeUnitReference`, `DwarfFixture.TypeUnitFunctions` |
+| Rust | `rust/rust_fixture.so` | `DwarfFixture.Rust` |
+| Clang optimized inline parameters and indexed low PCs | `inline_params/clang_inline_params.so`, `addrx_offset/clang_addrx_offset.so` | `DwarfFixture.InlineParameters` and `AddrxOffset`, `DwarfSymbolFactory.InlinedParameterOrder` and `AddrxOffsetLowPc` |
+| Clang from IR, with and without `.debug_names` | `function_names/{Dwarf,Disable}.so` | `DwarfFixture.FunctionNames`, `PermissiveInputLocation.AlternateFunctionNames` |
+| Hand-written DWARF 5 | `specification/specification.so`, `data_forms/data_forms.so`, `function_address/function_address.so` | `DwarfFixture.AssemblyUnits`, `DwarfSymbolFactory` specification and data-form tests, `FunctionAddressMap.InlinesAndCrossingRanges` |
+| Optional upstream Rust async binary | `rust_symbol_test.targetexe` (CIPD) | `ModuleSymbols.ResolveLineInputLocation_Await` |
+
+The GCC, LLD, Rust compiler, and packager cases run when those tools are
+available. The checked-in fission sources contain functions and scalar types.
+The IR and assembly fixtures exercise only the DIEs their sources define.
+`small_test_file.elf` supplies a build ID for `BuildIDIndex` tests and has
+no DWARF units.
 
 ## To generate the binaries
 
@@ -19,8 +51,8 @@ platform variations.
 
 # Rust symbol data
 
-Rust specific symbols are too large to check into the git tree, so they are uploaded to cipd. These
-will be downloaded with the default Fuchsia jiri configuration, unlike the large tests below.
+The build compiles the small standalone Rust fixture when rustc is available.
+The default Fuchsia jiri configuration downloads the larger upstream async fixture from CIPD.
 
 # Large tests
 

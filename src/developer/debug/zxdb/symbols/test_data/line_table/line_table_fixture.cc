@@ -38,3 +38,10 @@ int LineTableFixtureEntry(int x) {
   sum += static_cast<int>(LineTableFixtureSum(dvalues, 2));
   return sum + Loop(x) + LineTableFixtureVirtual(x);
 }
+
+// Keep a variable and its type in all builds, including those linked with --gc-sections.
+struct FixturePoint {
+  int x;
+  int y;
+};
+__attribute__((visibility("default"))) FixturePoint fixture_point;
