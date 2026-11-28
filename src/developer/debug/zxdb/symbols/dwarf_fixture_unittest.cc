@@ -15,12 +15,12 @@
 #include "src/developer/debug/zxdb/symbols/dwarf_debug_names.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_op.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_test_util.h"
-#include "src/developer/debug/zxdb/symbols/dwo_info.h"
 #include "src/developer/debug/zxdb/symbols/function.h"
 #include "src/developer/debug/zxdb/symbols/input_location.h"
 #include "src/developer/debug/zxdb/symbols/line_details.h"
 #include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
 #include "src/developer/debug/zxdb/symbols/variable.h"
+#include "src/lib/files/scoped_temp_dir.h"
 
 namespace zxdb {
 namespace {
@@ -235,24 +235,30 @@ TEST_P(GnuSplitFixture, CompilationUnits) {
   if ((packaged && !std::filesystem::exists(package)) ||
       (name == "gcc_split4" && !std::filesystem::exists(dir + name + ".so")))
     GTEST_SKIP() << "Optional packager or compiler unavailable.";
-  TestSymbolModule setup(dir + name + ".so", "");
-  ASSERT_TRUE(setup.Init(dir, false).ok());
+  files::ScopedTempDir temp;
+  auto program = temp.path() + "/program";
+  ASSERT_TRUE(std::filesystem::copy_file(dir + name + ".so", program));
+  if (packaged)
+    ASSERT_TRUE(std::filesystem::copy_file(package, program + ".dwp"));
+  TestSymbolModule setup(program, "");
+  ASSERT_TRUE(setup.Init(dir).ok());
   auto& module = *setup.symbols();
   auto& binary = *module.binary();
   CheckInfoUnits(binary, 2);
-  Index skeletons;
-  skeletons.CreateIndex(binary, IndexNode::SymbolRef::kMainBinary);
-  const auto& refs = skeletons.dwo_refs();
-  ASSERT_EQ(2u, refs.size());
+  DwarfBinary* first_binary = nullptr;
   // The linker and packager both receive line_table_fixture.cc first and gnu_split.cc second.
-  // Open the named file with each skeleton, so the package exercises both sets of contributions.
   for (uint32_t i = 0; i < 2; ++i) {
     SCOPED_TRACE(i);
-    DwoInfo companion(refs[i], module.GetWeakPtr());
-    auto err = companion.Load(packaged ? package : dir + refs[i].dwo_name, "");
-    ASSERT_TRUE(err.ok()) << err.msg();
-    auto& split = *companion.binary();
-    auto unit = companion.GetCompileUnit();
+    auto linkage = i == 0 ? "_Z23LineTableFixtureVirtuali" : "split_function";
+    auto found = module.GetDwarfUnitForAddress(SymbolContext::ForRelativeAddresses(),
+                                               binary.GetELFSymbols().at(linkage).value);
+    ASSERT_TRUE(found);
+    auto unit = *found.details_unit;
+    auto& split = *unit.GetBinary();
+    if (i == 0)
+      first_binary = &split;
+    else if (packaged)
+      EXPECT_EQ(first_binary, &split);
     EXPECT_EQ(UnitIndex(true, packaged ? i : 0), unit.GetUnitIndex());
     if (!packaged || i == 0)
       CheckInfoUnits(split, packaged ? 2 : 1, true);
@@ -265,7 +271,7 @@ TEST_P(GnuSplitFixture, CompilationUnits) {
       // this CU's skeleton, then check the result against split_value in readelf -sW.
       auto die = GetFirstDieOfTagAndName(unit, DwarfTag::kVariable, "split_value");
       ASSERT_TRUE(die);
-      auto sym = companion.symbol_factory()->CreateSymbol(die.ref());
+      auto sym = split.GetSymbolFactory()->CreateSymbol(die.ref());
       auto var = sym->As<Variable>();
       ASSERT_TRUE(var);
       auto expr = var->location().default_expr();
@@ -275,7 +281,7 @@ TEST_P(GnuSplitFixture, CompilationUnits) {
       auto index = bytes.Uleb();
       ASSERT_TRUE(bytes.ok());
       EXPECT_EQ(0u, bytes.remaining());
-      auto context = split.GetUnitContext(die, split.GetSymbolFactory()->GetSkeletonUnit());
+      auto context = split.GetUnitContext(die);
       ASSERT_TRUE(context);
       EXPECT_EQ(binary.GetELFSymbols().at("split_value").value,
                 context.value()->ReadAddress(index));
@@ -294,6 +300,95 @@ TEST_P(GnuSplitFixture, CompilationUnits) {
 INSTANTIATE_TEST_SUITE_P(DwarfFixture, GnuSplitFixture,
                          testing::Values("clang_split4", "gcc_split4", "package"),
                          [](const auto& info) { return info.param; });
+
+// The ELF symbols give the linked function addresses independently of split DWARF.
+void CheckIndexedFunction(ModuleSymbolsImpl& module, const char* name, const char* linkage,
+                          const std::string& companion) {
+  SCOPED_TRACE(name);
+  auto id = Identifier(name);
+  auto refs = module.GetIndex().FindExact(id);
+  ASSERT_EQ(1u, refs.size());
+  auto indexed = module.IndexSymbolRefToSymbol(refs.front());
+  auto function = indexed.Get()->As<Function>();
+  ASSERT_TRUE(function);
+  auto address = module.binary()->GetELFSymbols().at(linkage).value;
+  const auto& ranges = function->code_ranges();
+  ASSERT_FALSE(ranges.empty());
+  EXPECT_EQ(address, ranges[0].begin());
+  auto context = SymbolContext::ForRelativeAddresses();
+  for (const auto& input : {InputLocation(id), InputLocation(address)}) {
+    auto found = module.ResolveInputLocation(context, input);
+    ASSERT_EQ(1u, found.size());
+    EXPECT_EQ(address, found.front().address());
+    auto fn = found.front().symbol().Get()->As<Function>();
+    ASSERT_TRUE(fn);
+    EXPECT_EQ(name, fn->GetAssignedName());
+    auto unit = fn->GetDwarfUnit();
+    ASSERT_TRUE(unit);
+    EXPECT_TRUE(std::filesystem::equivalent(companion, unit->GetBinary()->GetName()));
+  }
+}
+
+TEST(DwarfFixture, DiscoverPackage) {
+  const auto dir = TestSymbolModule::GetTestDataDir() + "line_table_split/";
+  if (!std::filesystem::exists(dir + "clang_split4.dwp"))
+    GTEST_SKIP() << "Optional packager unavailable.";
+  files::ScopedTempDir temp;
+  auto program = temp.path() + "/program.so";
+  files::ScopedTempDir debug_dir;
+  auto debug = debug_dir.path() + "/symbols.debug";
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "clang_split4.so", program));
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "clang_split4.debug", debug));
+  auto package = program + ".dwp";
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "clang_split4.dwp", package));
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "partial.dwp", debug + ".dwp"));
+
+  // Both candidates exist, and neither individual DWO is in the lookup directory.
+  {
+    TestSymbolModule setup(debug, program);
+    ASSERT_TRUE(setup.Init(temp.path()).ok());
+    CheckIndexedFunction(*setup.symbols(), "LineTableFixtureVirtual",
+                         "_Z23LineTableFixtureVirtuali", package);
+    CheckIndexedFunction(*setup.symbols(), "split_function", "split_function", package);
+    CheckGlobal(*setup.symbols(), "split_value", "split_value");
+  }
+
+  // The package beside the debug file contains only the second CU, at package offset zero.
+  ASSERT_TRUE(std::filesystem::remove(package));
+  auto individual = temp.path() + "/clang_split4_first.dwo";
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "clang_split4_first.dwo", individual));
+  TestSymbolModule setup(debug, program);
+  ASSERT_TRUE(setup.Init(temp.path()).ok());
+  CheckIndexedFunction(*setup.symbols(), "LineTableFixtureVirtual", "_Z23LineTableFixtureVirtuali",
+                       individual);
+  CheckIndexedFunction(*setup.symbols(), "split_function", "split_function", debug + ".dwp");
+}
+
+TEST(DwarfFixture, DiscoverPackageWithTypeUnit) {
+  const auto dir = TestSymbolModule::GetTestDataDir();
+  if (!std::filesystem::exists(dir + "line_table/clang_split.dwp"))
+    GTEST_SKIP() << "Optional LLVM packager unavailable.";
+  files::ScopedTempDir temp;
+  auto program = temp.path() + "/library.so";
+  auto package = temp.path() + "/library.dwp";
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "line_table_split/clang_split.so", program));
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "line_table/clang_split.dwp", package));
+  TestSymbolModule setup(program, "");
+  ASSERT_TRUE(setup.Init(temp.path()).ok());
+  CheckIndexedFunction(*setup.symbols(), "LineTableSplitSum",
+                       "_Z17LineTableSplitSum19LineTableSplitPoint", package);
+  CheckGlobal(*setup.symbols(), "split_point", "split_point");
+  // The definition of the two-int struct in line_table_split.cc is in the split type unit.
+  auto refs = setup.symbols()->GetIndex().FindExact(Identifier("LineTableSplitPoint"));
+  ASSERT_EQ(1u, refs.size());
+  auto symbol = setup.symbols()->IndexSymbolRefToSymbol(refs.front());
+  auto type = symbol.Get()->As<Collection>();
+  ASSERT_TRUE(type);
+  EXPECT_EQ(8u, type->byte_size());
+  auto unit = type->GetDwarfUnit();
+  ASSERT_TRUE(unit);
+  EXPECT_EQ(DwarfTag::kTypeUnit, unit->GetUnitDie().tag());
+}
 
 TEST(DwarfFixture, CheckedInFission) {
   const auto dir = TestSymbolModule::GetTestDataDir() + "fission/";

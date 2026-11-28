@@ -27,7 +27,6 @@ add_library(zxdb_symbols STATIC
   dwarf_symbol_factory.cc
   dwarf_tag.cc
   dwarf_unit.cc
-  dwo_info.cc
   elf_symbol.cc
   elf_symbol_record.cc
   enumeration.cc

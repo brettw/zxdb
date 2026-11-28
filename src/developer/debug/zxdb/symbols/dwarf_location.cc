@@ -129,8 +129,7 @@ VariableLocation DecodeDwarf5LocationReference(const UnitContext& context, const
 }  // namespace
 
 VariableLocation DecodeVariableLocation(const DwarfBinary& binary, const DwarfDie& die,
-                                        const FormValue& form, const UncachedLazySymbol& source,
-                                        UnitContextSource skeleton) {
+                                        const FormValue& form, const UncachedLazySymbol& source) {
   if (form.form_class == FormValue::Class::kBlock ||
       form.form_class == FormValue::Class::kExprloc) {
     // These forms are both a block of data which is interpreted as a DWARF expression. There is no
@@ -140,7 +139,7 @@ VariableLocation DecodeVariableLocation(const DwarfBinary& binary, const DwarfDi
     return VariableLocation(DwarfExpr(std::vector<uint8_t>(block.begin(), block.end()), source));
   }
 
-  auto context = binary.GetUnitContext(die, skeleton);
+  auto context = binary.GetUnitContext(die);
   if (!context)
     return {};
   if (die.unit_header().version < 5)

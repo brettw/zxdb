@@ -22,9 +22,8 @@
 
 namespace zxdb {
 
-DwarfDieDecoder::DwarfDieDecoder(const DwarfBinary& binary, std::span<const DwarfAttr> attributes,
-                                 UnitContextSource address_table)
-    : binary_(binary), address_table_(address_table), attributes_(attributes) {
+DwarfDieDecoder::DwarfDieDecoder(const DwarfBinary& binary, std::span<const DwarfAttr> attributes)
+    : binary_(binary), attributes_(attributes) {
   FX_CHECK(attributes_.size() <= kMaxAttributes);
 }
 
@@ -131,39 +130,29 @@ std::optional<uint64_t> DwarfDieDecoder::DecodeAddress(const AttributeValue& val
   std::optional<uint64_t> address;
   if (value.form.form == DwarfForm::kAddr) {
     address = std::get<uint64_t>(value.form.value);
-  } else {
-    // An explicitly supplied address table takes precedence over the unit's table. A DWO
-    // without an explicit provider uses its linked skeleton, when present.
-    auto context = address_table_.binary
-                       ? address_table_.binary->GetUnitContext(address_table_.index)
-                       : GetAttributeUnitContext(value);
-    if (context)
-      address = context.value()->ResolveAddress(value.form);
+  } else if (auto context = binary_.GetUnitContext(value.die())) {
+    address = context.value()->ResolveAddress(value.form);
   }
   if (address == kTombstone)
     return std::nullopt;
   return address;
 }
 
-UnitContextResult DwarfDieDecoder::GetAttributeUnitContext(const AttributeValue& value) const {
-  return binary_.GetUnitContext(value.die(), address_table_);
-}
-
 std::optional<const char*> DwarfDieDecoder::GetCString(DwarfAttr attribute) const {
   if (const AttributeValue* value = GetValue(attribute))
-    return DecodeString(binary_, value->die(), value->form, address_table_);
+    return DecodeString(binary_, value->die(), value->form);
   return std::nullopt;
 }
 
 std::optional<const char*> DwarfDieDecoder::DecodeString(const DwarfBinary& binary,
-                                                         const DwarfDie& die, const FormValue& form,
-                                                         UnitContextSource address_table) {
+                                                         const DwarfDie& die,
+                                                         const FormValue& form) {
   if (form.form_class != FormValue::Class::kString)
     return std::nullopt;
   if (form.form == DwarfForm::kString)
     return std::get<std::string_view>(form.value).data();
 
-  if (auto context = binary.GetUnitContext(die, address_table)) {
+  if (auto context = binary.GetUnitContext(die)) {
     if (auto string = context.value()->ResolveString(form))
       return string->data();
   }
@@ -243,7 +232,7 @@ AddressRanges DwarfDieDecoder::GetCodeRanges() const {
   if (!offset)
     return {};
 
-  auto context = GetAttributeUnitContext(*value);
+  auto context = binary_.GetUnitContext(value->die());
   if (context.has_error())
     return {};
 

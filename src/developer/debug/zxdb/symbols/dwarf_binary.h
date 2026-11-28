@@ -46,7 +46,7 @@ namespace zxdb {
 class LineFileTable;
 
 // Represents one DWARF file or one set of in-memory sections. ModuleSymbols connects a
-// main binary to the separate .dwo files that its skeleton units reference.
+// main binary to its split DWARF files and their skeleton units.
 //
 // Call on the binary's owning thread except where noted.
 // The owner builds the unit context, line table, and function address map caches on demand.
@@ -76,12 +76,14 @@ class DwarfBinary final {
   ~DwarfBinary();
 
   // Loads ELF and DWARF data from the file.
-  Err Load(fxl::WeakPtr<DwarfSymbolFactory::Delegate> delegate,
-           DwarfSymbolFactory::FileType file_type);
+  Err Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::FileType file_type);
 
   // Returns the symbol file path.
   const std::string& GetName() const;
   const std::string& GetBuildID() const;
+
+  // The program path, or the symbol path when only one file was supplied.
+  const std::string& GetProgramName() const { return binary_name_.empty() ? name_ : binary_name_; }
 
   // Returns the symbol file's modification time.
   std::time_t GetModificationTime() const;
@@ -127,9 +129,21 @@ class DwarfBinary final {
   // within each section set.
   std::optional<DwarfUnit> GetUnitAtIndex(UnitIndex index);
 
-  // Finds the unique split compile unit for a skeleton. Without an ID, the DWO must have
-  // exactly one split compile unit.
-  ErrOr<UnitIndex> FindSplitCompileUnit(std::optional<uint64_t> dwo_id) const;
+  struct SplitUnits {
+    // Without an ID, only a file containing exactly one split compile unit matches.
+    ErrOr<UnitIndex> FindCompileUnit(std::optional<uint64_t> dwo_id) const;
+    std::vector<UnitIndex> type_units;
+
+   private:
+    friend class DwarfBinary;
+    std::multimap<std::optional<uint64_t>, UnitIndex> compile_units;
+  };
+  SplitUnits ReadSplitUnits() const;
+
+  // Link a split unit to the main binary before decoding its symbols. The main binary
+  // must outlive this binary. Once linked, context lookups use the skeleton's address table.
+  void SetSkeletonUnit(UnitIndex split, UnitContextSource skeleton);
+  UnitContextSource GetSkeletonUnit(UnitIndex split) const;
 
   // Finds the normal unit covering a module-relative address, if any.
   std::optional<DwarfUnit> UnitForRelativeAddress(uint64_t relative_address);
@@ -242,6 +256,7 @@ class DwarfBinary final {
   // Split unit order. Entries hold contributions, an error, or nullopt for an unpackaged unit.
   // An empty vector means every split unit is unpackaged.
   std::vector<PackageUnitResult> package_units_;
+  std::vector<UnitContextSource> external_skeletons_;
 
   // Serializes table builds and eviction across units, and protects the signature maps. A
   // table build can take the abbreviation cache lock while holding this lock.

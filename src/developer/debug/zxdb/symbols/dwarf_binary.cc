@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string_view>
@@ -294,10 +295,9 @@ bool DwarfBinary::HasBinary() const {
   return !binary_name_.empty() || (object_ && object_->ProbeHasProgramBits());
 }
 
-Err DwarfBinary::Load(fxl::WeakPtr<DwarfSymbolFactory::Delegate> delegate,
-                      DwarfSymbolFactory::FileType file_type) {
+Err DwarfBinary::Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::FileType file_type) {
   symbol_factory_ = fxl::MakeRefCounted<DwarfSymbolFactory>(weak_factory_.GetWeakPtr(),
-                                                            std::move(delegate), file_type);
+                                                            std::move(module), file_type);
 
   auto object = elflib::ElfLib::CreateMapped(name_);
   if (object.is_error())
@@ -445,11 +445,15 @@ std::optional<DwarfUnit> DwarfBinary::GetUnitAtIndex(UnitIndex index) {
   return DwarfUnit(*this, index);
 }
 
-ErrOr<UnitIndex> DwarfBinary::FindSplitCompileUnit(std::optional<uint64_t> dwo_id) const {
-  std::optional<UnitIndex> match;
-  for (uint32_t i = 0; i < info_dwo_units_.size(); ++i) {
+DwarfBinary::SplitUnits DwarfBinary::ReadSplitUnits() const {
+  SplitUnits units;
+  for (uint32_t i = 0; i < GetDWOUnitCount(); ++i) {
     UnitIndex index(true, i);
-    const UnitHeader& header = info_dwo_units_[i];
+    const UnitHeader& header = GetUnitHeader(index)->header;
+    if (header.is_type_unit()) {
+      units.type_units.push_back(index);
+      continue;
+    }
     auto id = header.dwo_id;
     if (header.version == 4) {
       // GNU split DWARF stores the unit tag and DWO ID in the root DIE.
@@ -464,16 +468,31 @@ ErrOr<UnitIndex> DwarfBinary::FindSplitCompileUnit(std::optional<uint64_t> dwo_i
       continue;
     }
 
-    // Preserve lookup for skeletons without an ID when there is only one candidate.
-    if (dwo_id && dwo_id != id)
-      continue;
-    if (match)
-      return Err("Multiple split compile units match the skeleton.");
-    match = index;
+    units.compile_units.emplace(id, index);
   }
-  if (!match)
+  return units;
+}
+
+ErrOr<UnitIndex> DwarfBinary::SplitUnits::FindCompileUnit(std::optional<uint64_t> dwo_id) const {
+  auto [begin, end] = dwo_id ? compile_units.equal_range(dwo_id)
+                             : std::pair(compile_units.begin(), compile_units.end());
+  if (begin == end)
     return Err("No split compile unit matches the skeleton.");
-  return *match;
+  if (std::next(begin) != end)
+    return Err("Multiple split compile units match the skeleton.");
+  return begin->second;
+}
+
+void DwarfBinary::SetSkeletonUnit(UnitIndex split, UnitContextSource skeleton) {
+  FX_DCHECK(split.is_dwo && split.index < GetDWOUnitCount());
+  if (external_skeletons_.empty())
+    external_skeletons_.resize(GetDWOUnitCount());
+  external_skeletons_[split.index] = skeleton;
+}
+
+UnitContextSource DwarfBinary::GetSkeletonUnit(UnitIndex split) const {
+  return split.is_dwo && split.index < external_skeletons_.size() ? external_skeletons_[split.index]
+                                                                  : UnitContextSource{};
 }
 
 std::optional<DwarfUnit> DwarfBinary::UnitForRelativeAddress(uint64_t relative_address) {
@@ -638,8 +657,11 @@ UnitContextResult DwarfBinary::GetUnitContext(UnitIndex index, UnitContextSource
   auto unit = GetUnitHeader(index);
   if (!unit)
     return Err("Unknown DWARF unit.");
-  if (index.is_dwo)
+  if (index.is_dwo) {
+    if (!skeleton.binary)
+      skeleton = GetSkeletonUnit(index);
     return unit_contexts_.GetSplit(*this, index, unit->header, unit->section, skeleton);
+  }
   return unit_contexts_.GetNormal(sections_, unit->header, unit->section);
 }
 
@@ -713,7 +735,7 @@ LazySymbol DwarfBinary::FunctionForRelativeAddress(UnitIndex index,
   auto& map = function_address_maps_[index.is_dwo][index.index];
   if (!map) {
     auto root = GetDieAtIndex(index, 0, DwarfDie::Load::kAllDies);
-    map.emplace(root, *this, symbol_factory_->GetSkeletonUnit());
+    map.emplace(root, *this);
   }
   if (auto offset = map->Lookup(relative_address))
     return symbol_factory_->MakeLazy(GetUnitRef(index, *offset));

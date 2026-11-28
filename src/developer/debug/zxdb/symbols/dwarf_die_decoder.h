@@ -16,7 +16,6 @@
 #include "src/developer/debug/zxdb/symbols/dwarf/form_value.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_attr.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
-#include "src/developer/debug/zxdb/symbols/unit_context_source.h"
 #include "src/lib/fxl/macros.h"
 
 namespace zxdb {
@@ -88,12 +87,7 @@ class DwarfDieDecoder {
 
   // The binary and attribute table must outlive this class. A static constexpr array is a good
   // attribute table.
-  //
-  // The address table unit, if given, gives the address table for the DW_FORM_addrx forms instead
-  // of the unit of each value. For a .dwo file, this is the skeleton unit in the main binary,
-  // because a .dwo unit has no address table of its own. It must also outlive this class.
-  DwarfDieDecoder(const DwarfBinary& binary, std::span<const DwarfAttr> attributes,
-                  UnitContextSource address_table = {});
+  DwarfDieDecoder(const DwarfBinary& binary, std::span<const DwarfAttr> attributes);
   ~DwarfDieDecoder();
 
   // Decodes one DIE. Returns true on success, false means the DIE was corrupt: an attribute has a
@@ -133,7 +127,7 @@ class DwarfDieDecoder {
   std::optional<int64_t> GetSignedConstant(DwarfAttr attribute) const;
 
   // Returns an address for any form of the address class. The DW_FORM_addrx forms are looked up in
-  // the address table (see the constructor). Returns nullopt for the tombstone value of all ones,
+  // the source unit's address table. Returns nullopt for the tombstone value of all ones,
   // which linkers write for removed code.
   std::optional<uint64_t> GetAddress(DwarfAttr attribute) const;
 
@@ -200,8 +194,7 @@ class DwarfDieDecoder {
                                                       std::span<const DwarfAttr> attrs);
 
   static std::optional<const char*> DecodeString(const DwarfBinary& binary, const DwarfDie& die,
-                                                 const FormValue& form,
-                                                 UnitContextSource address_table = {});
+                                                 const FormValue& form);
 
   // An empty set means that the pair describes no code. An empty optional means that there is
   // no usable pair.
@@ -227,15 +220,10 @@ class DwarfDieDecoder {
   static DwarfDie DecodeReference(const DwarfBinary& binary, const DwarfDie& die,
                                   const FormValue& form);
 
-  // Returns the unit context for a decoded attribute, including the skeleton for split DWARF.
-  UnitContextResult GetAttributeUnitContext(const AttributeValue& value) const;
-
   // Decodes a value of the address class. See GetAddress().
   std::optional<uint64_t> DecodeAddress(const AttributeValue& value) const;
 
   const DwarfBinary& binary_;
-  UnitContextSource address_table_;
-
   std::span<const DwarfAttr> attributes_;
 
   // The values of the last decoded DIE, with the same indices as attributes_. Decode() fills the

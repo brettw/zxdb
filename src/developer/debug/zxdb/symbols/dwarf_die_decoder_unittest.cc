@@ -76,7 +76,7 @@ constexpr int64_t kImplicitCount = 7;
 // And three more units:
 //
 //   DW_TAG_compile_unit "skeleton" with DW_AT_addr_base, like the skeleton unit of a .dwo file
-//   DW_TAG_compile_unit "dwo" without DW_AT_addr_base, like a .dwo unit
+//   DW_TAG_compile_unit "dwo" in .debug_info.dwo without DW_AT_addr_base
 //     DW_TAG_subprogram with addresses in the DW_FORM_addrx forms
 //   DW_TAG_compile_unit "corrupt"
 //     DW_TAG_variable whose DW_AT_location block ends past the end of the unit
@@ -86,7 +86,11 @@ class DwarfDieDecoderTest : public testing::Test {
     WriteAbbrevs();
     WriteInfo();
 
-    binary_.emplace(DwarfSections{.info = info_, .abbrev = abbrev_, .addr = addr_});
+    binary_.emplace(DwarfSections{.info = info_,
+                                  .abbrev = abbrev_,
+                                  .addr = addr_,
+                                  .info_dwo = info_dwo_,
+                                  .abbrev_dwo = abbrev_});
   }
 
   DwarfBinary& binary() { return *binary_; }
@@ -126,14 +130,12 @@ class DwarfDieDecoderTest : public testing::Test {
   uint64_t cycle_a_offset() const { return cycle_a_offset_; }
   uint64_t cycle_b_offset() const { return cycle_b_offset_; }
   uint64_t constants_offset() const { return constants_offset_; }
-  uint64_t addresses_offset() const { return addresses_offset_; }
   uint64_t corrupt_offset() const { return corrupt_offset_; }
 
   // Unit indices.
   static constexpr unsigned kSkeletonUnit = 1;
-  static constexpr unsigned kDwoUnit = 2;
-  static constexpr unsigned kCorruptUnit = 3;
-  static constexpr unsigned kAfterCorruptUnit = 4;
+  static constexpr unsigned kCorruptUnit = 2;
+  static constexpr unsigned kAfterCorruptUnit = 3;
 
  private:
   void AddAbbrev(uint8_t code, DwarfTag tag, bool has_children,
@@ -365,18 +367,18 @@ class DwarfDieDecoderTest : public testing::Test {
     writer_.Fixed(kAddrBase, 4);
     writer_.EndUnit(skeleton);
 
-    auto dwo = writer_.BeginUnit({});
-    writer_.Uleb(kCompileUnitAbbrev);
-    writer_.CString("dwo");
-    addresses_offset_ = NextOffset();
-    writer_.Uleb(kAddressesAbbrev);
-    info_.push_back(1);                    // DW_AT_low_pc is entry 1.
-    writer_.Uleb(0);                       // DW_AT_high_pc is entry 0...
-    writer_.Fixed(0x10, 4);                // ...plus 0x10.
-    writer_.Uleb(2);                       // DW_AT_entry_pc is the tombstone.
-    writer_.Fixed(0xffffffffffffffff, 8);  // DW_AT_call_return_pc too.
-    info_.push_back(0);                    // End of the unit children.
-    writer_.EndUnit(dwo);
+    DwarfSectionBuilder split(info_dwo_, Endian::kLittle);
+    auto dwo = split.BeginUnit({.unit_type = kUnitTypeSplitCompile});
+    split.Uleb(kCompileUnitAbbrev);
+    split.CString("dwo");
+    split.Uleb(kAddressesAbbrev);
+    split.Uleb(1);                       // DW_AT_low_pc is entry 1.
+    split.Uleb(0);                       // DW_AT_high_pc is entry 0...
+    split.Fixed(0x10, 4);                // ...plus 0x10.
+    split.Uleb(2);                       // DW_AT_entry_pc is the tombstone.
+    split.Fixed(0xffffffffffffffff, 8);  // DW_AT_call_return_pc too.
+    split.Uleb(0);                       // End of the unit children.
+    split.EndUnit(dwo);
   }
 
   void WriteCorruptUnit() {
@@ -400,6 +402,7 @@ class DwarfDieDecoderTest : public testing::Test {
 
   std::vector<uint8_t> abbrev_;
   std::vector<uint8_t> info_;
+  std::vector<uint8_t> info_dwo_;
   std::vector<uint8_t> addr_;
   DwarfSectionBuilder writer_{info_, Endian::kLittle};
 
@@ -421,7 +424,6 @@ class DwarfDieDecoderTest : public testing::Test {
   uint64_t cycle_a_offset_ = 0;
   uint64_t cycle_b_offset_ = 0;
   uint64_t constants_offset_ = 0;
-  uint64_t addresses_offset_ = 0;
   uint64_t corrupt_offset_ = 0;
 
   std::optional<DwarfBinary> binary_;
@@ -823,16 +825,18 @@ TEST_F(DwarfDieDecoderTest, ConstantAccessors) {
 TEST_F(DwarfDieDecoderTest, AddressTableUnit) {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kLowPc, DwarfAttr::kHighPc, DwarfAttr::kEntryPc,
                                          DwarfAttr::kCallReturnPc, DwarfAttr::kRanges};
-  DwarfDie die = GetDieInUnit(kDwoUnit, addresses_offset());
+  UnitIndex split(true, 0);
+  DwarfDie die = binary().GetUnitAtIndex(split)->GetUnitDie().first_child();
   ASSERT_TRUE(die);
 
-  // The unit of the DIE has no address table, like a .dwo unit.
+  // The split unit has no address table of its own.
   DwarfDieDecoder own_table(binary(), kAttrs);
   ASSERT_TRUE(own_table.Decode(die));
   EXPECT_EQ(std::nullopt, own_table.GetAddress(DwarfAttr::kLowPc));
 
   // With the address table of the skeleton unit, the indices resolve.
-  DwarfDieDecoder decoder(binary(), kAttrs, {&binary(), UnitIndex(false, kSkeletonUnit)});
+  binary().SetSkeletonUnit(split, {&binary(), UnitIndex(false, kSkeletonUnit)});
+  DwarfDieDecoder decoder(binary(), kAttrs);
   ASSERT_TRUE(decoder.Decode(die));
   EXPECT_EQ(0x6000u, decoder.GetAddress(DwarfAttr::kLowPc));
 
@@ -869,11 +873,17 @@ TEST_F(DwarfDieDecoderTest, LowHighPcRangeFallback) {
     for (uint64_t address : kRangeList)
       list.Address(address, address_size);
 
-    DwarfBinary input(DwarfSections{.info = info, .abbrev = abbrev, .ranges = ranges});
+    auto sections = binary().GetSections();
+    sections.ranges = ranges;
+    sections.info_dwo = info;
+    sections.abbrev_dwo = abbrev;
+    DwarfBinary input(sections);
+    UnitIndex split(true, 0);
+    input.SetSkeletonUnit(split, {&input, UnitIndex(false, kSkeletonUnit)});
     static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kLowPc, DwarfAttr::kHighPc,
                                            DwarfAttr::kRanges};
-    DwarfDieDecoder decoder(input, kAttrs, {&binary(), UnitIndex(false, kSkeletonUnit)});
-    ASSERT_TRUE(decoder.Decode(input.GetUnitAtIndex(UnitIndex(false, 0))->GetUnitDie()));
+    DwarfDieDecoder decoder(input, kAttrs);
+    ASSERT_TRUE(decoder.Decode(input.GetUnitAtIndex(split)->GetUnitDie()));
     EXPECT_EQ(expected, decoder.GetCodeRanges());
   };
 

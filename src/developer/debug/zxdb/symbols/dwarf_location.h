@@ -10,11 +10,11 @@
 #include <span>
 
 #include "src/developer/debug/zxdb/symbols/arch.h"
-#include "src/developer/debug/zxdb/symbols/unit_context_source.h"
 #include "src/developer/debug/zxdb/symbols/variable_location.h"
 
 namespace zxdb {
 
+class DwarfBinary;
 class DwarfDie;
 struct FormValue;
 
@@ -26,8 +26,7 @@ struct FormValue;
 //
 // On error this will return an empty VariableLocation.
 VariableLocation DecodeVariableLocation(const DwarfBinary& binary, const DwarfDie& die,
-                                        const FormValue& form, const UncachedLazySymbol& source,
-                                        UnitContextSource skeleton = {});
+                                        const FormValue& form, const UncachedLazySymbol& source);
 
 // Low-level decode for a DWARF 4 variable location description. The data should start at the
 // beginning of the location list to parse, and cover as much data as the location list could

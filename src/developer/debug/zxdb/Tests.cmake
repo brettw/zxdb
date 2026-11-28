@@ -511,6 +511,25 @@ if(ZXDB_DWP)
     DEPENDS "${line_table_split_dir}/clang_split4_first.dwo" "${line_table_split_dir}/clang_split4.dwo"
     WORKING_DIRECTORY "${line_table_split_dir}"
     VERBATIM)
+  # Only the second skeleton matches this package. Keep its debug file separate from the module.
+  set(partial "${line_table_split_dir}/partial.dwp")
+  set(separate_debug "${line_table_split_dir}/clang_split4.debug")
+  add_custom_command(
+    OUTPUT "${partial}" "${separate_debug}"
+    COMMAND "${ZXDB_DWP}" "${line_table_split_dir}/clang_split4.dwo" -o "${partial}"
+    COMMAND "${CMAKE_OBJCOPY}" --only-keep-debug "${line_table_split_dir}/clang_split4.so" "${separate_debug}"
+    DEPENDS "${line_table_split_dir}/clang_split4.dwo" "${line_table_split_dir}/clang_split4.so"
+    VERBATIM)
+  list(APPEND line_table_fixture_outputs "${package}" "${partial}" "${separate_debug}")
+endif()
+find_program(ZXDB_LLVM_DWP NAMES llvm-dwp HINTS "${LLVM_TOOLS_BINARY_DIR}")
+if(ZXDB_LLVM_DWP)
+  set(package "${line_table_fixture_dir}/clang_split.dwp")
+  add_custom_command(
+    OUTPUT "${package}"
+    COMMAND "${ZXDB_LLVM_DWP}" "${line_table_split_dir}/clang_split.dwo" -o "${package}"
+    DEPENDS "${line_table_split_dir}/clang_split.dwo"
+    VERBATIM)
   list(APPEND line_table_fixture_outputs "${package}")
 endif()
 add_custom_target(zxdb_line_table_fixtures DEPENDS ${line_table_fixture_outputs})

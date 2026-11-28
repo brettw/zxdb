@@ -87,10 +87,18 @@ Public headers expose these symbol classes, factories, and evaluators:
   or through cache eviction.
 - `DwarfUnit::FunctionForRelativeAddress()` uses the unit's
   `FunctionAddressMap` to find a function or inline instance.
-- For split DWARF, the index records the companion file from the skeleton.
-  It indexes the skeleton's line table and the companion's symbol DIEs.
-  Address and source line lookups use the companion's function map when
-  the companion is available.
+- For split DWARF, the module indexes the skeleton's line table and the split
+  unit's symbol DIEs. It first looks for `<program>.dwp`. With a separate
+  debug file it next tries `<debug-file>.dwp`. With a single file it replaces
+  the last extension, so `app.so` can use `app.so.dwp` or `app.dwp`.
+  This follows LLDB's local filename order. zxdb uses the paths from its
+  build ID index. LLDB also has symbol locator plugins and debug search paths.
+- The module opens the first package once. It matches compile units to
+  skeletons by DWO ID and indexes each match and each package type unit
+  once. A symbol reference's `dwo_index` selects the owning file in
+  `ModuleSymbolsImpl::dwos_`. All package entries share one index and
+  symbol factory. Address and source line lookup use a separate map from
+  each skeleton's unit index to its split compile unit.
 - The index scans each unit in table order. It uses parent indices to track
   scope and stores `DwarfDieRef` values so it can release the table after
   indexing.
@@ -206,13 +214,21 @@ Callers and implementations must preserve these invariants:
   contribution end. The unit context and DIE table use the same abbreviations.
   Each DIE table holds the abbreviations it needs through cache eviction.
 - Use `DwarfUnit`, unit contexts, line and file tables, and function address
-  maps on the binary's owning thread. Each DWO index worker owns its binary
-  until it passes the binary to the module. The worker selects the split
-  compile unit by the skeleton's DWO ID. A skeleton without an ID can use
-  the sole split compile unit. If the match is missing or ambiguous,
-  `DwoInfo::Load()` fails and `ModuleIndexer` logs "Can't load DWO binary ...".
-  This rejects a stale `.dwo`, as LLDB does. The DWO is neither loaded nor
-  indexed, and address lookup uses the skeleton alone.
+  maps on the binary's owning thread. The module thread indexes the package.
+  Each matched split compile unit records its own skeleton as the address
+  table provider. Package type units have their own contributions and can
+  be shared by multiple compile units.
+- If a package match is missing or ambiguous, zxdb logs one summary and
+  tries the affected skeletons' individual files. LLDB returns the package
+  as soon as it finds one. The fallback lets zxdb load a partially packaged
+  build. The individual path uses the skeleton's compilation directory and
+  DWO name, relative to the module's build directory when needed.
+  An individual file must match the skeleton's ID, or contain a sole split
+  compile unit if the skeleton has no ID. On failure, address lookup uses
+  the skeleton alone.
+- Each individual DWO worker owns its binary during indexing. It installs
+  the skeleton links after indexing, then transfers the binary to the module.
+  The main binary outlives all split binaries that borrow its sections.
 - Raw DIE and signature lookups can run from other threads. They use immutable
   unit lists and package abbreviation bounds computed at load time. One lock
   protects DIE table builds, eviction, and the signature maps. A table build

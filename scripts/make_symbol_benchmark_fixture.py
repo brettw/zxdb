@@ -4,11 +4,15 @@
 
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 
 parser = argparse.ArgumentParser(description="Build large-split.so and its 64 DWOs with Clang 19.")
 parser.add_argument("directory", type=Path, help="output directory")
-directory = parser.parse_args().directory
+parser.add_argument("--package", action="store_true",
+                    help="also create packaged/large-split.so and its .dwp")
+args = parser.parse_args()
+directory = args.directory
 directory.mkdir(parents=True, exist_ok=True)
 
 objects = []
@@ -38,3 +42,11 @@ inline __attribute__((always_inline)) unsigned mix(unsigned x, unsigned k) {
 
 subprocess.run(["clang++-19", "-shared", "-o", "large-split.so", *objects], cwd=directory,
                check=True)
+
+if args.package:
+    packaged = directory / "packaged"
+    packaged.mkdir(exist_ok=True)
+    shutil.copyfile(directory / "large-split.so", packaged / "large-split.so")
+    dwos = [Path(obj).with_suffix(".dwo") for obj in objects]
+    subprocess.run(["llvm-dwp-19", *dwos, "-o", "packaged/large-split.so.dwp"],
+                   cwd=directory, check=True)

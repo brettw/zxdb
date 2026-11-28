@@ -4,12 +4,11 @@
 
 #include "src/developer/debug/zxdb/symbols/module_indexer.h"
 
-#include <condition_variable>
+#include <algorithm>
 #include <filesystem>
 #include <mutex>
 
 #include "src/developer/debug/zxdb/common/worker_pool.h"
-#include "src/developer/debug/zxdb/symbols/compile_unit.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/index.h"
 
@@ -17,149 +16,141 @@ namespace zxdb {
 
 namespace {
 
-class ModuleIndexer {
- public:
-  ModuleIndexer(fxl::WeakPtr<ModuleSymbols> module_symbols, DwarfBinary& binary,
-                const std::string& build_dir, FunctionNameParser function_name_parser)
-      : weak_module_symbols_(std::move(module_symbols)),
-        binary_(binary),
-        build_dir_(build_dir),
-        function_name_parser_(function_name_parser),
-        index_(std::make_unique<Index>(function_name_parser)) {}
-
-  ModuleIndexerResult GetResult();
-
-  void IndexMainBinary();
-  void IndexDwos();
-
-  // Loads the DwoInfo (returning it on success) and adds the file's data to the index.
-  std::unique_ptr<DwoInfo> IndexOneDwo(size_t skeleton_index, const SkeletonUnit& skeleton);
-
- private:
-  std::string DwoPathForSkeleton(const SkeletonUnit& skeleton) const;
-
-  // State from constructor.
-  fxl::WeakPtr<ModuleSymbols> weak_module_symbols_;
-  DwarfBinary& binary_;
-  const std::string build_dir_;
-  const FunctionNameParser function_name_parser_;
-
-  std::mutex index_mutex_;
-  std::unique_ptr<Index> index_;  // Guarded by index_mutex_.
-
-  std::mutex state_mutex_;
-  ModuleIndexerResult::DwoInfoVector dwo_info_;  // Guarded by state_mutex_.
-};
-
-ModuleIndexerResult ModuleIndexer::GetResult() {
-  return ModuleIndexerResult(std::move(index_), std::move(dwo_info_));
+// Follow LLDB's local GetDwpSymbolFile search order. The program and separate symbol
+// file can be in different directories.
+std::filesystem::path FindPackage(const DwarfBinary& binary) {
+  std::filesystem::path symbols = binary.GetName();
+  std::filesystem::path program = binary.GetProgramName();
+  std::filesystem::path candidate = program.string() + ".dwp";
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(candidate, ec))
+    return candidate;
+  if (program.lexically_normal() != symbols.lexically_normal())
+    candidate = symbols.string() + ".dwp";
+  else if (program.has_extension())
+    candidate = program.replace_extension(".dwp");
+  else
+    return {};
+  return std::filesystem::is_regular_file(candidate, ec) ? candidate : std::filesystem::path();
 }
 
-void ModuleIndexer::IndexMainBinary() {
-  std::unique_lock<std::mutex> lock(index_mutex_);
-  index_->CreateIndex(binary_, IndexNode::SymbolRef::kMainBinary);
+std::unique_ptr<DwarfBinary> LoadCompanion(const std::filesystem::path& path,
+                                           fxl::WeakPtr<ModuleSymbols> module) {
+  auto binary = std::make_unique<DwarfBinary>(path.string(), "", "");
+  if (auto err = binary->Load(std::move(module), DwarfSymbolFactory::kDWO); err.has_error()) {
+    fprintf(stderr, "Can't load DWO binary %s: %s\n", path.c_str(), err.msg().c_str());
+    return {};
+  }
+  return binary;
 }
 
-void ModuleIndexer::IndexDwos() {
-  const auto& dwo_refs = index_->dwo_refs();
-  if (dwo_refs.empty())
-    return;  // No .dwo files to index.
+void IndexPackage(ModuleIndexerResult& result, DwarfBinary& main,
+                  fxl::WeakPtr<ModuleSymbols> module) {
+  auto path = FindPackage(main);
+  if (path.empty())
+    return;
+  auto package = LoadCompanion(path, std::move(module));
+  if (!package)
+    return;
 
-  // Six worker threads was picked as the upper bound for performance by measuring indexing Chromium
-  // symbols. Since merging the indices is synchronized, we don't get any benefit once the number of
-  // worker threads exceeds 1/(fraction of time spent merging indices).
-  WorkerPool pool(6);
+  // A package CU needs a unique skeleton to supply its address table. Let ambiguous or
+  // missing matches use the individual DWO, which can be linked to each skeleton separately.
+  const auto& skeletons = result.index->dwo_refs();
+  std::map<uint64_t, size_t> id_counts;
+  for (const auto& ref : skeletons) {
+    if (ref.dwo_id)
+      ++id_counts[*ref.dwo_id];
+  }
+  auto units = package->ReadSplitUnits();
+  int32_t file_index = result.dwos.size();
+  for (const auto& ref : skeletons) {
+    if (!ref.dwo_id || id_counts[*ref.dwo_id] != 1)
+      continue;
+    if (auto match = units.FindCompileUnit(ref.dwo_id)) {
+      auto unit = *package->GetUnitAtIndex(match.value());
+      result.index->IndexCompileUnit(unit, file_index);
+      result.details_units.emplace(ref.unit_index, unit);
+      package->SetSkeletonUnit(match.value(), {&main, ref.unit_index});
+    }
+  }
 
-  std::mutex work_mutex;
+  if (size_t missing = skeletons.size() - result.details_units.size()) {
+    fprintf(stderr, "%s: %zu skeleton(s) have no unique package CU. Trying individual DWO files.\n",
+            path.c_str(), missing);
+  }
+  if (result.details_units.empty())
+    return;
 
-  // Collects the DwoInfos we made. These are collected separately in this local var and then moved
-  // to dwo_info_ member to make the locking requirements more clear.
-  ModuleIndexerResult::DwoInfoVector collected_dwo_info;  // Guarded by work_mutex.
-  collected_dwo_info.resize(dwo_refs.size());
+  for (UnitIndex index : units.type_units)
+    result.index->IndexCompileUnit(*package->GetUnitAtIndex(index), file_index);
+  result.dwos.push_back(std::move(package));
+}
 
-  size_t work_count = dwo_refs.size();  // Remaining work. Guarded by work_mutex.
-  std::condition_variable completion;   // Guarded by work_mutex.
+void IndexIndividualDwos(ModuleIndexerResult& result, DwarfBinary& main,
+                         fxl::WeakPtr<ModuleSymbols> module, const std::string& build_dir,
+                         FunctionNameParser parser) {
+  const auto& refs = result.index->dwo_refs();
+  std::vector<const SkeletonUnit*> missing;
+  for (const auto& ref : refs) {
+    if (!result.details_units.contains(ref.unit_index))
+      missing.push_back(&ref);
+  }
+  if (missing.empty())
+    return;
 
-  // Schedule loading the .dwo files on the worker pool.
-  for (size_t skeleton_index = 0; skeleton_index < dwo_refs.size(); skeleton_index++) {
-    // Capture skeleton_index by copy since we want the value from the current loop iteration.
-    pool.PostTask([this, &work_mutex, &work_count, &completion, &dwo_refs, skeleton_index,
-                   &collected_dwo_info]() {
-      std::unique_ptr<DwoInfo> info = IndexOneDwo(skeleton_index, dwo_refs[skeleton_index]);
+  size_t first = result.dwos.size();
+  result.dwos.resize(first + missing.size());
+  std::mutex merge_mutex;
+  // Merges are serialized. Six workers saturated the merge when indexing Chromium symbols.
+  // The pool drains the queue and joins its workers before their inputs go out of scope.
+  WorkerPool pool(std::min<size_t>(6, missing.size()));
+  for (size_t i = 0; i < missing.size(); ++i) {
+    pool.PostTask([&, ref = missing[i], file_index = first + i] {
+      // An absolute compilation directory or DWO name overrides the build directory.
+      auto path = std::filesystem::path(build_dir) / ref->comp_dir / ref->dwo_name;
+      auto dwo = LoadCompanion(path, module);
+      if (!dwo)
+        return;
+      auto units = dwo->ReadSplitUnits();
+      auto match = units.FindCompileUnit(ref->dwo_id);
+      if (!match) {
+        fprintf(stderr, "Can't load DWO binary %s: %s\n", path.c_str(), match.err().msg().c_str());
+        return;
+      }
 
-      // Save the info and update the tracking information inside the lock. Signal completion
-      // inside the lock too. The waiting thread destroys the condition variable as soon as it can
-      // take the lock, so notifying after unlocking can use a destroyed condition variable.
-      std::unique_lock<std::mutex> lock(work_mutex);
-      collected_dwo_info[skeleton_index] = std::move(info);
+      Index index(parser);
+      auto unit = *dwo->GetUnitAtIndex(match.value());
+      index.IndexCompileUnit(unit, file_index);
+      for (UnitIndex type : units.type_units)
+        index.IndexCompileUnit(*dwo->GetUnitAtIndex(type), file_index);
+      // Install the link after indexing so workers never access the main binary's caches.
+      dwo->SetSkeletonUnit(match.value(), {&main, ref->unit_index});
+      for (UnitIndex type : units.type_units)
+        dwo->SetSkeletonUnit(type, {&main, ref->unit_index});
 
-      work_count--;
-      if (work_count == 0)
-        completion.notify_all();
+      std::lock_guard lock(merge_mutex);
+      result.index->root().MergeFrom(index.root());
+      result.index->function_names().MergeFrom(index.function_names());
+      auto& mains = result.index->main_functions();
+      mains.insert(mains.end(), index.main_functions().begin(), index.main_functions().end());
+      result.details_units.emplace(ref->unit_index, unit);
+      result.dwos[file_index] = std::move(dwo);
     });
   }
-
-  // Wait for worker pool to complete.
-  std::unique_lock<std::mutex> completion_lock(work_mutex);
-  completion.wait(completion_lock, [&]() { return work_count == 0; });
-
-  // Save the collected DWO references.
-  dwo_info_ = std::move(collected_dwo_info);
-}
-
-std::unique_ptr<DwoInfo> ModuleIndexer::IndexOneDwo(size_t skeleton_index,
-                                                    const SkeletonUnit& skeleton) {
-  auto dwo_info = std::make_unique<DwoInfo>(skeleton, weak_module_symbols_);
-  std::string dwo_path = DwoPathForSkeleton(skeleton);
-
-  if (Err err = dwo_info->Load(dwo_path, dwo_path); err.has_error()) {
-    // TODO(brettw) have a better way to report this error/warning to the frontend.
-    fprintf(stderr, "Can't load DWO binary %s: %s\n", dwo_path.c_str(), err.msg().c_str());
-    return nullptr;
-  }
-
-  Index dwo_index(function_name_parser_);
-  dwo_index.CreateIndex(*dwo_info->binary(), static_cast<int32_t>(skeleton_index));
-
-  // Merge into the main index.
-  {
-    std::unique_lock<std::mutex> lock(index_mutex_);
-    index_->root().MergeFrom(dwo_index.root());
-    index_->function_names().MergeFrom(dwo_index.function_names());
-  }
-
-  return dwo_info;
-}
-
-std::string ModuleIndexer::DwoPathForSkeleton(const SkeletonUnit& skeleton) const {
-  std::filesystem::path dwo_path;
-  std::filesystem::path comp_dir = skeleton.comp_dir;
-  if (comp_dir.is_absolute()) {
-    return (comp_dir / skeleton.dwo_name).string();
-  }
-
-  // When the compilation directories are relative, use our notion of the build dir as the
-  // "current directory."
-  return (std::filesystem::path(build_dir_) / comp_dir / skeleton.dwo_name).string();
 }
 
 }  // namespace
 
-ModuleIndexerResult IndexModule(fxl::WeakPtr<ModuleSymbols> module_symbols, DwarfBinary& binary,
-                                const std::string& build_dir,
-                                FunctionNameParser function_name_parser) {
-  ModuleIndexer indexer(module_symbols, binary, build_dir, function_name_parser);
-
-  // This must be done first to discover all of the .dwo references in the main binary.
-  indexer.IndexMainBinary();
-
-  // Next index all of the .dwo references that were discovered.
-  indexer.IndexDwos();
-
-  // Release the parse caches populated during indexing.
+ModuleIndexerResult IndexModule(fxl::WeakPtr<ModuleSymbols> module, DwarfBinary& binary,
+                                const std::string& build_dir, FunctionNameParser parser) {
+  ModuleIndexerResult result{.index = std::make_unique<Index>(parser)};
+  result.index->CreateIndex(binary, IndexNode::SymbolRef::kMainBinary);
+  if (!result.index->dwo_refs().empty()) {
+    IndexPackage(result, binary, module);
+    IndexIndividualDwos(result, binary, module, build_dir, parser);
+  }
   binary.ClearDwarfCaches();
-
-  return indexer.GetResult();
+  return result;
 }
 
 }  // namespace zxdb

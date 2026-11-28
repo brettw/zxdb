@@ -26,7 +26,8 @@ cover a fixture's specific behavior.
 | Checked-in GCC split DWARF 5 | `fission/fission`, `main.dwo`, `other.dwo` | `DwarfFixture.CheckedInFission`, `Index.IndexDwo`, `ModuleSymbols.FissionAddress`, `FunctionAddressMap.SeparateDwoUsesSkeletonAddresses` |
 | Clang split DWARF 5 with a type unit | `line_table_split/clang_split.{so,dwo}`, also copied to `line_table/clang_split.dwo` | `DwarfFixture.SplitTypeUnit`, `ModuleSymbols.SplitCompileUnitForAddress`, `LineProgramBinary.DwoTypeUnitLineTable` |
 | Clang and GCC GNU split DWARF 4 | `line_table_split/{clang_split4,gcc_split4}`, each with `.so`, `.dwo`, and `_first.dwo` | `GnuSplitFixture.CompilationUnits`, `GnuSplitDwarf.ResolveFunctionAndVariable` |
-| Two-CU GNU DWARF 4 package | `line_table_split/clang_split4.dwp` with the linked Clang skeletons | `GnuSplitFixture.CompilationUnits/package` |
+| GNU DWARF 4 packages | `line_table_split/clang_split4.dwp` with both CUs, `partial.dwp` with only the second, and `clang_split4.debug` with the skeletons | `GnuSplitFixture.CompilationUnits/package`, `DwarfFixture.DiscoverPackage` |
+| DWARF 5 package with a type unit | `line_table/clang_split.dwp` with the linked Clang skeleton | `DwarfFixture.DiscoverPackageWithTypeUnit` |
 | GCC DWARF 4 and 5 type units | `type_unit/gcc_dwarf{4,5}.so` | `DwarfBinary.Dwarf4TypeUnits` and `Dwarf5TypeUnits`, `DwarfSymbolFactory.TypeUnitReference`, `DwarfFixture.TypeUnitFunctions` |
 | Rust | `rust/rust_fixture.so` | `DwarfFixture.Rust` |
 | Clang optimized inline parameters and indexed low PCs | `inline_params/clang_inline_params.so`, `addrx_offset/clang_addrx_offset.so` | `DwarfFixture.InlineParameters` and `AddrxOffset`, `DwarfSymbolFactory.InlinedParameterOrder` and `AddrxOffsetLowPc` |

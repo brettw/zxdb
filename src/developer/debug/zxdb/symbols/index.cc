@@ -726,7 +726,7 @@ void Index::IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool forc
     // The companion supplies the symbols, even when the skeleton has children.
     const auto& skeleton = *context.value();
     if (auto name = skeleton.dwo_name()) {
-      dwo_refs_.push_back({.skeleton_die_offset = unit_die.offset(),
+      dwo_refs_.push_back({.unit_index = unit.GetUnitIndex(),
                            .dwo_id = skeleton.dwo_id(),
                            .dwo_name = std::string(*name),
                            .comp_dir = std::string(skeleton.compilation_dir().value_or(""))});

@@ -7,11 +7,9 @@
 
 #include <map>
 #include <mutex>
-#include <unordered_map>
 
 #include "gtest/gtest_prod.h"
 #include "src/developer/debug/zxdb/common/err.h"
-#include "src/developer/debug/zxdb/symbols/dwarf_symbol_factory.h"
 #include "src/developer/debug/zxdb/symbols/elf_symbol_record.h"
 #include "src/developer/debug/zxdb/symbols/index.h"
 #include "src/developer/debug/zxdb/symbols/location.h"
@@ -22,16 +20,13 @@
 namespace zxdb {
 
 class DwarfBinary;
-class DwarfSymbolFactory;
-class DwoInfo;
 class Variable;
 
 // Represents the symbol interface for a module (executable or shared library). See ModuleSymbols.
 //
 // This provides a high-level interface on top of the DwarfBinary file (low-level stuff), the Index,
-// and the SymbolFactory. When using "Debug Fission" symbols, it manages multiple DwarfBinary
-// objects for each .dwo file.
-class ModuleSymbolsImpl final : public ModuleSymbols, public DwarfSymbolFactory::Delegate {
+// and the SymbolFactory. For split DWARF, it owns one DwarfBinary per package or individual DWO.
+class ModuleSymbolsImpl final : public ModuleSymbols {
  public:
   // Must be called and after the constructor.
   //
@@ -75,17 +70,6 @@ class ModuleSymbolsImpl final : public ModuleSymbols, public DwarfSymbolFactory:
   bool force_slow_index() const;
 
   std::optional<uint64_t> GetDebugAddrEntry(uint64_t addr_base, uint64_t index) const override;
-
-  // DwarfSymbolFactory::Delegate implementation.
-  //
-  // This implementation is for the DwarfBinary of the main binary's symbol file. If there are
-  // referenced .dwo files, those will be implemented by DwoInfo.
-  std::string GetBuildDirForSymbolFactory() override { return build_dir_; }
-  fxl::WeakPtr<ModuleSymbols> GetModuleSymbols() override { return GetWeakPtr(); }
-  CompileUnit* GetSkeletonCompileUnit() override {
-    // The main binary is not a DWO so there is no corresponding skeleton unit for it.
-    return nullptr;
-  }
 
  private:
   FRIEND_MAKE_REF_COUNTED(ModuleSymbolsImpl);
@@ -181,13 +165,9 @@ class ModuleSymbolsImpl final : public ModuleSymbols, public DwarfSymbolFactory:
 
   std::unique_ptr<DwarfBinary> binary_;  // Guaranteed non-null after Load() succeeds.
 
-  // .dwo files are separate per-source symbols that are referenced by the main binary. Populated
-  // by CreateIndex(). The dwo_skeleton_offset_to_index_ maps the SkeletonUnit's skeleton_die_offset
-  // to the index of the DWO in the dwos_ array.
-  //
-  // DwoInfo pointers MAY BE NULL if the .dwo file could not be loaded.
-  std::vector<std::unique_ptr<DwoInfo>> dwos_;
-  std::unordered_map<uint64_t, size_t> dwo_skeleton_offset_to_index_;
+  // SymbolRef::dwo_index selects one split file. Each skeleton has its own details unit.
+  std::vector<std::unique_ptr<DwarfBinary>> dwos_;
+  std::map<UnitIndex, DwarfUnit> details_units_;
 
   std::string build_dir_;
 
@@ -225,7 +205,6 @@ class ModuleSymbolsImpl final : public ModuleSymbols, public DwarfSymbolFactory:
   bool force_slow_index_ = false;
 
   fxl::WeakPtrFactory<ModuleSymbolsImpl> weak_factory_;
-  fxl::WeakPtrFactory<DwarfSymbolFactory::Delegate> symbol_weak_factory_;
 
   FXL_DISALLOW_COPY_AND_ASSIGN(ModuleSymbolsImpl);
 };

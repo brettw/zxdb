@@ -7,29 +7,20 @@
 
 #include <string>
 
-#include "src/developer/debug/zxdb/symbols/dwo_info.h"
+#include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/index.h"
 
 namespace zxdb {
 
-class DwarfBinary;
-class Index;
-
 struct ModuleIndexerResult {
-  using DwoInfoVector = std::vector<std::unique_ptr<DwoInfo>>;
-
-  ModuleIndexerResult(std::unique_ptr<Index>&& i, DwoInfoVector&& d)
-      : index(std::move(i)), dwo_info(std::move(d)) {}
-
-  // Index is not moveable so we need to allocate it on the heap so this value can be moved.
   std::unique_ptr<Index> index;
-
-  // Info for each .dwo reference in the index that could be loaded. This array corresponds 1:1 with
-  // index.dwo_refs(). If the file could not be loaded for a DWO, the pointer will be null.
-  DwoInfoVector dwo_info;
+  // SymbolRef::dwo_index selects the file that contains the DIE.
+  std::vector<std::unique_ptr<DwarfBinary>> dwos;
+  // Main binary unit index to split compile unit, including units in a shared package.
+  std::map<UnitIndex, DwarfUnit> details_units;
 };
 
-// Index the given DwarfBinary, loading and indexing any .dwo files it references.
+// Index the given DwarfBinary, loading split units from a package or the referenced .dwo files.
 //
 // Call on the binary's owning thread. Indexing populates its DWARF caches and clears them before
 // returning.

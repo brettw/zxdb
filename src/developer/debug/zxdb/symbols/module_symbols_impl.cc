@@ -25,7 +25,6 @@
 #include "src/developer/debug/zxdb/symbols/dwarf_expr_eval.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_symbol_factory.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
-#include "src/developer/debug/zxdb/symbols/dwo_info.h"
 #include "src/developer/debug/zxdb/symbols/elf_symbol.h"
 #include "src/developer/debug/zxdb/symbols/file_line.h"
 #include "src/developer/debug/zxdb/symbols/find_line.h"
@@ -217,8 +216,7 @@ ModuleSymbolsImpl::ModuleSymbolsImpl(std::unique_ptr<DwarfBinary> binary,
       build_dir_(build_dir),
       function_name_parser_(function_name_parser),
       index_(std::make_unique<Index>(function_name_parser)),
-      weak_factory_(this),
-      symbol_weak_factory_(this) {}
+      weak_factory_(this) {}
 
 ModuleSymbolsImpl::~ModuleSymbolsImpl() = default;
 
@@ -227,8 +225,7 @@ fxl::WeakPtr<ModuleSymbolsImpl> ModuleSymbolsImpl::GetWeakPtr() {
 }
 
 Err ModuleSymbolsImpl::Load(bool create_index) {
-  if (Err err = binary_->Load(symbol_weak_factory_.GetWeakPtr(), DwarfSymbolFactory::kMainBinary);
-      err.has_error()) {
+  if (Err err = binary_->Load(GetWeakPtr(), DwarfSymbolFactory::kMainBinary); err.has_error()) {
     return err;
   }
 
@@ -294,21 +291,8 @@ ModuleSymbols::FoundUnit ModuleSymbolsImpl::GetDwarfUnitForAddress(
 }
 
 DwarfUnit ModuleSymbolsImpl::GetDetailsUnit(const DwarfUnit& unit) const {
-  if (dwos_.empty())
-    return unit;
-  auto context = binary_->GetUnitContext(unit.GetUnitIndex());
-  if (!context || !context.value()->is_skeleton())
-    return unit;
-
-  auto root = unit.GetUnitDie(DwarfDie::Load::kRootOnly);
-  if (!root)
-    return unit;
-  auto found = dwo_skeleton_offset_to_index_.find(root.offset());
-  if (found == dwo_skeleton_offset_to_index_.end())
-    return unit;
-  FX_CHECK(found->second < dwos_.size());
-  const auto& dwo = dwos_[found->second];
-  return dwo ? dwo->GetCompileUnit() : unit;
+  auto found = details_units_.find(unit.GetUnitIndex());
+  return found == details_units_.end() ? unit : found->second;
 }
 
 LineDetails ModuleSymbolsImpl::LineDetailsForAddress(const SymbolContext& symbol_context,
@@ -412,7 +396,7 @@ LazySymbol ModuleSymbolsImpl::IndexSymbolRefToSymbol(const IndexNode::SymbolRef&
         // shouldn't have any index references into it. So all input .dwo indices should be valid
         // pointers.
         FX_CHECK(dwos_[ref.dwo_index()]);
-        return dwos_[ref.dwo_index()]->symbol_factory()->MakeLazy(ref.die_ref());
+        return dwos_[ref.dwo_index()]->GetSymbolFactory()->MakeLazy(ref.die_ref());
       }
   }
   return LazySymbol();
@@ -1114,15 +1098,8 @@ void ModuleSymbolsImpl::CreateIndex() {
   ModuleIndexerResult result =
       IndexModule(GetWeakPtr(), *binary_, build_dir_, function_name_parser_);
   index_ = std::move(result.index);
-  dwos_ = std::move(result.dwo_info);
-
-  // Index the DWOs array by skeleton die offset.
-  dwo_skeleton_offset_to_index_.reserve(dwos_.size());
-  for (size_t i = 0; i < dwos_.size(); i++) {
-    if (dwos_[i]) {
-      dwo_skeleton_offset_to_index_[dwos_[i]->skeleton().skeleton_die_offset] = i;
-    }
-  }
+  dwos_ = std::move(result.dwos);
+  details_units_ = std::move(result.details_units);
 }
 
 void ModuleSymbolsImpl::FillElfSymbols() {

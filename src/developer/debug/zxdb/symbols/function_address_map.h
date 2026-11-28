@@ -15,13 +15,12 @@ namespace zxdb {
 
 class DwarfBinary;
 class DwarfDie;
-struct UnitContextSource;
 
 // Maps code addresses in one unit to offsets of subprogram or inlined subroutine DIEs. Later DIEs
 // take precedence over earlier ones in overlapping ranges, so inline instances cover their callers.
 class FunctionAddressMap {
  public:
-  FunctionAddressMap(const DwarfDie& root, const DwarfBinary& binary, UnitContextSource skeleton);
+  FunctionAddressMap(const DwarfDie& root, const DwarfBinary& binary);
 
   std::optional<uint64_t> Lookup(uint64_t relative_address) const;
 

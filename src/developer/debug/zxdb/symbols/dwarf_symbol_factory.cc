@@ -33,6 +33,7 @@
 #include "src/developer/debug/zxdb/symbols/inherited_from.h"
 #include "src/developer/debug/zxdb/symbols/member_ptr.h"
 #include "src/developer/debug/zxdb/symbols/modified_type.h"
+#include "src/developer/debug/zxdb/symbols/module_symbols.h"
 #include "src/developer/debug/zxdb/symbols/namespace.h"
 #include "src/developer/debug/zxdb/symbols/symbol.h"
 #include "src/developer/debug/zxdb/symbols/template_parameter.h"
@@ -51,12 +52,12 @@ constexpr DwarfAttr kArraySubrangeAttrs[] = {DwarfAttr::kCount, DwarfAttr::kUppe
 }  // namespace
 
 DwarfSymbolFactory::DwarfSymbolFactory(fxl::WeakPtr<DwarfBinary> binary,
-                                       fxl::WeakPtr<Delegate> delegate, FileType file_type)
-    : binary_(std::move(binary)), delegate_(std::move(delegate)), file_type_(file_type) {}
+                                       fxl::WeakPtr<ModuleSymbols> module, FileType file_type)
+    : binary_(std::move(binary)), module_(std::move(module)), file_type_(file_type) {}
 DwarfSymbolFactory::~DwarfSymbolFactory() = default;
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::CreateSymbol(DwarfDieRef die_ref) const {
-  if (!delegate_ || !binary_)
+  if (!module_ || !binary_)
     return fxl::MakeRefCounted<Symbol>();
 
   DwarfDie die = binary_->GetDieAtOffset(die_ref, file_type_ == kDWO);
@@ -75,9 +76,16 @@ FileLine DwarfSymbolFactory::DecodeFileLine(const DwarfDieDecoder& decoder, Dwar
   if (!file || file->empty())
     return {};
 
-  std::string comp_dir = delegate_->GetBuildDirForSymbolFactory();
+  const auto& die = decoder.GetValue(file_attr)->die();
+  std::string comp_dir;
+  if (file_type_ == kMainBinary) {
+    comp_dir = module_->GetBuildDir();
+  } else if (auto skeleton = binary_->GetSkeletonUnit(die.unit_index()); skeleton.binary) {
+    if (auto context = skeleton.binary->GetUnitContext(skeleton.index))
+      comp_dir = context.value()->compilation_dir().value_or(std::string_view());
+  }
   if (comp_dir.empty()) {
-    if (auto context = binary_->GetUnitContext(decoder.GetValue(file_attr)->die()))
+    if (auto context = binary_->GetUnitContext(die))
       comp_dir = context.value()->compilation_dir().value_or(std::string_view());
   }
   return FileLine(std::move(*file), std::move(comp_dir), static_cast<int>(*line));
@@ -87,8 +95,7 @@ VariableLocation DwarfSymbolFactory::DecodeLocation(const DwarfDie& die,
                                                     const FormValue& form) const {
   if (!binary_ || !die.belongs_to(*binary_))
     return {};
-  return DecodeVariableLocation(*binary_.get(), die, form, MakeUncachedLazy(die),
-                                GetSkeletonUnit());
+  return DecodeVariableLocation(*binary_.get(), die, form, MakeUncachedLazy(die));
 }
 
 DwarfSymbolFactory::ArraySubrange DwarfSymbolFactory::ReadArraySubrange(
@@ -162,7 +169,7 @@ std::optional<uint64_t> DwarfSymbolFactory::GetDiscriminantByteSize(const DwarfD
     return std::nullopt;
 
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kDiscr, DwarfAttr::kType, DwarfAttr::kByteSize};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(variant_part))
     return std::nullopt;
   DwarfDie member = decoder.GetReference(DwarfAttr::kDiscr);
@@ -184,7 +191,7 @@ std::optional<uint64_t> DwarfSymbolFactory::GetDiscriminantByteSize(const DwarfD
 
 std::optional<bool> DwarfSymbolFactory::IsSignedIntegerType(DwarfDie type) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kEncoding, DwarfAttr::kType};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
 
   // Typedefs, qualifiers, and enumerations can wrap the base type. The limit stops loops in corrupt
   // symbols.
@@ -224,7 +231,7 @@ std::optional<bool> DwarfSymbolFactory::IsSignedIntegerType(DwarfDie type) const
 
 DwarfLang DwarfSymbolFactory::GetLanguage(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kLanguage};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   DwarfDie root = die.unit_root();
   if (!root || !decoder.Decode(root))
     return DwarfLang::kNone;
@@ -235,7 +242,7 @@ DwarfLang DwarfSymbolFactory::GetLanguage(const DwarfDie& die) const {
 }
 
 fxl::RefPtr<CompileUnit> DwarfSymbolFactory::GetCompileUnitForDie(DwarfDieRef die_ref) const {
-  if (!delegate_ || !binary_)
+  if (!module_ || !binary_)
     return fxl::RefPtr<CompileUnit>();
   DwarfDie root = binary_->GetUnitDieForRef(die_ref, file_type_ == kDWO);
   if (!root)
@@ -245,23 +252,6 @@ fxl::RefPtr<CompileUnit> DwarfSymbolFactory::GetCompileUnitForDie(DwarfDieRef di
   if (const CompileUnit* compile_unit = symbol->As<CompileUnit>())
     return RefPtrTo(compile_unit);
   return fxl::RefPtr<CompileUnit>();
-}
-
-UnitContextSource DwarfSymbolFactory::GetSkeletonUnit() const {
-  if (file_type_ == kDWO && delegate_) {
-    if (CompileUnit* skeleton = delegate_->GetSkeletonCompileUnit()) {
-      if (const auto* unit = skeleton->dwarf_unit()) {
-        if (auto* binary = unit->GetBinary())
-          return {binary, unit->GetUnitIndex()};
-      }
-    }
-  }
-  return {};
-}
-
-DwarfDieDecoder DwarfSymbolFactory::MakeDecoder(std::span<const DwarfAttr> attributes) const {
-  // A .dwo unit uses the address table in the main binary.
-  return DwarfDieDecoder(*binary_.get(), attributes, GetSkeletonUnit());
 }
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeSymbol(const DwarfDie& die) const {
@@ -372,7 +362,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeFunction(const DwarfDie& die, Dwar
       DwarfAttr::kCallLine, DwarfAttr::kFrameBase,   DwarfAttr::kObjectPointer,
       DwarfAttr::kLowPc,    DwarfAttr::kHighPc,      DwarfAttr::kRanges};
 
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -484,7 +474,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeFunction(const DwarfDie& die, Dwar
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeArrayType(const DwarfDie& die) const {
   // Extract the type attribute from the root DIE (should be a DW_TAG_array_type).
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kType};
-  DwarfDieDecoder array_decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder array_decoder(*binary_, kAttrs);
   if (!array_decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
   DwarfDie type = array_decoder.GetReference(DwarfAttr::kType);
@@ -502,7 +492,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeArrayType(const DwarfDie& die) con
   // Find all subranges stored in the declaration order. More than one means a multi-dimensional
   // array.
   int64_t default_lower_bound = DwarfLangDefaultLowerBound(GetLanguage(die));
-  DwarfDieDecoder range_decoder = MakeDecoder(kArraySubrangeAttrs);
+  DwarfDieDecoder range_decoder(*binary_, kArraySubrangeAttrs);
   std::vector<ArraySubrange> subranges;
   for (const DwarfDie& child : die.children()) {
     if (child.tag() == DwarfTag::kSubrangeType)
@@ -530,7 +520,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeArrayType(const DwarfDie& die) con
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeBaseType(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kName, DwarfAttr::kEncoding,
                                          DwarfAttr::kByteSize};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -558,7 +548,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeBaseType(const DwarfDie& die) cons
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCallSite(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kCallReturnPc};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -576,7 +566,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCallSite(const DwarfDie& die) cons
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCallSiteParameter(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kLocation, DwarfAttr::kCallValue};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -604,7 +594,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCollection(const DwarfDie& die) co
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kSignature, DwarfAttr::kName,
                                          DwarfAttr::kByteSize, DwarfAttr::kDeclaration,
                                          DwarfAttr::kCallingConvention};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -684,13 +674,13 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCollection(const DwarfDie& die) co
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCompileUnit(const DwarfDie& die, DwarfTag tag) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kName, DwarfAttr::kLanguage};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
   std::optional<const char*> name = decoder.GetCString(DwarfAttr::kName);
   std::optional<uint64_t> language = decoder.GetUnsignedConstant(DwarfAttr::kLanguage);
-  auto context = binary_->GetUnitContext(die, GetSkeletonUnit());
+  auto context = binary_->GetUnitContext(die);
   auto addr_base = context ? context.value()->addr_base() : std::nullopt;
 
   std::string name_str;
@@ -705,9 +695,8 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCompileUnit(const DwarfDie& die, D
   if (!dwarf_unit)
     return fxl::MakeRefCounted<Symbol>();
 
-  // We know the delegate_ is valid, that was checked on entry to CreateSymbol().
-  return fxl::MakeRefCounted<CompileUnit>(tag, delegate_->GetModuleSymbols(), std::move(dwarf_unit),
-                                          lang_enum, std::move(name_str), addr_base);
+  return fxl::MakeRefCounted<CompileUnit>(tag, module_, std::move(dwarf_unit), lang_enum,
+                                          std::move(name_str), addr_base);
 }
 
 void DwarfSymbolFactory::DecodeValue(const DwarfDieDecoder& decoder, Value& value) const {
@@ -734,7 +723,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeDataMember(const DwarfDie& die) co
                                          DwarfAttr::kDeclFile,
                                          DwarfAttr::kDeclLine};
 
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -765,7 +754,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeEnum(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kSignature, DwarfAttr::kName,
                                          DwarfAttr::kByteSize, DwarfAttr::kDeclaration,
                                          DwarfAttr::kType};
-  DwarfDieDecoder main_decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder main_decoder(*binary_, kAttrs);
   if (!main_decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -795,7 +784,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeEnum(const DwarfDie& die) const {
 
   // For decoding the individual enum values.
   static constexpr DwarfAttr kEnumeratorAttrs[] = {DwarfAttr::kName, DwarfAttr::kConstValue};
-  DwarfDieDecoder enumerator_decoder = MakeDecoder(kEnumeratorAttrs);
+  DwarfDieDecoder enumerator_decoder(*binary_, kEnumeratorAttrs);
 
   // Enum values can be signed or unsigned. The underlying type decides, as in LLDB. It also decides
   // how to read DW_FORM_data<n> values, which GCC uses for non-negative values (DWARF 5 section
@@ -848,7 +837,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeEnum(const DwarfDie& die) const {
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeFunctionType(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kType};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -885,7 +874,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeFunctionType(const DwarfDie& die) 
 // Type renames like "using Foo = std::vector;" is encoded as a typedef.
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeImportedDeclaration(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kImport};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -898,7 +887,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeImportedDeclaration(const DwarfDie
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeInheritedFrom(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kType, DwarfAttr::kDataMemberLocation};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -937,7 +926,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeInheritedFrom(const DwarfDie& die)
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeLexicalBlock(const DwarfDie& die) const {
   auto block = fxl::MakeRefCounted<CodeBlock>(DwarfTag::kLexicalBlock);
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kLowPc, DwarfAttr::kHighPc, DwarfAttr::kRanges};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (decoder.Decode(die))
     block->set_code_ranges(decoder.GetCodeRanges());
 
@@ -972,7 +961,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeLexicalBlock(const DwarfDie& die) 
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeMemberPtr(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kContainingType, DwarfAttr::kType};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -987,7 +976,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeMemberPtr(const DwarfDie& die) con
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeModifiedType(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kName, DwarfAttr::kType};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -1015,7 +1004,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeModifiedType(const DwarfDie& die) 
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeNamespace(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kName};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -1037,7 +1026,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeTemplateParameter(const DwarfDie& 
                                                                 DwarfTag tag) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kName, DwarfAttr::kType,
                                          DwarfAttr::kConstValue};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -1064,7 +1053,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeTemplateParameter(const DwarfDie& 
 // Therefore, we make up a byte size equal to the pointer size (8 bytes on our 64-bit systems).
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeUnspecifiedType(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kName};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -1089,7 +1078,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeVariable(const DwarfDie& die) cons
   static constexpr DwarfAttr kAttrs[] = {
       DwarfAttr::kSpecification, DwarfAttr::kName,       DwarfAttr::kLocation,  DwarfAttr::kType,
       DwarfAttr::kExternal,      DwarfAttr::kArtificial, DwarfAttr::kConstValue};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -1119,7 +1108,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeVariable(const DwarfDie& die) cons
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeVariant(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kDiscrValue};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
@@ -1152,7 +1141,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeVariant(const DwarfDie& die) const
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeVariantPart(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kDiscr};
-  DwarfDieDecoder decoder = MakeDecoder(kAttrs);
+  DwarfDieDecoder decoder(*binary_, kAttrs);
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 

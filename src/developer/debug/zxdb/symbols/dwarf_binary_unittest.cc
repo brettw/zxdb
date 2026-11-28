@@ -217,7 +217,7 @@ TEST(DwarfBinary, SplitDwarfSections) {
   EXPECT_EQ(DwarfTag::kTypeUnit, type->GetUnitDie().tag());
   EXPECT_FALSE(binary.GetSections().line_dwo.empty());
 
-  auto only_compile_unit = binary.FindSplitCompileUnit(std::nullopt);
+  auto only_compile_unit = binary.ReadSplitUnits().FindCompileUnit(std::nullopt);
   ASSERT_TRUE(only_compile_unit);
   EXPECT_EQ(UnitIndex(true, 1), only_compile_unit.value());
 }
@@ -239,11 +239,12 @@ TEST(DwarfBinary, MatchesGnuSplitCompileUnitId) {
     units.EndUnit(unit);
   }
   DwarfBinary binary(DwarfSections{.info_dwo = info, .abbrev_dwo = abbrev});
-  auto match = binary.FindSplitCompileUnit(0);
+  auto split = binary.ReadSplitUnits();
+  auto match = split.FindCompileUnit(0);
   ASSERT_TRUE(match);
   EXPECT_EQ(UnitIndex(true, 1), match.value());
-  EXPECT_TRUE(binary.FindSplitCompileUnit(1).has_error());
-  EXPECT_TRUE(binary.FindSplitCompileUnit(std::nullopt).has_error());
+  EXPECT_TRUE(split.FindCompileUnit(1).has_error());
+  EXPECT_TRUE(split.FindCompileUnit(std::nullopt).has_error());
 }
 
 TEST(DwarfBinary, DebugAddr) {
@@ -1061,10 +1062,8 @@ TEST_F(UnitContextCacheTest, SplitFunctionDecodePopulatesSkeletonCache) {
 
   // The indexer loads the DWO binary on its worker thread before handing it to this thread.
   auto indexed = IndexModule(module->GetWeakPtr(), binary, dir, nullptr);
-  auto dwo = std::find_if(indexed.dwo_info.begin(), indexed.dwo_info.end(), [](const auto& info) {
-    return info && info->skeleton().dwo_name == "main.dwo";
-  });
-  ASSERT_NE(indexed.dwo_info.end(), dwo);
+  auto dwo = indexed.details_units.find(UnitIndex(false, 1));
+  ASSERT_NE(indexed.details_units.end(), dwo);
   auto unit = binary.GetUnitAtIndex(UnitIndex(false, 1));
   ASSERT_TRUE(unit);
   auto skeleton = unit->GetUnitIndex();
@@ -1073,7 +1072,8 @@ TEST_F(UnitContextCacheTest, SplitFunctionDecodePopulatesSkeletonCache) {
 
   // main uses addrx for its low PC. The address table lives in the skeleton binary.
   for (int i = 0; i < 2; ++i) {
-    auto symbol = (*dwo)->symbol_factory()->CreateSymbol(DwarfDieRef::Main(0x47));
+    auto symbol =
+        dwo->second.GetBinary()->GetSymbolFactory()->CreateSymbol(DwarfDieRef::Main(0x47));
     const auto* function = symbol->As<Function>();
     ASSERT_TRUE(function);
     EXPECT_EQ("main", function->GetAssignedName());

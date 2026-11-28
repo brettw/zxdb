@@ -81,13 +81,14 @@ class Index {
   // Returns how many symbols are indexed. This iterates through everything so can be slow.
   size_t CountSymbolsIndexed() const;
 
- private:
-  void IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool force_slow_path);
+  // Adds symbols for one compile or type unit. The main binary supplies the source file index.
+  void IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool force_slow_path = false);
 
+ private:
   // Populates the file_name_index_ given a now-unchanging files_ map.
   void IndexFileNames();
 
-  // DWO files referenced by this symbol file. SymbolRef.dwo_index_ is an index into this vector.
+  // Skeletons that name a split DWARF companion.
   std::vector<SkeletonUnit> dwo_refs_;
 
   // Symbol index.

@@ -9,14 +9,13 @@
 #include <optional>
 #include <string>
 
+#include "src/developer/debug/zxdb/symbols/unit_index.h"
+
 namespace zxdb {
 
 // Identifies a skeleton in the main binary and its companion .dwo file.
 struct SkeletonUnit {
-  // Offset in the main binary of the DIE defining the skeleton unit. This is used later to
-  // reconstruct the symbol if we need it (normally it's not needed).
-  uint64_t skeleton_die_offset = 0;
-
+  UnitIndex unit_index;
   std::optional<uint64_t> dwo_id;
   std::string dwo_name;
   std::string comp_dir;

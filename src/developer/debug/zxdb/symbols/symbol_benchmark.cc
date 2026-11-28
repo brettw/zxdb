@@ -46,6 +46,8 @@ Err Decode(DwarfBinary& binary, bool is_dwo, Counts& counts) {
   uint32_t units = is_dwo ? binary.GetDWOUnitCount() : binary.GetNormalUnitCount();
   for (uint32_t i = 0; i < units; ++i) {
     auto unit = binary.GetUnitAtIndex(UnitIndex(is_dwo, i));
+    // Packaging moves contributions within .debug_info.dwo. Compare offsets within each split unit.
+    uint64_t base = is_dwo ? unit->GetOffset().value() : 0;
     for (const auto& die : unit->GetDies()) {
       if (die.tag() != DwarfTag::kSubprogram && die.tag() != DwarfTag::kInlinedSubroutine)
         continue;
@@ -54,7 +56,7 @@ Err Decode(DwarfBinary& binary, bool is_dwo, Counts& counts) {
       if (!function)
         return Err("Could not decode function at offset %" PRIu64 " in %s.", die.offset(),
                    binary.GetName().c_str());
-      counts.Add(die.offset(), *function);
+      counts.Add(die.offset() - base, *function);
     }
     unit->ClearDieCache();
   }
@@ -78,10 +80,10 @@ Err Measure(const std::filesystem::path& input) {
   Counts counts;
   if (Err err = Decode(binary, false, counts); err.has_error())
     return err;
-  for (const auto& dwo : indexed.dwo_info) {
+  for (const auto& dwo : indexed.dwos) {
     if (!dwo)
       return Err("Missing DWO for %s.", input.c_str());
-    if (Err err = Decode(*dwo->binary(), true, counts); err.has_error())
+    if (Err err = Decode(*dwo, true, counts); err.has_error())
       return err;
   }
   double decoded = CpuMilliseconds();
@@ -92,7 +94,7 @@ Err Measure(const std::filesystem::path& input) {
     return Err("Could not read peak RSS.");
   std::cout << "load_ms=" << loaded - start << " index_ms=" << indexed_at - loaded
             << " decode_ms=" << decoded - indexed_at << " peak_mib=" << usage.ru_maxrss / 1024.0
-            << " dwos=" << indexed.dwo_info.size() << " functions=" << counts.functions
+            << " dwos=" << indexed.details_units.size() << " functions=" << counts.functions
             << " ranges=" << counts.ranges << " checksum=" << counts.checksum << '\n';
   return Err();
 }

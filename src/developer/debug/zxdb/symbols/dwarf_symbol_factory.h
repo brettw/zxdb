@@ -5,8 +5,6 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_SYMBOL_FACTORY_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_SYMBOL_FACTORY_H_
 
-#include <span>
-
 #include "src/developer/debug/zxdb/symbols/array_type.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_attr.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_lang.h"
@@ -26,31 +24,17 @@ struct FormValue;
 class LazySymbol;
 class ModuleSymbols;
 class UncachedLazySymbol;
-struct UnitContextSource;
 class Value;
 class VariableLocation;
 
 // Implementation of SymbolFactory that reads from the DWARF symbols in the given DwarfBinary.
 //
-// For Debug Fission (where each compilation unit has its symbols in a separate .dwo file), there
-// will be one DwarfSymbolFactory for each binary (executable or .dwo file).
+// Debug Fission uses one factory per file, including a shared .dwp package.
 class DwarfSymbolFactory : public SymbolFactory {
  public:
   enum FileType {
     kMainBinary,  // The main executable or shared library binary.
-    kDWO          // A separate DWO file.
-  };
-
-  // Provides information from the owner of this class without owning pointers to break the
-  // reference cycle.
-  class Delegate {
-   public:
-    virtual std::string GetBuildDirForSymbolFactory() = 0;
-    virtual fxl::WeakPtr<ModuleSymbols> GetModuleSymbols() = 0;
-
-    // When the current binary is a DWO, this returns the skeleton unit in the main binary
-    // corresponding to this DWO. When this is not a DWO, returns null.
-    virtual CompileUnit* GetSkeletonCompileUnit() = 0;
+    kDWO          // Split DWARF in a .dwo or .dwp file.
   };
 
   // SymbolFactory implementation.
@@ -60,14 +44,11 @@ class DwarfSymbolFactory : public SymbolFactory {
   using SymbolFactory::MakeLazy;
   using SymbolFactory::MakeUncachedLazy;
 
-  // The unit that supplies the address table for a separate DWO file, if any.
-  UnitContextSource GetSkeletonUnit() const;
-
  private:
   FRIEND_REF_COUNTED_THREAD_SAFE(DwarfSymbolFactory);
   FRIEND_MAKE_REF_COUNTED(DwarfSymbolFactory);
 
-  DwarfSymbolFactory(fxl::WeakPtr<DwarfBinary> binary, fxl::WeakPtr<Delegate> delegate,
+  DwarfSymbolFactory(fxl::WeakPtr<DwarfBinary> binary, fxl::WeakPtr<ModuleSymbols> module,
                      FileType file_type);
   ~DwarfSymbolFactory() override;
 
@@ -106,10 +87,6 @@ class DwarfSymbolFactory : public SymbolFactory {
   // Returns the language of the unit that contains the DIE.
   DwarfLang GetLanguage(const DwarfDie& die) const;
 
-  // Makes a decoder for the given attribute table. The decoder uses the binary, so it finds type
-  // unit signatures and file tables in the binary's caches.
-  DwarfDieDecoder MakeDecoder(std::span<const DwarfAttr> attributes) const;
-
   // Internal version that creates a symbol from a Die.
   fxl::RefPtr<Symbol> DecodeSymbol(const DwarfDie& die) const;
 
@@ -142,7 +119,7 @@ class DwarfSymbolFactory : public SymbolFactory {
   // These can be null if the module is unloaded but there are still some dangling type references
   // to them.
   fxl::WeakPtr<DwarfBinary> binary_;
-  fxl::WeakPtr<Delegate> delegate_;
+  fxl::WeakPtr<ModuleSymbols> module_;
 
   FileType file_type_;
 };

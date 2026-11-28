@@ -26,14 +26,13 @@ bool HasCodeRangeAttributes(const DwarfDie& die) {
 
 }  // namespace
 
-FunctionAddressMap::FunctionAddressMap(const DwarfDie& root, const DwarfBinary& binary,
-                                       UnitContextSource skeleton) {
+FunctionAddressMap::FunctionAddressMap(const DwarfDie& root, const DwarfBinary& binary) {
   if (!root)
     return;
 
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kLowPc, DwarfAttr::kHighPc, DwarfAttr::kRanges,
                                          DwarfAttr::kDeclaration};
-  DwarfDieDecoder decoder(binary, kAttrs, skeleton);
+  DwarfDieDecoder decoder(binary, kAttrs);
   // Only a concrete DIE's own attributes describe its code.
   decoder.set_follow_abstract_origins(false);
   decoder.set_follow_specifications(false);
