@@ -24,9 +24,13 @@
 #     DW_TAG_subprogram (concrete instance of the abstract instance in unit A)
 #       DW_TAG_variable (abstract origin is "local_static" in unit A)
 #       DW_TAG_variable "local_b" (with DW_AT_location)
+#     DW_TAG_structure_type "Copy"
+#       DW_TAG_member (abstract origin is "x" in unit A)
 
+        .file 1 "member.h"
         .text
 .Lfunc_a:
+        .loc 1 27 0
         .byte 0xc3, 0xc3, 0xc3, 0xc3
 .Lfunc_a_end:
 .Lfunc_pair:
@@ -41,6 +45,8 @@
         .byte 1
         .uleb128 0x03, 0x08             # DW_AT_name, DW_FORM_string
         .uleb128 0x13, 0x05             # DW_AT_language, DW_FORM_data2
+        .uleb128 0x1b, 0x08             # DW_AT_comp_dir, DW_FORM_string
+        .uleb128 0x10, 0x17             # DW_AT_stmt_list, DW_FORM_sec_offset
         .uleb128 0x73, 0x17             # DW_AT_addr_base, DW_FORM_sec_offset
         .byte 0, 0
         # 2: DW_TAG_structure_type with children.
@@ -88,6 +94,8 @@
         .byte 0
         .uleb128 0x03, 0x08             # DW_AT_name
         .uleb128 0x49, 0x13             # DW_AT_type
+        .uleb128 0x3a, 0x0b             # DW_AT_decl_file, DW_FORM_data1
+        .uleb128 0x3b, 0x0b             # DW_AT_decl_line, DW_FORM_data1
         .uleb128 0x38, 0x0b             # DW_AT_data_member_location, DW_FORM_data1
         .byte 0, 0
         # 9: DW_TAG_subprogram abstract instance with children.
@@ -149,6 +157,11 @@
         .uleb128 0x03, 0x08             # DW_AT_name
         .uleb128 0x02, 0x18             # DW_AT_location
         .byte 0, 0
+        # 18: DW_TAG_member with a cross-unit abstract origin.
+        .uleb128 18, 0x0d
+        .byte 0
+        .uleb128 0x31, 0x10             # DW_AT_abstract_origin, DW_FORM_ref_addr
+        .byte 0, 0
         .byte 0
 
         .section .debug_info,"",@progbits
@@ -164,6 +177,8 @@
         .uleb128 1
         .asciz "specification_a.cc"
         .short 0x0004                   # DW_LANG_C_plus_plus.
+        .asciz "/build/a"
+        .long 0                         # DW_AT_stmt_list.
         .long 0x8                       # DW_AT_addr_base.
 .Louter:
         .uleb128 2
@@ -189,9 +204,11 @@
         .uleb128 7
         .long .Ldecl_inner - .Lunit_a
         .byte 4
+.Lmember_x:
         .uleb128 8
         .asciz "x"
         .long .Lint - .Lunit_a
+        .byte 1, 27                     # DW_AT_decl_file and DW_AT_decl_line.
         .byte 0
         .byte 0                         # End of the Inner definition.
 .Labstract_method:
@@ -240,6 +257,8 @@
         .uleb128 1
         .asciz "specification_b.cc"
         .short 0x0004
+        .asciz "/build/b"
+        .long 0
         .long 0x18                      # DW_AT_addr_base.
 .Lconcrete_method_b:
         .uleb128 15
@@ -253,5 +272,10 @@
         .uleb128 2                      # Expression length.
         .byte 0xa1, 0x01                # DW_OP_addrx 1.
         .byte 0                         # End of the concrete instance.
+        .uleb128 2
+        .asciz "Copy"
+        .uleb128 18
+        .long .Lmember_x - .Ldebug_info_start
+        .byte 0                         # End of Copy.
         .byte 0                         # End of unit B.
 .Lunit_b_end:

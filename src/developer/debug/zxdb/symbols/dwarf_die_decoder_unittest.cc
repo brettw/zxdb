@@ -4,6 +4,9 @@
 
 #include "src/developer/debug/zxdb/symbols/dwarf_die_decoder.h"
 
+#include <algorithm>
+#include <initializer_list>
+
 #include <gtest/gtest.h>
 
 #include "src/developer/debug/zxdb/symbols/dwarf/data_reader.h"
@@ -171,6 +174,7 @@ class DwarfDieDecoderTest : public testing::Test {
               kImplicitCount);
     AddAbbrev(kOtherFormsAbbrev, DwarfTag::kVariable, false,
               {{DwarfAttr::kConstValue, DwarfForm::kUdata},
+               {DwarfAttr::kLowPc, DwarfForm::kAddr},
                {DwarfAttr::kHighPc, DwarfForm::kAddr},
                {DwarfAttr::kLocation, DwarfForm::kBlock1}});
     AddAbbrev(
@@ -263,6 +267,7 @@ class DwarfDieDecoderTest : public testing::Test {
     other_forms_offset_ = NextOffset();
     writer_.Uleb(kOtherFormsAbbrev);
     writer_.Uleb(9);           // DW_AT_const_value.
+    writer_.Fixed(0x1800, 8);  // DW_AT_low_pc.
     writer_.Fixed(0x2000, 8);  // DW_AT_high_pc.
     info_.push_back(1);        // DW_AT_location length.
     info_.push_back(DwarfOp::kReg0 + 5);
@@ -543,18 +548,15 @@ TEST(DwarfDieDecoder, IndirectConstantAndFullWidthAttribute) {
 
 TEST_F(DwarfDieDecoderTest, AbstractOrigin) {
   static constexpr DwarfAttr kAttrs[] = {
-      DwarfAttr::kName,  DwarfAttr::kDeclLine, DwarfAttr::kExternal,      DwarfAttr::kByteSize,
-      DwarfAttr::kLowPc, DwarfAttr::kHighPc,   DwarfAttr::kAbstractOrigin};
+      DwarfAttr::kName,  DwarfAttr::kDeclLine, DwarfAttr::kExternal, DwarfAttr::kByteSize,
+      DwarfAttr::kLowPc, DwarfAttr::kHighPc,   DwarfAttr::kRanges,   DwarfAttr::kAbstractOrigin};
   DwarfDieDecoder decoder(binary(), kAttrs);
   ASSERT_TRUE(decoder.Decode(GetDie(concrete_offset())));
 
   // The concrete DIE gives these values.
   EXPECT_EQ(20u, decoder.GetUnsignedConstant(DwarfAttr::kDeclLine));
   EXPECT_EQ(0x1000u, decoder.GetAddress(DwarfAttr::kLowPc));
-  std::optional<DwarfDieDecoder::HighPC> high_pc = decoder.GetHighPC();
-  ASSERT_TRUE(high_pc);
-  EXPECT_TRUE(high_pc->is_constant);
-  EXPECT_EQ(0x20u, high_pc->value);
+  EXPECT_EQ(AddressRanges(AddressRange(0x1000, 0x1020)), decoder.GetCodeRanges());
 
   // The abstract origin gives these values. DW_AT_byte_size is an implicit constant.
   EXPECT_STREQ("Func", decoder.GetCString(DwarfAttr::kName).value_or(""));
@@ -703,7 +705,8 @@ TEST_F(DwarfDieDecoderTest, GetAbstractOrigin) {
 TEST_F(DwarfDieDecoderTest, Forms) {
   static constexpr DwarfAttr kAttrs[] = {
       DwarfAttr::kDeclaration, DwarfAttr::kArtificial, DwarfAttr::kConstValue, DwarfAttr::kLocation,
-      DwarfAttr::kAddrBase,    DwarfAttr::kType,       DwarfAttr::kCount,      DwarfAttr::kHighPc};
+      DwarfAttr::kAddrBase,    DwarfAttr::kType,       DwarfAttr::kCount,      DwarfAttr::kLowPc,
+      DwarfAttr::kHighPc,      DwarfAttr::kRanges};
   DwarfDieDecoder decoder(binary(), kAttrs);
   ASSERT_TRUE(decoder.Decode(GetDie(forms_offset())));
 
@@ -716,7 +719,7 @@ TEST_F(DwarfDieDecoderTest, Forms) {
             decoder.GetConstValue(DwarfAttr::kConstValue).GetConstValue(8));
 
   std::vector<uint8_t> expected_location = {DwarfOp::kReg0 + 3, DwarfOp::kStackValue};
-  EXPECT_EQ(expected_location, decoder.GetBlock(DwarfAttr::kLocation));
+  EXPECT_TRUE(std::ranges::equal(expected_location, decoder.GetBlock(DwarfAttr::kLocation)));
 
   // Offset 0 is a valid value.
   EXPECT_EQ(0u, decoder.GetSectionOffset(DwarfAttr::kAddrBase));
@@ -733,17 +736,14 @@ TEST_F(DwarfDieDecoderTest, Forms) {
   // A missing attribute has no value.
   EXPECT_FALSE(decoder.Has(DwarfAttr::kHighPc));
   EXPECT_FALSE(decoder.GetValue(DwarfAttr::kHighPc));
-  EXPECT_FALSE(decoder.GetHighPC());
+  EXPECT_TRUE(decoder.GetCodeRanges().empty());
 
   ASSERT_TRUE(decoder.Decode(GetDie(other_forms_offset())));
   EXPECT_EQ(ConstValue(9).GetConstValue(8),
             decoder.GetConstValue(DwarfAttr::kConstValue).GetConstValue(8));
-  std::optional<DwarfDieDecoder::HighPC> high_pc = decoder.GetHighPC();
-  ASSERT_TRUE(high_pc);
-  EXPECT_FALSE(high_pc->is_constant);
-  EXPECT_EQ(0x2000u, high_pc->value);
+  EXPECT_EQ(AddressRanges(AddressRange(0x1800, 0x2000)), decoder.GetCodeRanges());
   std::vector<uint8_t> expected_block = {DwarfOp::kReg0 + 5};
-  EXPECT_EQ(expected_block, decoder.GetBlock(DwarfAttr::kLocation));
+  EXPECT_TRUE(std::ranges::equal(expected_block, decoder.GetBlock(DwarfAttr::kLocation)));
 }
 
 TEST_F(DwarfDieDecoderTest, GetInteger) {
@@ -800,7 +800,8 @@ TEST_F(DwarfDieDecoderTest, ConstantAccessors) {
   EXPECT_EQ(255u, decoder.GetUnsignedConstant(DwarfAttr::kByteSize));
   EXPECT_EQ(-1, decoder.GetSignedConstant(DwarfAttr::kByteSize));
 
-  // DW_FORM_data16 doesn't fit in 64 bits.
+  // DW_FORM_data16 supplies constant bytes only.
+  EXPECT_TRUE(decoder.GetBlock(DwarfAttr::kBitSize).empty());
   EXPECT_EQ(std::nullopt, decoder.GetUnsignedConstant(DwarfAttr::kBitSize));
   EXPECT_EQ(std::nullopt, decoder.GetSignedConstant(DwarfAttr::kBitSize));
   EXPECT_EQ(std::nullopt, decoder.GetInteger(DwarfAttr::kBitSize, false));
@@ -821,7 +822,7 @@ TEST_F(DwarfDieDecoderTest, ConstantAccessors) {
 
 TEST_F(DwarfDieDecoderTest, AddressTableUnit) {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kLowPc, DwarfAttr::kHighPc, DwarfAttr::kEntryPc,
-                                         DwarfAttr::kCallReturnPc};
+                                         DwarfAttr::kCallReturnPc, DwarfAttr::kRanges};
   DwarfDie die = GetDieInUnit(kDwoUnit, addresses_offset());
   ASSERT_TRUE(die);
 
@@ -837,15 +838,57 @@ TEST_F(DwarfDieDecoderTest, AddressTableUnit) {
 
   // DW_FORM_LLVM_addrx_offset is an entry plus an offset.
   EXPECT_EQ(0x5010u, decoder.GetAddress(DwarfAttr::kHighPc));
-  std::optional<DwarfDieDecoder::HighPC> high_pc = decoder.GetHighPC();
-  ASSERT_TRUE(high_pc);
-  EXPECT_FALSE(high_pc->is_constant);
-  EXPECT_EQ(0x5010u, high_pc->value);
+  EXPECT_TRUE(decoder.GetCodeRanges().empty());  // The high address precedes the low address.
 
   // The tombstone value means removed code, in the table and in DW_FORM_addr.
   EXPECT_EQ(std::nullopt, decoder.GetAddress(DwarfAttr::kEntryPc));
   EXPECT_TRUE(decoder.Has(DwarfAttr::kCallReturnPc));
   EXPECT_EQ(std::nullopt, decoder.GetAddress(DwarfAttr::kCallReturnPc));
+}
+
+TEST_F(DwarfDieDecoderTest, LowHighPcRangeFallback) {
+  // The root has a low address, an indirect high PC, and a range list at offset zero.
+  const uint8_t abbrev[] = {1, 0x11, 0, 0x11, 0x01, 0x12, 0x16, 0x55, 0x17, 0, 0, 0};
+  auto check = [&](uint8_t address_size, uint64_t low, DwarfForm high_form,
+                   std::initializer_list<uint8_t> high_bytes, AddressRanges expected) {
+    SCOPED_TRACE(testing::Message() << "address size " << +address_size << ", low " << low
+                                    << ", high form " << DwarfFormToString(high_form));
+    std::vector<uint8_t> info, ranges;
+    DwarfSectionBuilder writer(info, Endian::kLittle);
+    auto unit = writer.BeginUnit({.version = 4, .address_size = address_size});
+    writer.Uleb(1);
+    writer.Address(low, address_size);
+    writer.Uleb(static_cast<uint64_t>(high_form));
+    writer.Bytes(high_bytes);
+    writer.Offset(0, 4);
+    writer.EndUnit(unit);
+
+    // DWARF 4 base selection sets the base to zero, followed by [0x30, 0x40) and the terminator.
+    DwarfSectionBuilder list(ranges, Endian::kLittle);
+    constexpr uint64_t kRangeList[] = {UINT64_MAX, 0, 0x30, 0x40, 0, 0};
+    for (uint64_t address : kRangeList)
+      list.Address(address, address_size);
+
+    DwarfBinary input(DwarfSections{.info = info, .abbrev = abbrev, .ranges = ranges});
+    static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kLowPc, DwarfAttr::kHighPc,
+                                           DwarfAttr::kRanges};
+    DwarfDieDecoder decoder(input, kAttrs, {&binary(), UnitIndex(false, kSkeletonUnit)});
+    ASSERT_TRUE(decoder.Decode(input.GetUnitAtIndex(UnitIndex(false, 0))->GetUnitDie()));
+    EXPECT_EQ(expected, decoder.GetCodeRanges());
+  };
+
+  // Unusable pairs use the list. A readable pair takes precedence even when it gives no code.
+  AddressRanges fallback(AddressRange(0x30, 0x40));
+  check(8, 0x100, DwarfForm::kSdata, {0x7f}, fallback);  // Signed offset -1.
+  check(8, 0, DwarfForm::kAddrx1, {42}, fallback);       // Unresolved high PC.
+  check(8, 0x100, DwarfForm::kSdata, {4}, AddressRanges(AddressRange(0x100, 0x104)));
+  check(8, 0, DwarfForm::kData1, {4}, {});
+  check(8, 0x100, DwarfForm::kData1, {0}, {});
+  check(8, UINT64_MAX - 1, DwarfForm::kData1, {2}, {});  // Addition overflows 64 bits.
+  check(4, 0xfffffffe, DwarfForm::kData1, {1}, AddressRanges(AddressRange(0xfffffffe, 0xffffffff)));
+  check(4, 0xfffffffe, DwarfForm::kData1, {2}, {});  // End exceeds the unit's address width.
+  // The high address is skeleton entry 0 (0x5000) plus 0xffffffff.
+  check(4, 0x100, DwarfForm::kLlvmAddrxOffset, {0, 0xff, 0xff, 0xff, 0xff}, {});
 }
 
 TEST_F(DwarfDieDecoderTest, CorruptBlockLength) {
@@ -872,7 +915,7 @@ TEST_F(DwarfDieDecoderTest, WrongForm) {
   // The attributes are present but can't be converted.
   EXPECT_TRUE(decoder.Has(DwarfAttr::kDeclaration));
   EXPECT_EQ(std::nullopt, decoder.GetCString(DwarfAttr::kDeclaration));
-  EXPECT_EQ(std::nullopt, decoder.GetBlock(DwarfAttr::kDeclaration));
+  EXPECT_TRUE(decoder.GetBlock(DwarfAttr::kDeclaration).empty());
   EXPECT_FALSE(decoder.GetReference(DwarfAttr::kDeclaration).is_valid());
   EXPECT_FALSE(decoder.GetConstValue(DwarfAttr::kAddrBase).has_value());
   EXPECT_EQ(std::nullopt, decoder.GetAddress(DwarfAttr::kLocation));

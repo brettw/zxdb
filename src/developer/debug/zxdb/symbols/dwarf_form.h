@@ -151,10 +151,6 @@ enum class DwarfForm : int {
 bool DwarfFormIsBlock(DwarfForm form);
 bool DwarfFormIsConstant(DwarfForm form);
 
-// Returns true if the form is of the "address" class (DWARF 5 section 7.5.5). These forms hold an
-// address or an index into the address table of the unit. Includes the GNU and LLVM extensions.
-bool DwarfFormIsAddress(DwarfForm form);
-
 // Converts the form to a string, optionally including the numeric value. Invalid or unknown values
 // will be formatted as "<undefined>" and will always include the numeric value.
 std::string DwarfFormToString(DwarfForm form, bool include_number = false);

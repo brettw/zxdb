@@ -9,7 +9,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <vector>
 
 #include "src/developer/debug/zxdb/common/address_ranges.h"
 #include "src/developer/debug/zxdb/common/int128_t.h"
@@ -87,17 +86,6 @@ class DwarfDieDecoder {
     const DwarfDie* source_ = nullptr;
   };
 
-  // DW_AT_high_pc is special: If it is of class "address", it's an address, and if it's of class
-  // "constant" it's an unsigned integer offset from the low PC. This struct encodes whether it was
-  // a constant or not in the output. Use with GetHighPC().
-  struct HighPC {
-    HighPC() = default;
-    HighPC(bool c, uint64_t v) : is_constant(c), value(v) {}
-
-    bool is_constant = false;
-    uint64_t value = 0;
-  };
-
   // The binary and attribute table must outlive this class. A static constexpr array is a good
   // attribute table.
   //
@@ -133,9 +121,6 @@ class DwarfDieDecoder {
   // reference are valid until the next Decode() or until the decoder is destroyed.
   const AttributeValue* GetValue(DwarfAttr attribute) const;
 
-  // Returns the unit context for a decoded attribute, including the skeleton for split DWARF.
-  UnitContextResult GetAttributeUnitContext(const AttributeValue& value) const;
-
   // Returns the value of a flag. Constants are also accepted: zero is false.
   std::optional<bool> GetBool(DwarfAttr attribute) const;
 
@@ -168,8 +153,9 @@ class DwarfDieDecoder {
   // references and interpret it.
   std::optional<uint64_t> GetSectionOffset(DwarfAttr attribute) const;
 
-  // Accepts the block and exprloc form classes.
-  std::optional<std::vector<uint8_t>> GetBlock(DwarfAttr attribute) const;
+  // Borrows block and exprloc bytes from the binary. Other forms and missing values give an empty
+  // span.
+  std::span<const uint8_t> GetBlock(DwarfAttr attribute) const;
 
   // Returns the constant as the bytes it has in target memory. The type of the value decides how to
   // read the bytes:
@@ -180,9 +166,6 @@ class DwarfDieDecoder {
   //   - The block forms give the block.
   // Returns an unset ConstValue when the attribute isn't present or has an unsupported form.
   ConstValue GetConstValue(DwarfAttr attribute) const;
-
-  // Requires DW_AT_high_pc in the attribute table.
-  std::optional<HighPC> GetHighPC() const;
 
   // Returns the code ranges from the decoded DW_AT_low_pc, DW_AT_high_pc, and DW_AT_ranges.
   // The decoder must have all three in its attribute table.
@@ -243,6 +226,9 @@ class DwarfDieDecoder {
   // Decodes a cross-DIE reference. Return value will be !is_valid() on failure.
   static DwarfDie DecodeReference(const DwarfBinary& binary, const DwarfDie& die,
                                   const FormValue& form);
+
+  // Returns the unit context for a decoded attribute, including the skeleton for split DWARF.
+  UnitContextResult GetAttributeUnitContext(const AttributeValue& value) const;
 
   // Decodes a value of the address class. See GetAddress().
   std::optional<uint64_t> DecodeAddress(const AttributeValue& value) const;

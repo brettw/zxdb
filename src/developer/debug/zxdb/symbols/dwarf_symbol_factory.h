@@ -21,11 +21,13 @@ class CompileUnit;
 class DwarfBinary;
 class DwarfDie;
 class DwarfDieDecoder;
+class FileLine;
 struct FormValue;
 class LazySymbol;
 class ModuleSymbols;
 class UncachedLazySymbol;
 struct UnitContextSource;
+class Value;
 class VariableLocation;
 
 // Implementation of SymbolFactory that reads from the DWARF symbols in the given DwarfBinary.
@@ -72,6 +74,9 @@ class DwarfSymbolFactory : public SymbolFactory {
   LazySymbol MakeLazy(const DwarfDie& die) const;
   UncachedLazySymbol MakeUncachedLazy(const DwarfDie& die) const;
 
+  FileLine DecodeFileLine(const DwarfDieDecoder& decoder, DwarfAttr file_attr,
+                          DwarfAttr line_attr) const;
+  void DecodeValue(const DwarfDieDecoder& decoder, Value& value) const;
   VariableLocation DecodeLocation(const DwarfDie& die, const FormValue& form) const;
 
   // The size of one array dimension. At most one is set. Neither is set when the size is unknown.

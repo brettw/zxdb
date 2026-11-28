@@ -96,12 +96,6 @@ bool DwarfFormIsConstant(DwarfForm form) {
          form == DwarfForm::kUdata || form == DwarfForm::kImplicitConst;
 }
 
-bool DwarfFormIsAddress(DwarfForm form) {
-  return form == DwarfForm::kAddr || form == DwarfForm::kAddrx || form == DwarfForm::kAddrx1 ||
-         form == DwarfForm::kAddrx2 || form == DwarfForm::kAddrx3 || form == DwarfForm::kAddrx4 ||
-         form == DwarfForm::kGnuAddrIndex || form == DwarfForm::kLlvmAddrxOffset;
-}
-
 std::string DwarfFormToString(DwarfForm form, bool include_number) {
   unsigned int_form = static_cast<unsigned>(form);
   const char* name = nullptr;

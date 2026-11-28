@@ -283,10 +283,22 @@ void UnitIndexer::Scan(std::vector<IndexNode::SymbolRef>* main_functions,
       auto parent_idx = die.parent_index();
       if (!parent_idx)
         continue;
-      const auto& parent = indexable_[*parent_idx];
+      auto& parent = indexable_[*parent_idx];
       // Names that already contain template arguments need no parameter decoding.
       if (!parent.has_modified_template_name() && debug::StringContains(parent.name(), "<"))
         continue;
+
+      if (!type_decoder_.Decode(die))
+        continue;
+
+      if (DwarfDie type_die = type_decoder_.GetReference(DwarfAttr::kType)) {
+        std::string fixup_template_name(parent.name());
+        AddTemplateParameterToName(fixup_template_name, type_die.short_name());
+        parent.set_name(std::move(fixup_template_name));
+        parent.set_has_modified_template_name();
+      }
+
+      continue;
     }
 
     // This DIE is of the type we want to index so decode.
@@ -307,31 +319,6 @@ void UnitIndexer::Scan(std::vector<IndexNode::SymbolRef>* main_functions,
       // evaluates to a correct value where it might not be allowed in the actual language.
       //
       // As a result, we don't also check DW_AT_external.
-      continue;
-    } else if (kind == IndexNode::Kind::kTemplateParameter) {
-      // This is a template type parameter. We don't need to index this, but we do need to fixup the
-      // name of the parent DIE to reflect the template types. There can be any number of these for
-      // a type.
-      auto parent_idx = die.parent_index();
-      if (!parent_idx)
-        continue;
-
-      NamedSymbolRef& parent = indexable_[*parent_idx];
-
-      std::string fixup_template_name(parent.name());
-
-      // Unfortunately, we need to decode again here to get the actual type instantiation. This
-      // should be relatively quick and there should still be an overall speedup when using
-      // -gsimple-template-names due to the drastically reduced symbol size.
-      if (!type_decoder_.Decode(die))
-        continue;
-
-      if (DwarfDie type_die = type_decoder_.GetReference(DwarfAttr::kType)) {
-        AddTemplateParameterToName(fixup_template_name, type_die.short_name());
-        parent.set_name(std::move(fixup_template_name));
-        parent.set_has_modified_template_name();
-      }
-
       continue;
     }
 

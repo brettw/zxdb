@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <limits>
 #include <utility>
+#include <vector>
 
 #include "src/developer/debug/zxdb/common/endian.h"
 #include "src/developer/debug/zxdb/symbols/const_value.h"
@@ -175,16 +176,12 @@ std::optional<uint64_t> DwarfDieDecoder::GetSectionOffset(DwarfAttr attribute) c
   return std::nullopt;
 }
 
-std::optional<std::vector<uint8_t>> DwarfDieDecoder::GetBlock(DwarfAttr attribute) const {
+std::span<const uint8_t> DwarfDieDecoder::GetBlock(DwarfAttr attribute) const {
   const AttributeValue* value = GetValue(attribute);
-  if (!value)
-    return std::nullopt;
-  if (value->form.form_class != FormValue::Class::kBlock &&
-      value->form.form_class != FormValue::Class::kExprloc)
-    return std::nullopt;
-
-  auto block = *value->form.AsBlock();
-  return std::vector<uint8_t>(block.begin(), block.end());
+  if (value && (value->form.form_class == FormValue::Class::kBlock ||
+                value->form.form_class == FormValue::Class::kExprloc))
+    return *value->form.AsBlock();
+  return {};
 }
 
 std::optional<int128_t> DwarfDieDecoder::GetInteger(DwarfAttr attribute,
@@ -230,21 +227,6 @@ ConstValue DwarfDieDecoder::GetConstValue(DwarfAttr attribute) const {
   return ConstValue();
 }
 
-std::optional<DwarfDieDecoder::HighPC> DwarfDieDecoder::GetHighPC() const {
-  const AttributeValue* value = GetValue(DwarfAttr::kHighPc);
-  if (!value)
-    return std::nullopt;
-
-  if (value->form.form_class == FormValue::Class::kConstant) {
-    if (std::optional<uint64_t> as_constant = GetUnsignedConstant(DwarfAttr::kHighPc))
-      return HighPC(true, *as_constant);
-  } else if (value->form.form_class == FormValue::Class::kAddress) {
-    if (std::optional<uint64_t> as_addr = DecodeAddress(*value))
-      return HighPC(false, *as_addr);
-  }
-  return std::nullopt;
-}
-
 AddressRanges DwarfDieDecoder::GetCodeRanges() const {
   if (auto range = GetLowHighEncodedCodeRange())
     return std::move(*range);
@@ -278,38 +260,36 @@ AddressRanges DwarfDieDecoder::GetCodeRanges() const {
 }
 
 std::optional<AddressRanges> DwarfDieDecoder::GetLowHighEncodedCodeRange() const {
-  const DwarfDieDecoder::AttributeValue* low = GetValue(DwarfAttr::kLowPc);
-  const DwarfDieDecoder::AttributeValue* high = GetValue(DwarfAttr::kHighPc);
-  // Note that the "high pc" has an offset form so don't check that it has an FC_Address form yet.
-  if (!low || !high || !DwarfFormIsAddress(low->form.form)) {
-    return std::nullopt;
-  }
-
+  const auto* low = GetValue(DwarfAttr::kLowPc);
+  const auto* high = GetValue(DwarfAttr::kHighPc);
   // The two attributes describe one range, so they must come from the same DIE. A DIE with only
   // DW_AT_low_pc doesn't get DW_AT_high_pc from its abstract origin. LLDB has the same rule.
-  if (low->source_ != high->source_)
+  if (!low || !high || low->source_ != high->source_)
     return std::nullopt;
 
-  // The low address must be a valid address. The decoder resolves address indices in the address
-  // table of the skeleton unit for .dwo files.
-  std::optional<uint64_t> low_addr = GetAddress(DwarfAttr::kLowPc);
+  auto low_addr = DecodeAddress(*low);
   if (!low_addr)
     return std::nullopt;
 
-  // The high PC is an address, or an offset from the low address.
-  std::optional<DwarfDieDecoder::HighPC> high_pc = GetHighPC();
-  if (!high_pc)
-    return std::nullopt;
+  int128_t high_addr;
+  if (high->form.form_class == FormValue::Class::kConstant) {
+    auto offset = high->form.AsInteger(false);
+    if (!offset || *offset < 0)
+      return std::nullopt;
+    // Add at full precision so an overflowing offset still exceeds the unit's address width.
+    high_addr = *low_addr + *offset;
+  } else {
+    auto address = DecodeAddress(*high);
+    if (!address)
+      return std::nullopt;
+    high_addr = *address;
+  }
+
   uint64_t max_address =
       std::numeric_limits<uint64_t>::max() >> (64 - low->params.address_size * 8);
-  if (*low_addr == 0 || *low_addr > max_address)
+  if (*low_addr == 0 || high_addr <= *low_addr || high_addr > max_address)
     return AddressRanges();
-  if (high_pc->is_constant && high_pc->value > max_address - *low_addr)
-    return AddressRanges();
-  uint64_t high_addr = high_pc->is_constant ? *low_addr + high_pc->value : high_pc->value;
-  if (high_addr <= *low_addr || high_addr > max_address)
-    return AddressRanges();
-  return AddressRanges(AddressRange(*low_addr, high_addr));
+  return AddressRanges(AddressRange(*low_addr, static_cast<uint64_t>(high_addr)));
 }
 
 DwarfDie DwarfDieDecoder::GetReference(DwarfAttr attribute) const {

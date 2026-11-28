@@ -178,6 +178,8 @@ Callers and implementations must preserve these invariants:
   normal DIE resolution can still check the entry.
 - All file names from line tables come from `ResolveLineFileName()`, so names
   from line rows, `DW_AT_decl_file`, and the file index compare equal.
+  When the module supplies no build directory, declaration and call locations
+  use the compilation directory of the DIE that supplies the file attribute.
 - The DIE attribute, line table, location list, range list, aranges, and
   name and package index parsers read section bytes from `DwarfSections`.
   `DwarfBinary` populates the views from little-endian ELF32 and ELF64.

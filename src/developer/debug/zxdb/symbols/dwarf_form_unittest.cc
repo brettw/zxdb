@@ -52,19 +52,4 @@ TEST(DwarfForm, DwarfFormIsConstant) {
   EXPECT_FALSE(DwarfFormIsConstant(DwarfForm::kBlock1));
 }
 
-TEST(DwarfForm, DwarfFormIsAddress) {
-  EXPECT_TRUE(DwarfFormIsAddress(DwarfForm::kAddr));
-  EXPECT_TRUE(DwarfFormIsAddress(DwarfForm::kAddrx));
-  EXPECT_TRUE(DwarfFormIsAddress(DwarfForm::kAddrx1));
-  EXPECT_TRUE(DwarfFormIsAddress(DwarfForm::kAddrx4));
-  EXPECT_TRUE(DwarfFormIsAddress(DwarfForm::kGnuAddrIndex));
-  EXPECT_TRUE(DwarfFormIsAddress(DwarfForm::kLlvmAddrxOffset));
-
-  EXPECT_FALSE(DwarfFormIsAddress(DwarfForm::kNone));
-  EXPECT_FALSE(DwarfFormIsAddress(DwarfForm::kData8));
-  EXPECT_FALSE(DwarfFormIsAddress(DwarfForm::kUdata));
-  EXPECT_FALSE(DwarfFormIsAddress(DwarfForm::kRefAddr));
-  EXPECT_FALSE(DwarfFormIsAddress(DwarfForm::kSecOffset));
-}
-
 }  // namespace zxdb

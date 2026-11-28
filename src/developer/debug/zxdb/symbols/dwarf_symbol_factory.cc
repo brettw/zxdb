@@ -44,20 +44,6 @@ namespace zxdb {
 
 namespace {
 
-// Extracts a FileLine if possible from the given input. If the optional values aren't present, or
-// are empty, returns an empty FileLine.
-FileLine MakeFileLine(const DwarfBinary* binary, const DwarfDie& die,
-                      const std::optional<std::string>& file, const std::optional<uint64_t>& line,
-                      std::string compilation_dir) {
-  if (!file || file->empty() || !line || *line == 0)
-    return FileLine();
-  if (compilation_dir.empty()) {
-    if (auto context = binary->GetUnitContext(die))
-      compilation_dir = context.value()->compilation_dir().value_or(std::string_view());
-  }
-  return FileLine(*file, compilation_dir, static_cast<int>(*line));
-}
-
 // The attributes of an array subrange. Clang writes DW_AT_count, and GCC writes DW_AT_upper_bound.
 constexpr DwarfAttr kArraySubrangeAttrs[] = {DwarfAttr::kCount, DwarfAttr::kUpperBound,
                                              DwarfAttr::kLowerBound, DwarfAttr::kType};
@@ -78,6 +64,23 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::CreateSymbol(DwarfDieRef die_ref) const 
     return fxl::MakeRefCounted<Symbol>();
 
   return DecodeSymbol(die);
+}
+
+FileLine DwarfSymbolFactory::DecodeFileLine(const DwarfDieDecoder& decoder, DwarfAttr file_attr,
+                                            DwarfAttr line_attr) const {
+  auto line = decoder.GetUnsignedConstant(line_attr);
+  if (!line || *line == 0)
+    return {};
+  auto file = decoder.GetFile(file_attr);
+  if (!file || file->empty())
+    return {};
+
+  std::string comp_dir = delegate_->GetBuildDirForSymbolFactory();
+  if (comp_dir.empty()) {
+    if (auto context = binary_->GetUnitContext(decoder.GetValue(file_attr)->die()))
+      comp_dir = context.value()->compilation_dir().value_or(std::string_view());
+  }
+  return FileLine(std::move(*file), std::move(comp_dir), static_cast<int>(*line));
 }
 
 VariableLocation DwarfSymbolFactory::DecodeLocation(const DwarfDie& die,
@@ -140,10 +143,8 @@ DwarfSymbolFactory::ArraySubrange DwarfSymbolFactory::ReadDynamicBound(
   bound.lower_bound = lower_bound;
   if (value->form.form == DwarfForm::kExprloc) {
     // The expression computes the value (DWARF 5 section 2.19). Its source is the subrange DIE.
-    std::optional<std::vector<uint8_t>> block = range_decoder.GetBlock(attribute);
-    if (!block)
-      return ArraySubrange();
-    bound.expression = DwarfExpr(std::move(*block), MakeUncachedLazy(value->die()));
+    auto block = *value->form.AsBlock();
+    bound.expression = DwarfExpr({block.begin(), block.end()}, MakeUncachedLazy(value->die()));
   } else if (DwarfDie referenced = range_decoder.GetReference(attribute)) {
     // A reference to a variable that holds the value.
     bound.variable = MakeLazy(referenced);
@@ -382,18 +383,6 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeFunction(const DwarfDie& die, Dwar
   std::optional<const char*> linkage_name = decoder.GetCString(DwarfAttr::kLinkageName);
   DwarfDie return_type = decoder.GetReference(DwarfAttr::kType);
 
-  // Declaration location.
-  std::optional<std::string> decl_file = decoder.GetFile(DwarfAttr::kDeclFile);
-  std::optional<uint64_t> decl_line = decoder.GetUnsignedConstant(DwarfAttr::kDeclLine);
-
-  // Call location (inline functions only).
-  std::optional<std::string> call_file;
-  std::optional<uint64_t> call_line;
-  if (tag == DwarfTag::kInlinedSubroutine) {
-    call_file = decoder.GetFile(DwarfAttr::kCallFile);
-    call_line = decoder.GetUnsignedConstant(DwarfAttr::kCallLine);
-  }
-
   // The expression source is the DIE that has the attribute, so the expression uses the address
   // table of that DIE's unit.
   VariableLocation frame_base;
@@ -409,14 +398,9 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeFunction(const DwarfDie& die, Dwar
   if (linkage_name)
     function->set_linkage_name(*linkage_name);
   function->set_code_ranges(decoder.GetCodeRanges());
-  if (decl_file) {
-    // The file name comes from the unit of the DIE that has DW_AT_decl_file.
-    function->set_decl_line(MakeFileLine(binary_.get(),
-                                         decoder.GetValue(DwarfAttr::kDeclFile)->die(), decl_file,
-                                         decl_line, delegate_->GetBuildDirForSymbolFactory()));
-  }
-  function->set_call_line(MakeFileLine(binary_.get(), die, call_file, call_line,
-                                       delegate_->GetBuildDirForSymbolFactory()));
+  function->set_decl_line(DecodeFileLine(decoder, DwarfAttr::kDeclFile, DwarfAttr::kDeclLine));
+  if (tag == DwarfTag::kInlinedSubroutine)
+    function->set_call_line(DecodeFileLine(decoder, DwarfAttr::kCallFile, DwarfAttr::kCallLine));
   if (return_type)
     function->set_return_type(MakeLazy(return_type));
   function->set_frame_base(std::move(frame_base));
@@ -600,24 +584,20 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCallSiteParameter(const DwarfDie& 
   // having inline location expressions. Technically, these are location expressions that could
   // be an offset to a location list, but our current supported compilers don't express it this way,
   // and there would seem to no point in doing so for this case.
-  std::optional<std::vector<uint8_t>> location = decoder.GetBlock(DwarfAttr::kLocation);
-  std::optional<std::vector<uint8_t>> value = decoder.GetBlock(DwarfAttr::kCallValue);
+  auto location = decoder.GetBlock(DwarfAttr::kLocation);
 
   // Decode the register number. We currently expect the location to be exactly one DWARF opcode
   // indicating the register (see call_site_parameter.h for more).
   std::optional<uint32_t> register_num;
-  if (location && location->size() == 1) {
-    uint8_t location_op = location->at(0);
+  if (location.size() == 1) {
+    uint8_t location_op = location.front();
     if (location_op >= DwarfOp::kReg0 && location_op <= DwarfOp::kReg31)
       register_num = location_op - DwarfOp::kReg0;
   }
 
-  // Convert a nonexistent value to one with an empty block. These are equivalent for our needs.
-  if (!value)
-    value.emplace();
-
+  auto value = decoder.GetBlock(DwarfAttr::kCallValue);
   return fxl::MakeRefCounted<CallSiteParameter>(
-      register_num, DwarfExpr(std::move(*value), MakeUncachedLazy(die)));
+      register_num, DwarfExpr({value.begin(), value.end()}, MakeUncachedLazy(die)));
 }
 
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCollection(const DwarfDie& die) const {
@@ -730,6 +710,16 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeCompileUnit(const DwarfDie& die, D
                                           lang_enum, std::move(name_str), addr_base);
 }
 
+void DwarfSymbolFactory::DecodeValue(const DwarfDieDecoder& decoder, Value& value) const {
+  if (auto name = decoder.GetCString(DwarfAttr::kName))
+    value.set_assigned_name(*name);
+  if (DwarfDie type = decoder.GetReference(DwarfAttr::kType))
+    value.set_type(MakeLazy(type));
+  value.set_artificial(decoder.GetBool(DwarfAttr::kArtificial).value_or(false));
+  value.set_is_external(decoder.GetBool(DwarfAttr::kExternal).value_or(false));
+  value.set_const_value(decoder.GetConstValue(DwarfAttr::kConstValue));
+}
+
 fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeDataMember(const DwarfDie& die) const {
   static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kName,
                                          DwarfAttr::kType,
@@ -748,31 +738,15 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeDataMember(const DwarfDie& die) co
   if (!decoder.Decode(die))
     return fxl::MakeRefCounted<Symbol>();
 
-  std::optional<const char*> name = decoder.GetCString(DwarfAttr::kName);
-  DwarfDie type = decoder.GetReference(DwarfAttr::kType);
-  std::optional<bool> artificial = decoder.GetBool(DwarfAttr::kArtificial);
-  std::optional<bool> external = decoder.GetBool(DwarfAttr::kExternal);
   std::optional<uint64_t> member_offset =
       decoder.GetUnsignedConstant(DwarfAttr::kDataMemberLocation);
   std::optional<uint64_t> byte_size = decoder.GetUnsignedConstant(DwarfAttr::kByteSize);
   std::optional<uint64_t> bit_size = decoder.GetUnsignedConstant(DwarfAttr::kBitSize);
   std::optional<int64_t> bit_offset = decoder.GetSignedConstant(DwarfAttr::kBitOffset);
   std::optional<uint64_t> data_bit_offset = decoder.GetUnsignedConstant(DwarfAttr::kDataBitOffset);
-  ConstValue const_value = decoder.GetConstValue(DwarfAttr::kConstValue);
-
-  // These are set for Rust generators.
-  std::optional<std::string> decl_file = decoder.GetFile(DwarfAttr::kDeclFile);
-  std::optional<uint64_t> decl_line = decoder.GetUnsignedConstant(DwarfAttr::kDeclLine);
 
   auto result = fxl::MakeRefCounted<DataMember>();
-  if (name)
-    result->set_assigned_name(*name);
-  if (type)
-    result->set_type(MakeLazy(type));
-  if (artificial)
-    result->set_artificial(*artificial);
-  if (external)
-    result->set_is_external(*external);
+  DecodeValue(decoder, *result);
   if (member_offset)
     result->set_member_location(static_cast<uint32_t>(*member_offset));
   if (byte_size)
@@ -783,11 +757,7 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeDataMember(const DwarfDie& die) co
     result->set_bit_size(static_cast<uint32_t>(*bit_size));
   if (data_bit_offset)
     result->set_data_bit_offset(static_cast<uint32_t>(*data_bit_offset));
-  result->set_const_value(std::move(const_value));
-  if (decl_file) {
-    result->set_decl_line(MakeFileLine(binary_.get(), die, decl_file, decl_line,
-                                       delegate_->GetBuildDirForSymbolFactory()));
-  }
+  result->set_decl_line(DecodeFileLine(decoder, DwarfAttr::kDeclFile, DwarfAttr::kDeclLine));
   return result;
 }
 
@@ -1124,7 +1094,6 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeVariable(const DwarfDie& die) cons
     return fxl::MakeRefCounted<Symbol>();
 
   DwarfDie specification = decoder.GetReference(DwarfAttr::kSpecification);
-  std::optional<const char*> name = decoder.GetCString(DwarfAttr::kName);
 
   // The expression source is the DIE that has the attribute. A location can come from an abstract
   // origin in another unit, for example for a static local of an inline function.
@@ -1132,23 +1101,9 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeVariable(const DwarfDie& die) cons
   if (const DwarfDieDecoder::AttributeValue* value = decoder.GetValue(DwarfAttr::kLocation))
     location = DecodeLocation(value->die(), value->form);
 
-  DwarfDie type = decoder.GetReference(DwarfAttr::kType);
-  std::optional<bool> external = decoder.GetBool(DwarfAttr::kExternal);
-  std::optional<bool> artificial = decoder.GetBool(DwarfAttr::kArtificial);
-  ConstValue const_value = decoder.GetConstValue(DwarfAttr::kConstValue);
-
   auto variable = fxl::MakeRefCounted<Variable>(die.tag());
-
-  if (name)
-    variable->set_assigned_name(*name);
-  if (type)
-    variable->set_type(MakeLazy(type));
-  if (external)
-    variable->set_is_external(*external);
-  if (artificial)
-    variable->set_artificial(*artificial);
+  DecodeValue(decoder, *variable);
   variable->set_location(std::move(location));
-  variable->set_const_value(std::move(const_value));
 
   // The definition of a static data member references its declaration in the class with
   // DW_AT_specification, so the class is the parent. Other variables use the parent of their own

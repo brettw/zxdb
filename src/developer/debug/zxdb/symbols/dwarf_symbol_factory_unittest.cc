@@ -874,6 +874,22 @@ TEST(DwarfSymbolFactory, AbstractOriginInOtherUnit) {
   EXPECT_EQ(0x18u, expr_b->GetAddrBase());
 }
 
+TEST(DwarfSymbolFactory, InheritedMemberDeclFile) {
+  AssemblyFixture fixture("specification");
+  ASSERT_TRUE(fixture.Init());
+  auto symbol = fixture.UnitChild(1, 1);
+  ASSERT_TRUE(symbol);
+  const Collection* copy = symbol->As<Collection>();
+  ASSERT_TRUE(copy);
+  ASSERT_EQ(1u, copy->data_members().size());
+  const DataMember* member = copy->data_members()[0].Get()->As<DataMember>();
+  ASSERT_TRUE(member);
+  // Copy is in /build/b. Its member's origin in /build/a encodes file 1 (member.h) and line 27.
+  EXPECT_EQ("member.h", member->decl_line().file());
+  EXPECT_EQ(27, member->decl_line().line());
+  EXPECT_EQ("/build/a", member->decl_line().comp_dir());
+}
+
 TEST(DwarfSymbolFactory, StaticMemberDefinition) {
   // The definition of a static data member takes its name and type from the declaration in the
   // class, and the class is its parent.

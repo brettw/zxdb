@@ -350,14 +350,9 @@ std::vector<fxl::RefPtr<Function>> ModuleSymbolsImpl::GetMainFunctions() const {
           !decoder.GetBool(DwarfAttr::kMainSubprogram).value_or(false)) {
         continue;
       }
-      LazySymbol lazy_symbol = GetSymbolFactory()->MakeLazy(entry.die_ref);
-      const Symbol* symbol = lazy_symbol.Get();
-      if (!symbol) {
-        continue;
-      }
-      if (const Function* func = symbol->As<Function>()) {
+      auto symbol = GetSymbolFactory()->CreateSymbol(entry.die_ref);
+      if (const Function* func = symbol->As<Function>())
         result.emplace_back(RefPtrTo(func));
-      }
     }
     if (!result.empty()) {
       return result;
