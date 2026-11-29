@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <vector>
 
 #include "src/developer/debug/zxdb/client/breakpoint_observer.h"
 #include "src/developer/debug/zxdb/client/component_observer.h"
@@ -178,6 +179,7 @@ class ConsoleContext : public ProcessObserver,
   void WillDestroyProcess(Process* process, DestroyReason reason, int exit_code,
                           uint64_t timestamp) override;
   void WillLoadModuleSymbols(Process* process, int num_modules) override;
+  void DidLoadModuleSymbols(Process* process, LoadedModuleSymbols* module) override;
   void DidLoadAllModuleSymbols(Process* process) override;
   void OnSymbolLoadFailure(Process* process, const Err& err) override;
   void WillAutomaticallyContinue(debug_ipc::ResumeRequest::How how, const StopInfo& info) override;
@@ -295,6 +297,7 @@ class ConsoleContext : public ProcessObserver,
   // console is given back to the user.
   std::unique_ptr<std::thread> symbol_loading_printer_thread_;
   std::timed_mutex lock_timer_;
+  std::vector<std::string> symbol_load_notices_;  // Printed after the progress line ends.
 
   fxl::RefPtr<PrettyStackManager> pretty_stack_manager_;
 

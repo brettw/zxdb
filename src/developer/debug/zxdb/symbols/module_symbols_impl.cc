@@ -38,6 +38,7 @@
 #include "src/developer/debug/zxdb/symbols/resolve_options.h"
 #include "src/developer/debug/zxdb/symbols/symbol_context.h"
 #include "src/developer/debug/zxdb/symbols/symbol_data_provider.h"
+#include "src/developer/debug/zxdb/symbols/symbol_load_diagnostics.h"
 #include "src/developer/debug/zxdb/symbols/unit_symbol_factory.h"
 #include "src/developer/debug/zxdb/symbols/variable.h"
 
@@ -261,7 +262,9 @@ fxl::WeakPtr<ModuleSymbolsImpl> ModuleSymbolsImpl::GetWeakPtr() {
 }
 
 Err ModuleSymbolsImpl::Load(bool create_index) {
-  if (Err err = binary_->Load(GetWeakPtr(), DwarfSymbolFactory::kMainBinary); err.has_error()) {
+  auto diagnostics = std::make_shared<SymbolLoadDiagnostics>();
+  if (Err err = binary_->Load(GetWeakPtr(), DwarfSymbolFactory::kMainBinary, diagnostics);
+      err.has_error()) {
     return err;
   }
 
@@ -270,11 +273,13 @@ Err ModuleSymbolsImpl::Load(bool create_index) {
   if (create_index) {
     CreateIndex();
   }
+  load_problems_ = diagnostics->TakeProblems();
   return Err();
 }
 
 ModuleSymbolStatus ModuleSymbolsImpl::GetStatus() const {
   ModuleSymbolStatus status;
+  status.load_problems = load_problems_;
   status.build_id = binary_->GetBuildID();
   status.base = 0;               // We don't know this, only ProcessSymbols does.
   status.symbols_loaded = true;  // Since this instance exists at all.

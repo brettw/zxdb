@@ -133,6 +133,11 @@ void ProcessSymbols::InjectModuleForTesting(const std::string& name, const std::
   notifications_->DidLoadModuleSymbols(loaded_ptr);
 }
 
+std::string ProcessSymbols::GetModuleName(uint64_t base) const {
+  auto found = modules_.find(base);
+  return found == modules_.end() ? std::string() : found->second.name;
+}
+
 std::vector<ModuleSymbolStatus> ProcessSymbols::GetStatus() const {
   std::vector<ModuleSymbolStatus> result;
   for (const auto& [base, mod_info] : modules_) {

@@ -465,6 +465,7 @@ TEST(DwarfFixture, DiscoverPackage) {
   {
     TestSymbolModule setup(debug, program);
     ASSERT_TRUE(setup.Init(temp.path()).ok());
+    EXPECT_EQ(0u, setup.symbols()->GetStatus().load_problems.count());
     CheckIndexedFunction(*setup.symbols(), "LineTableFixtureVirtual",
                          "_Z23LineTableFixtureVirtuali", package);
     CheckIndexedFunction(*setup.symbols(), "split_function", "split_function", package);
@@ -477,6 +478,9 @@ TEST(DwarfFixture, DiscoverPackage) {
   ASSERT_TRUE(std::filesystem::copy_file(dir + "clang_split4_first.dwo", individual));
   TestSymbolModule setup(debug, program);
   ASSERT_TRUE(setup.Init(temp.path()).ok());
+  EXPECT_EQ((std::vector<std::string>{debug + ".dwp: No unique package CU for 1 skeleton. "
+                                              "Trying individual DWO files."}),
+            setup.symbols()->GetStatus().load_problems.messages);
   CheckIndexedFunction(*setup.symbols(), "LineTableFixtureVirtual", "_Z23LineTableFixtureVirtuali",
                        individual);
   CheckIndexedFunction(*setup.symbols(), "split_function", "split_function", debug + ".dwp");

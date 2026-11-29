@@ -7,6 +7,7 @@
 #include <lib/syslog/cpp/macros.h>
 
 #include <algorithm>
+#include <cinttypes>
 
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/line_file_table.h"
@@ -71,6 +72,7 @@ void AddLineTableJob(const DwarfBinary& binary, UnitIndex unit_index, uint64_t f
   LineTableJob& job = jobs->emplace_back();
   job.unit_index = unit_index;
   job.source = *source;
+  job.binary = &binary;
   job.size = GetLineTableSize(source->section, source->offset, source->endian);
   job.first_code_address = first_code_address;
 }
@@ -149,15 +151,16 @@ void SourceFileIndexer::RunJobs(LineFilePathResolver& resolver) {
     size_t index = next_job_.fetch_add(1, std::memory_order_relaxed);
     if (index >= jobs_.size())
       return;
-    RunJob(index, resolver);
+    if (Err err = RunJob(index, resolver); err.has_error() && jobs_[index].binary)
+      jobs_[index].binary->ReportProblem(err.msg());
   }
 }
 
-void SourceFileIndexer::RunJob(size_t index, LineFilePathResolver& resolver) {
+Err SourceFileIndexer::RunJob(size_t index, LineFilePathResolver& resolver) {
   const LineTableJob& job = jobs_[index];
   ErrOr<LineProgram> program = job.source.Parse();
   if (program.has_error())
-    return;
+    return program.err();
 
   // Keep the complete live sequences found before any decode error.
   LineProgram::FileScanResult scan = program.value().ScanFiles(job.first_code_address);
@@ -168,6 +171,9 @@ void SourceFileIndexer::RunJob(size_t index, LineFilePathResolver& resolver) {
     if (const std::string* name = resolver.Resolve(files, file_index))
       result.push_back(name);
   }
+  if (scan.status == LineProgramStatus::kCorrupt)
+    return Err("Line table at 0x%" PRIx64 " has a corrupt line program.", job.source.offset);
+  return Err();
 }
 
 }  // namespace zxdb

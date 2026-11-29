@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <filesystem>
 
 #include <gtest/gtest.h>
@@ -23,6 +24,7 @@
 #include "src/developer/debug/zxdb/symbols/line_details.h"
 #include "src/developer/debug/zxdb/symbols/resolve_options.h"
 #include "src/developer/debug/zxdb/symbols/symbol_context.h"
+#include "src/developer/debug/zxdb/symbols/symbol_load_diagnostics.h"
 #include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
 #include "src/developer/debug/zxdb/symbols/type.h"
 #include "src/developer/debug/zxdb/symbols/variable.h"
@@ -808,14 +810,52 @@ INSTANTIATE_TEST_SUITE_P(ModuleSymbols, GnuSplitDwarf,
 
 }  // namespace
 
+TEST(SymbolLoadDiagnostics, DeduplicatesAndCapsMessages) {
+  SymbolLoadDiagnostics diagnostics;
+  diagnostics.Report("0");
+  for (size_t i = 0; i < SymbolLoadDiagnostics::kMaxMessages; ++i)
+    diagnostics.Report(std::to_string(i));
+  diagnostics.Report("0");  // Already displayed.
+  diagnostics.Report("extra");
+  diagnostics.Report("extra");  // Each occurrence of an undisplayed problem counts.
+  auto problems = diagnostics.TakeProblems();
+  ASSERT_EQ(SymbolLoadDiagnostics::kMaxMessages, problems.messages.size());
+  for (size_t i = 0; i < problems.messages.size(); ++i)
+    EXPECT_EQ(std::to_string(i), problems.messages[i]);
+  EXPECT_EQ(2u, problems.omitted);
+}
+
+TEST(ModuleSymbols, MissingDwoFiles) {
+  const std::string dir = TestSymbolModule::GetTestDataDir();
+  files::ScopedTempDir temp;
+  ASSERT_FALSE(temp.path().empty());
+  TestSymbolModule module(dir + "fission/fission", "");
+  ASSERT_TRUE(module.Init(temp.path(), true).ok());
+
+  // The two skeletons name different files. Either worker can report first.
+  auto problems = module.symbols()->GetStatus().load_problems;
+  ASSERT_EQ(2u, problems.messages.size());
+  for (const char* name : {"main.dwo", "other.dwo"}) {
+    EXPECT_TRUE(std::ranges::any_of(problems.messages, [name](const std::string& message) {
+      return message.find(name) != std::string::npos;
+    })) << name;
+  }
+}
+
 TEST(ModuleSymbols, MismatchedDwoForAddress) {
   const std::string dir = TestSymbolModule::GetTestDataDir();
   files::ScopedTempDir temp;
+  ASSERT_FALSE(temp.path().empty());
   // Supply a valid DWO from another compilation under the name in clang_split's skeleton.
   ASSERT_TRUE(
       std::filesystem::copy_file(dir + "fission/main.dwo", temp.path() + "/clang_split.dwo"));
   TestSymbolModule setup(dir + "line_table_split/clang_split.so", "");
   ASSERT_TRUE(setup.Init(temp.path(), true).ok());
+  auto problems = setup.symbols()->GetStatus().load_problems;
+  ASSERT_EQ(1u, problems.messages.size());
+  EXPECT_EQ(0u, problems.omitted);
+  EXPECT_TRUE(problems.messages.front().ends_with(
+      "/clang_split.dwo: No split compile unit matches the skeleton."));
   const auto& symbols = setup.symbols()->binary()->GetELFSymbols();
   auto symbol = symbols.find("_Z17LineTableSplitSum19LineTableSplitPoint");
   ASSERT_NE(symbol, symbols.end());

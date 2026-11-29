@@ -39,6 +39,7 @@
 #include "src/developer/debug/zxdb/symbols/function.h"
 #include "src/developer/debug/zxdb/symbols/loaded_module_symbols.h"
 #include "src/developer/debug/zxdb/symbols/location.h"
+#include "src/developer/debug/zxdb/symbols/process_symbols.h"
 #include "src/lib/fxl/strings/string_printf.h"
 
 namespace zxdb {
@@ -700,6 +701,26 @@ void ConsoleContext::DidCreateProcess(Process* process, uint64_t timestamp) {
   }
 }
 
+void ConsoleContext::DidLoadModuleSymbols(Process* process, LoadedModuleSymbols* module) {
+  if (!module->module_symbols())
+    return;
+  size_t count = module->module_symbols()->load_problems().count();
+  if (!count)
+    return;
+  std::string name = process->GetSymbols()->GetModuleName(module->load_address());
+  std::string notice = fxl::StringPrintf(
+      "Symbols for %s loaded with %zu problem%s. Type \"process %d sym-stat\" for details.",
+      name.c_str(), count, count == 1 ? "" : "s", IdForTarget(process->GetTarget()));
+  if (symbol_loading_printer_thread_) {
+    symbol_load_notices_.push_back(std::move(notice));
+  } else if (GetConsoleMode() == ClientSettings::System::kConsoleMode_Embedded) {
+    // Symbol loading progress is visible while normal console output is disabled.
+    Console::get()->Write(OutputBuffer(Syntax::kWarning, notice));
+  } else {
+    Console::get()->Output(OutputBuffer(Syntax::kWarning, notice));
+  }
+}
+
 void ConsoleContext::DidLoadAllModuleSymbols(Process* process) {
   // Release the lock to signal the printing thread it's time to stop.
   lock_timer_.unlock();
@@ -710,6 +731,9 @@ void ConsoleContext::DidLoadAllModuleSymbols(Process* process) {
 
     // The symbols have been processed, indicate and give the console back to the user.
     Console::get()->Output("Done.");
+    for (const auto& notice : symbol_load_notices_)
+      Console::get()->Output(OutputBuffer(Syntax::kWarning, notice));
+    symbol_load_notices_.clear();
     // This must be called from the same thread as the MessageLoop, so the spawned thread cannot be
     // responsible for re-enabling the console input.
     Console::get()->EnableInput();

@@ -155,11 +155,40 @@ TEST(DwarfBinary, SkipsSectionWithBadCompressionHeader) {
   std::string path;
   ASSERT_TRUE(temp_dir.NewTempFileWithData(elf, &path));
 
-  DwarfBinary binary(path, "", "");
-  Err err = binary.Load({}, DwarfSymbolFactory::kMainBinary);
-  ASSERT_TRUE(err.ok()) << err.msg();
-  EXPECT_TRUE(binary.GetSections().info.empty());
-  EXPECT_EQ(1u, binary.GetSections().abbrev.size());
+  TestSymbolModule module(path, "");
+  ASSERT_TRUE(module.Init("", false).ok());
+  auto* binary = module.symbols()->binary();
+  EXPECT_TRUE(binary->GetSections().info.empty());
+  EXPECT_EQ(1u, binary->GetSections().abbrev.size());
+  EXPECT_EQ((std::vector<std::string>{path + ": .debug_info: truncated ELF compression header"}),
+            module.symbols()->GetStatus().load_problems.messages);
+}
+
+TEST(DwarfBinary, DieErrorsDuringIndexingAndLookup) {
+  // A DWARF 4 unit with a valid header and an unknown root abbreviation.
+  std::vector<uint8_t> info;
+  DwarfSectionBuilder writer(info, Endian::kLittle);
+  auto cu = writer.BeginUnit({.version = 4});
+  writer.Uleb(1);
+  writer.EndUnit(cu);
+  const uint8_t abbrev[] = {0};
+  files::ScopedTempDir temp;
+  std::string path;
+  ASSERT_TRUE(
+      temp.NewTempFileWithData(MakeElf({{".debug_info", info}, {".debug_abbrev", abbrev}}), &path));
+
+  TestSymbolModule indexed(path, "");
+  ASSERT_TRUE(indexed.Init("", true).ok());
+  EXPECT_EQ((std::vector<std::string>{path + ": DWARF DIE at offset 0xb in unit at 0x0: "
+                                             "unknown abbreviation code"}),
+            indexed.symbols()->GetStatus().load_problems.messages);
+
+  TestSymbolModule lazy(path, "");
+  ASSERT_TRUE(lazy.Init("", false).ok());
+  auto unit = lazy.symbols()->binary()->GetUnitAtIndex(UnitIndex(false, 0));
+  ASSERT_TRUE(unit);
+  EXPECT_FALSE(unit->GetUnitDie());
+  EXPECT_EQ(0u, lazy.symbols()->GetStatus().load_problems.count());
 }
 
 TEST(DwarfBinary, ZstdCompressedSections) {

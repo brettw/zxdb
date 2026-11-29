@@ -51,6 +51,7 @@ void MockModuleSymbols::AddDebugAddrEntry(uint64_t addr_base, uint64_t index, ui
 
 ModuleSymbolStatus MockModuleSymbols::GetStatus() const {
   ModuleSymbolStatus status;
+  status.load_problems = load_problems_;
   status.name = local_file_name_;
   status.functions_indexed = named_symbols_.size();
   status.symbols_loaded = loaded_;

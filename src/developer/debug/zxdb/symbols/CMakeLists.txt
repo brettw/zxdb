@@ -64,6 +64,7 @@ add_library(zxdb_symbols STATIC
   symbol_context.cc
   symbol_data_provider.cc
   symbol_factory.cc
+  symbol_load_diagnostics.cc
   symbol_utils.cc
   system_symbols.cc
   target_symbols.cc

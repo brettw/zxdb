@@ -35,8 +35,8 @@ const char kSymStatHelp[] = R"(
   hierarchy, the output prints "folder" since these are not indexed in advance.
   Instead, build-id folders are searched for a matching file name on demand.
 
-  If there is a current process the output will includes which libraries are
-  loaded, how many symbols each has, and where the symbol file is located.
+  For the current process, the output lists each library, its symbol file,
+  the number of indexed symbols, and any problems found during symbol loading.
 
 Symbol troubleshooting
 
@@ -103,6 +103,13 @@ void SummarizeProcessSymbolStatus(ConsoleContext* context, Process* process, Out
                   fxl::StringPrintf("\n    Symbols indexed: %zu", module.functions_indexed));
     } else {
       out->Append(Syntax::kError, "    Symbols loaded: No");
+    }
+    if (!module.load_problems.messages.empty()) {
+      out->Append(Syntax::kWarning, "\n    Symbol loading problems:");
+      for (const auto& message : module.load_problems.messages)
+        out->Append("\n      " + message);
+      if (module.load_problems.omitted)
+        out->Append(fxl::StringPrintf("\n      (%zu more omitted)", module.load_problems.omitted));
     }
     out->Append("\n\n");
   }

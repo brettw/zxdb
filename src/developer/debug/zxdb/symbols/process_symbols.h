@@ -78,6 +78,9 @@ class ProcessSymbols {
   void InjectModuleForTesting(const std::string& name, const std::string& build_id,
                               std::unique_ptr<LoadedModuleSymbols> mod_sym);
 
+  // Returns the target's module name at this load address, or an empty string if unknown.
+  std::string GetModuleName(uint64_t base) const;
+
   // Returns statistics on the currently-loaded modules.
   std::vector<ModuleSymbolStatus> GetStatus() const;
 

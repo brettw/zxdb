@@ -8,10 +8,18 @@
 #include <stdint.h>
 
 #include <string>
+#include <vector>
 
 namespace zxdb {
 
 class LoadedModuleSymbols;
+
+struct SymbolLoadProblems {
+  std::vector<std::string> messages;
+  size_t omitted = 0;
+
+  size_t count() const { return messages.size() + omitted; }
+};
 
 struct ModuleSymbolStatus {
   // Name of the executable or shared library on the system.
@@ -31,6 +39,8 @@ struct ModuleSymbolStatus {
 
   // Local file name with the symbols if the symbols were loaded.
   std::string symbol_file;
+
+  SymbolLoadProblems load_problems;
 
   // Represents a handle to the actual symbols. nullptr if the symbols are not loaded.
   LoadedModuleSymbols* symbols = nullptr;

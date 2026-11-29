@@ -34,22 +34,12 @@ std::filesystem::path FindPackage(const DwarfBinary& binary) {
   return std::filesystem::is_regular_file(candidate, ec) ? candidate : std::filesystem::path();
 }
 
-std::unique_ptr<DwarfBinary> LoadCompanion(const std::filesystem::path& path,
-                                           fxl::WeakPtr<ModuleSymbols> module) {
-  auto binary = std::make_unique<DwarfBinary>(path.string(), "", "");
-  if (auto err = binary->Load(std::move(module), DwarfSymbolFactory::kDWO); err.has_error()) {
-    fprintf(stderr, "Can't load DWO binary %s: %s\n", path.c_str(), err.msg().c_str());
-    return {};
-  }
-  return binary;
-}
-
 void IndexPackage(ModuleIndexerResult& result, DwarfBinary& main,
                   fxl::WeakPtr<ModuleSymbols> module) {
   auto path = FindPackage(main);
   if (path.empty())
     return;
-  auto package = LoadCompanion(path, std::move(module));
+  auto package = main.LoadCompanion(path.string(), std::move(module));
   if (!package)
     return;
 
@@ -75,8 +65,9 @@ void IndexPackage(ModuleIndexerResult& result, DwarfBinary& main,
   }
 
   if (size_t missing = skeletons.size() - result.details_units.size()) {
-    fprintf(stderr, "%s: %zu skeleton(s) have no unique package CU. Trying individual DWO files.\n",
-            path.c_str(), missing);
+    package->ReportProblem("No unique package CU for " + std::to_string(missing) +
+                           (missing == 1 ? " skeleton." : " skeletons.") +
+                           " Trying individual DWO files.");
   }
   if (result.details_units.empty())
     return;
@@ -108,13 +99,13 @@ void IndexIndividualDwos(ModuleIndexerResult& result, DwarfBinary& main,
     pool.PostTask([&, ref = missing[i], file_index = first + i] {
       // An absolute compilation directory or DWO name overrides the build directory.
       auto path = std::filesystem::path(build_dir) / ref->comp_dir / ref->dwo_name;
-      auto dwo = LoadCompanion(path, module);
+      auto dwo = main.LoadCompanion(path.string(), module);
       if (!dwo)
         return;
       auto units = dwo->ReadSplitUnits();
       auto match = units.FindCompileUnit(ref->dwo_id);
       if (!match) {
-        fprintf(stderr, "Can't load DWO binary %s: %s\n", path.c_str(), match.err().msg().c_str());
+        dwo->ReportProblem(match.err().msg());
         return;
       }
 

@@ -13,6 +13,9 @@
 #include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
 #include "src/developer/debug/zxdb/symbols/line_file_table.h"
 #include "src/developer/debug/zxdb/symbols/line_program_test_util.h"
+#include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
+#include "src/lib/elflib/elflib_test_support.h"
+#include "src/lib/files/scoped_temp_dir.h"
 
 namespace zxdb {
 
@@ -235,6 +238,35 @@ TEST_P(SourceFileIndexerTest, MergesInJobOrder) {
 }
 
 INSTANTIATE_TEST_SUITE_P(SourceFileIndexer, SourceFileIndexerTest, ::testing::Bool());
+
+TEST(SourceFileIndexer, ReportsCorruptLineTablesDuringModuleLoad) {
+  LineTableTestSections tables;
+  tables.AddCompileUnit(5, tables.AddRaw({0, 0, 0, 0}), {});  // Missing header.
+  Builder partial = MakeTable({"recovered.cc"});
+  partial.Raw({0});  // Truncated extended opcode after a complete sequence.
+  tables.AddCompileUnit(5, tables.Add(partial), {});
+  tables.AddCompileUnit(5, tables.Add(MakeTable({"intact.cc"})), {});
+  tables.Finish();
+
+  auto sections = tables.sections();
+  auto elf = elflib::test::MakeElf({{".debug_info", sections.info},
+                                    {".debug_abbrev", sections.abbrev},
+                                    {".debug_line", sections.line},
+                                    {".debug_line_str", sections.line_str},
+                                    {".debug_str_offsets", sections.str_offsets}});
+  files::ScopedTempDir temp;
+  std::string path;
+  ASSERT_TRUE(temp.NewTempFileWithData(elf, &path));
+  TestSymbolModule module(path, "");
+  ASSERT_TRUE(module.Init("", true).ok());
+  EXPECT_EQ((std::vector<std::string>{path + ": Line table header at 0x0 is truncated.",
+                                      path + ": Line table at 0x4 has a corrupt line program."}),
+            module.symbols()->GetStatus().load_problems.messages);
+  EXPECT_EQ(std::vector<std::string>{"src/recovered.cc"},
+            module.symbols()->FindFileMatches("recovered.cc"));
+  EXPECT_EQ(std::vector<std::string>{"src/intact.cc"},
+            module.symbols()->FindFileMatches("intact.cc"));
+}
 
 TEST(SourceFileIndexer, NoJobs) {
   LineTableTestSections sections;

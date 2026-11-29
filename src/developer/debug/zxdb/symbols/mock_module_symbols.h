@@ -57,6 +57,7 @@ class MockModuleSymbols : public ModuleSymbols {
   // Returns the number of times GetIndex() has been called on this module.
   size_t index_lookups() const { return index_lookups_; }
 
+  void set_load_problems(SymbolLoadProblems problems) { load_problems_ = std::move(problems); }
   void set_modification_time(std::size_t mtime) { modification_time_ = mtime; }
   void set_mapped_length(uint64_t len) { mapped_length_ = len; }
   void set_build_dir(const std::string& build_dir) { build_dir_ = build_dir; }

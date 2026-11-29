@@ -22,6 +22,7 @@
 #include "src/developer/debug/zxdb/symbols/dwarf/aranges_reader.h"
 #include "src/developer/debug/zxdb/symbols/dwarf/data_reader.h"
 #include "src/developer/debug/zxdb/symbols/dwarf/range_list_reader.h"
+#include "src/developer/debug/zxdb/symbols/symbol_load_diagnostics.h"
 #include "src/lib/elflib/elflib.h"
 
 namespace zxdb {
@@ -138,14 +139,16 @@ ErrOr<uint64_t> InspectElfSections(elflib::ElfLib& elf, const std::string& path)
   return first.value_or(0);
 }
 
-DwarfSections ReadDwarfSections(elflib::ElfLib& elf, const std::string& path) {
-  auto read = [&elf, &path](std::string_view name) -> std::span<const uint8_t> {
-    auto index = elf.FindSection(name);
+}  // namespace
+
+DwarfSections DwarfBinary::ReadDwarfSections() const {
+  auto read = [this](std::string_view name) -> std::span<const uint8_t> {
+    auto index = object_->FindSection(name);
     if (!index)
       return {};
-    auto section = elf.ReadSection(*index);
+    auto section = object_->ReadSection(*index);
     if (section.is_error()) {
-      LOGS(Error) << path << ": " << name << ": " << section.error_value();
+      ReportProblem(std::string(name) + ": " + section.error_value());
       return {};
     }
     return section.value();
@@ -180,8 +183,6 @@ DwarfSections ReadDwarfSections(elflib::ElfLib& elf, const std::string& path) {
       .tu_index = read(".debug_tu_index"),
   };
 }
-
-}  // namespace
 
 // Maps code addresses to compilation units using .debug_aranges and root DIE ranges.
 // Omit ranges that start at zero because linkers can leave these behind for discarded code.
@@ -299,7 +300,29 @@ bool DwarfBinary::HasBinary() const {
   return !binary_name_.empty() || (object_ && object_->ProbeHasProgramBits());
 }
 
-Err DwarfBinary::Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::FileType file_type) {
+std::unique_ptr<DwarfBinary> DwarfBinary::LoadCompanion(const std::string& path,
+                                                        fxl::WeakPtr<ModuleSymbols> module) const {
+  auto binary = std::make_unique<DwarfBinary>(path, "", "");
+  if (auto err = binary->Load(std::move(module), DwarfSymbolFactory::kDWO, load_diagnostics_);
+      err.has_error()) {
+    ReportProblem(err.msg());
+    return nullptr;
+  }
+  return binary;
+}
+
+void DwarfBinary::ReportProblem(const std::string& message) const {
+  std::string problem = name_.empty() ? message : name_ + ": " + message;
+  if (auto diagnostics = load_diagnostics_.lock()) {
+    diagnostics->Report(std::move(problem));
+  } else {
+    LOGS(Error) << problem;
+  }
+}
+
+Err DwarfBinary::Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::FileType file_type,
+                      std::weak_ptr<SymbolLoadDiagnostics> diagnostics) {
+  load_diagnostics_ = std::move(diagnostics);
   symbol_factory_ = fxl::MakeRefCounted<DwarfSymbolFactory>(weak_factory_.GetWeakPtr(),
                                                             std::move(module), file_type);
 
@@ -324,22 +347,32 @@ Err DwarfBinary::Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::Fi
     auto binary = elflib::ElfLib::CreateMapped(binary_name_);
     if (binary.is_ok())
       load_program_tables(*binary.value());
+    else
+      ReportProblem("Can't read program file " + binary_name_ + ": " + binary.error_value());
   }
 
   modification_time_ = GetFileModificationTime(name_);
   first_code_address_ = first_code_address.value();
   object_ = std::move(elf);
-  sections_ = ReadDwarfSections(*object_, name_);
+  sections_ = ReadDwarfSections();
   debug_names_ = DebugNamesReader::Parse(sections_);
+  if (debug_names_->error().has_error())
+    ReportProblem(debug_names_->error().msg());
   InitUnitLists();
   return Err();
 }
 
 void DwarfBinary::InitUnitLists() {
-  info_units_ = UnitList::Parse(sections_.info, sections_.endian, UnitSection::kInfo);
-  types_units_ = UnitList::Parse(sections_.types, sections_.endian, UnitSection::kTypes);
-  info_dwo_units_ = UnitList::Parse(sections_.info_dwo, sections_.endian, UnitSection::kInfo);
-  types_dwo_units_ = UnitList::Parse(sections_.types_dwo, sections_.endian, UnitSection::kTypes);
+  auto parse_units = [this](auto bytes, UnitSection kind, const char* name) {
+    auto list = UnitList::Parse(bytes, sections_.endian, kind);
+    if (list.error().has_error())
+      ReportProblem(std::string(name) + ": " + list.error().msg());
+    return list;
+  };
+  info_units_ = parse_units(sections_.info, UnitSection::kInfo, ".debug_info");
+  types_units_ = parse_units(sections_.types, UnitSection::kTypes, ".debug_types");
+  info_dwo_units_ = parse_units(sections_.info_dwo, UnitSection::kInfo, ".debug_info.dwo");
+  types_dwo_units_ = parse_units(sections_.types_dwo, UnitSection::kTypes, ".debug_types.dwo");
   for (bool is_dwo : {false, true}) {
     uint32_t count = is_dwo ? GetDWOUnitCount() : GetNormalUnitCount();
     die_tables_[is_dwo].resize(count);
@@ -354,11 +387,19 @@ void DwarfBinary::InitUnitLists() {
   auto tu_index =
       PackageIndex::Parse(sections_.tu_index, sections_.endian, PackageIndex::Kind::kTu);
 
+  if (!cu_index)
+    ReportProblem(".debug_cu_index: " + cu_index.err().msg());
+  if (!tu_index)
+    ReportProblem(".debug_tu_index: " + tu_index.err().msg());
+
   package_units_.reserve(GetDWOUnitCount());
   for (UnitSection section : {UnitSection::kInfo, UnitSection::kTypes}) {
     for (const auto& header : GetUnitList(true, section)) {
-      package_units_.push_back(
-          ReadPackageUnit(header.is_type_unit() ? tu_index : cu_index, header, section));
+      const auto& index = header.is_type_unit() ? tu_index : cu_index;
+      auto unit = ReadPackageUnit(index, header, section);
+      if (index && !unit)
+        ReportProblem(unit.err().msg());
+      package_units_.push_back(std::move(unit));
     }
   }
 }
@@ -582,7 +623,7 @@ std::shared_ptr<const DwarfDie::UnitTable> DwarfBinary::GetDieTable(UnitIndex in
   table = snapshot;
   lock.unlock();
   if (snapshot->error().has_error())
-    LOGS(Error) << snapshot->error().msg();
+    ReportProblem(snapshot->error().msg());
   return snapshot;
 }
 

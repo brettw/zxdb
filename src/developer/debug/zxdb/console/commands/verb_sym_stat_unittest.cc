@@ -45,6 +45,38 @@ TEST_F(VerbSymStat, SymStat) {
   }
 }
 
+TEST_F(VerbSymStat, LoadProblems) {
+  Process* second_process = InjectProcess(kProcessKoid + 1);
+  ASSERT_EQ(1, console().context().GetActiveTargetId());
+  console().FlushOutputEvents();
+  auto module = fxl::MakeRefCounted<MockModuleSymbols>("separate.debug", "abc123", true);
+  module->set_load_problems({{"one.dwo: missing", "two.dwo: mismatched"}, 1});
+  InjectModule(second_process, module, "libfoo.so", 0x12345, "abc123");
+
+  // The progress line finishes before the module's single notice.
+  ASSERT_TRUE(console().HasOutputEvent());
+  EXPECT_TRUE(console().GetOutputEvent().output.AsString().starts_with("Loading "));
+  ASSERT_TRUE(console().HasOutputEvent());
+  EXPECT_EQ("Done.", console().GetOutputEvent().output.AsString());
+  ASSERT_TRUE(console().HasOutputEvent());
+  EXPECT_EQ(
+      "Symbols for libfoo.so loaded with 3 problems. Type \"process 2 sym-stat\" for details.",
+      console().GetOutputEvent().output.AsString());
+  EXPECT_FALSE(console().HasOutputEvent());
+
+  console().ProcessInputLine("process 2 sym-stat");
+  std::string text = console().GetOutputEvent().output.AsString();
+  size_t begin = text.find("  libfoo.so\n");
+  ASSERT_NE(std::string::npos, begin);
+  std::string section = text.substr(begin, text.find("\n\n", begin) - begin);
+  EXPECT_TRUE(
+      section.ends_with("\n    Symbol loading problems:"
+                        "\n      one.dwo: missing"
+                        "\n      two.dwo: mismatched"
+                        "\n      (1 more omitted)"))
+      << section;
+}
+
 TEST_F(VerbSymStat, SymStatDownloading) {
   ScopedTestEnv env;
   static auto fake_home =

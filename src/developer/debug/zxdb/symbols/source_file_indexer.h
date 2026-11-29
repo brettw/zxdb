@@ -36,6 +36,9 @@ struct LineTableJob {
   UnitIndex unit_index;
   LineProgramSource source;
 
+  // Workers use the owning binary only to report diagnostics. Synthetic jobs can omit it.
+  const DwarfBinary* binary = nullptr;
+
   // Bytes of the line table, used to decide how many threads to start.
   uint64_t size = 0;
 
@@ -110,7 +113,7 @@ class SourceFileIndexer {
   using JobResult = std::vector<const std::string*>;
 
   void RunJobs(LineFilePathResolver& resolver);
-  void RunJob(size_t index, LineFilePathResolver& resolver);
+  Err RunJob(size_t index, LineFilePathResolver& resolver);
 
   bool finished_ = false;
 

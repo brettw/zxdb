@@ -231,6 +231,10 @@ Callers and implementations must preserve these invariants:
 - Each individual DWO worker owns its binary during indexing. It installs
   the skeleton links after indexing, then transfers the binary to the module.
   The main binary outlives all split binaries that borrow its sections.
+- The main binary and its split files share a mutex-protected diagnostic
+  collector during loading and indexing. After workers join, the module keeps
+  the first 20 distinct messages and the count of omitted problems in its
+  symbol status. Later lookups do not change that status.
 - Raw DIE and signature lookups can run from other threads. They use immutable
   unit lists and package abbreviation bounds computed at load time. One lock
   protects DIE table builds, eviction, and the signature maps. A table build

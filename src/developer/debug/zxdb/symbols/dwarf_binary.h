@@ -44,6 +44,7 @@ class ElfLib;
 namespace zxdb {
 
 class LineFileTable;
+class SymbolLoadDiagnostics;
 
 // Represents one DWARF file or one set of in-memory sections. ModuleSymbols connects a
 // main binary to its split DWARF files and their skeleton units.
@@ -82,7 +83,17 @@ class DwarfBinary final {
   ~DwarfBinary();
 
   // Loads ELF and DWARF data from the file.
-  Err Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::FileType file_type);
+  Err Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::FileType file_type,
+           std::weak_ptr<SymbolLoadDiagnostics> diagnostics = {});
+
+  // Any indexing thread. Loads a split DWARF file with the same diagnostic collector.
+  // Returns null after reporting a load failure.
+  std::unique_ptr<DwarfBinary> LoadCompanion(const std::string& path,
+                                             fxl::WeakPtr<ModuleSymbols> module) const;
+
+  // Any indexing thread. Reports a problem in this file and includes it in the module's status
+  // during loading.
+  void ReportProblem(const std::string& message) const;
 
   // Returns the symbol file path.
   const std::string& GetName() const;
@@ -209,6 +220,7 @@ class DwarfBinary final {
 
   std::optional<IndexedUnit> GetUnitHeader(UnitIndex index) const;
   DwarfDieRef GetUnitRef(UnitIndex index, std::optional<uint64_t> offset = std::nullopt) const;
+  DwarfSections ReadDwarfSections() const;
   void InitUnitLists();
   const UnitList& GetUnitList(bool is_dwo, UnitSection section) const;
 
@@ -227,6 +239,7 @@ class DwarfBinary final {
   void EnsureSignatureMap() const;
   DwarfDieRef FindSignature(uint64_t signature, bool is_dwo) const;
 
+  std::weak_ptr<SymbolLoadDiagnostics> load_diagnostics_;
   const std::string name_;
   const std::string binary_name_;
   const std::string build_id_;

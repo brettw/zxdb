@@ -81,6 +81,8 @@ class ModuleSymbols : public fxl::RefCountedThreadSafe<ModuleSymbols> {
   // base address is.
   virtual ModuleSymbolStatus GetStatus() const = 0;
 
+  const SymbolLoadProblems& load_problems() const { return load_problems_; }
+
   // Returns the last modification time of the symbols for this module. Will be 0 if it is not
   // known.
   virtual std::time_t GetModificationTime() const = 0;
@@ -205,6 +207,8 @@ class ModuleSymbols : public fxl::RefCountedThreadSafe<ModuleSymbols> {
  protected:
   FRIEND_REF_COUNTED_THREAD_SAFE(ModuleSymbols);
   FRIEND_MAKE_REF_COUNTED(ModuleSymbols);
+
+  SymbolLoadProblems load_problems_;
 
   explicit ModuleSymbols();
   virtual ~ModuleSymbols();
