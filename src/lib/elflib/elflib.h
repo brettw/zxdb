@@ -99,6 +99,9 @@ class ElfLib {
   // don't have that note.
   std::string GetGNUBuildID();
 
+  // Returns the file name from a well-formed .gnu_debuglink section.
+  std::optional<std::string> GetGNUDebuglink();
+
   // Get the DT_SONAME.
   std::optional<std::string> GetSoname();
 

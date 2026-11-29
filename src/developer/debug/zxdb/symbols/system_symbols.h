@@ -47,8 +47,7 @@ class SystemSymbols {
   // lookups. If you don't need this feature, disabling it will accelerate the loading time.
   void set_create_index(bool val) { create_index_ = val; }
 
-  // Set to true to fallback for symbol searching by looking for absolute module paths on the
-  // local system
+  // Enables symbol lookup beside the module when connected to the local agent.
   void set_enable_local_fallback(bool enable) { enable_local_fallback_ = enable; }
 
   // Injects a ModuleSymbols object for the given build ID. Used for testing. Normally the test
@@ -59,22 +58,23 @@ class SystemSymbols {
   // have already been loaded, just puts an owning reference into the given out param. If not, the
   // symbols will be loaded.
   //
-  // The build ID will be used if a match is found in the index. The name will only be used if
-  // local_fallback_ is set, in which case if the build ID is not found, the local filesystem will
-  // be checked for the module name. The name can be empty to disable this behavior.
+  // Local connections first check the module directory for matching debug info when name is
+  // supplied. Otherwise the build ID index supplies the paths. If debug info is missing, the
+  // caller can request a download and use the local module for ELF symbols in the meantime.
   //
-  // Missing symbols is not counted as an error, so *module will be empty even on success in this
-  // case. Errors will be from things like corrupted symbols. If a download is requested, downloads
-  // will be kicked off for any missing debug files in this case.
-  //
-  // This function uses the build_id for loading symbols. The name is only used for generating
-  // informational messages.
+  // Missing symbols leave *module empty. Errors indicate failures such as corrupted symbols.
   Err GetModule(const std::string& name, const std::string& build_id, bool force_reload_symbols,
                 fxl::RefPtr<ModuleSymbols>* module, DownloadType download_type = kSymbols);
 
  private:
+  struct CachedModule {
+    ModuleSymbols* symbols;
+    // For ELF-only fallbacks, check for DWARF before reusing this module's program tables.
+    std::string elf_only_path;
+  };
+
   // Saves the given module in the modules_ map and registers for its deletion.
-  void SaveModule(const std::string& build_id, ModuleSymbols* module);
+  void SaveModule(const std::string& build_id, CachedModule module);
 
   RequestDownloadFunction request_download_;
   FunctionNameParser function_name_parser_;
@@ -83,7 +83,7 @@ class SystemSymbols {
 
   // Index from module build ID to a non-owning ModuleSymbols pointer. The ModuleSymbols will notify
   // us when it's being deleted so the pointers stay up-to-date.
-  std::map<std::string, ModuleSymbols*> modules_;
+  std::map<std::string, CachedModule> modules_;
 
   bool create_index_ = true;
   bool enable_local_fallback_ = false;

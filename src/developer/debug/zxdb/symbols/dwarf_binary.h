@@ -67,8 +67,14 @@ class DwarfBinary final {
     uint64_t size = 0;
   };
 
+  // An indexed symbol file with program bits can retain local .symtab entries stripped from the
+  // binary. A local companion can be a full ELF that lacks symbols added to the deployed module.
+  enum class ProgramTableSource { kSymbolFileIfHasProgramBits, kModuleBinary };
+
   // Call Load() to complete initialization, which can fail.
-  DwarfBinary(const std::string& name, const std::string& binary_name, const std::string& build_id);
+  DwarfBinary(
+      const std::string& name, const std::string& binary_name, const std::string& build_id,
+      ProgramTableSource program_table_source = ProgramTableSource::kSymbolFileIfHasProgramBits);
 
   // For byte fixtures. The section buffers must outlive the binary and its readers.
   explicit DwarfBinary(DwarfSections sections);
@@ -224,6 +230,7 @@ class DwarfBinary final {
   const std::string name_;
   const std::string binary_name_;
   const std::string build_id_;
+  const ProgramTableSource program_table_source_ = ProgramTableSource::kSymbolFileIfHasProgramBits;
 
   std::unique_ptr<elflib::ElfLib> object_;  // Owns the file-backed section bytes.
   DwarfSections sections_;                  // Borrows bytes from object_ or the fixture.

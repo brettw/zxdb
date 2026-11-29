@@ -52,6 +52,31 @@ TEST(ElfLib, FindAndReadUncompressedSection) {
   EXPECT_TRUE(reader->ReadSection(999).is_error());
 }
 
+TEST(ElfLib, GNUDebuglink) {
+  // The GNU format pads the NUL-terminated name to four bytes, then stores a four-byte CRC.
+  const uint8_t valid[] = {'a', '.', 'd', 'b', 'g', 0, 0, 0, 1, 2, 3, 4};
+  auto elf = test::MakeElf({{".gnu_debuglink", valid}});
+  EXPECT_EQ("a.dbg", OpenTestElf(elf)->GetGNUDebuglink());
+
+  elf = test::MakeElf({});
+  EXPECT_FALSE(OpenTestElf(elf)->GetGNUDebuglink());
+
+  const uint8_t empty_name[8] = {};
+  const uint8_t unterminated[] = {'n', 'a', 'm', 'e', 0, 0, 0, 0};
+  const uint8_t path[] = {'/', 'a', 0, 0, 1, 2, 3, 4};
+  const std::span<const uint8_t> malformed[] = {
+      std::span(valid).first(8),   // Missing CRC.
+      std::span(valid).first(11),  // Truncated CRC.
+      empty_name,
+      unterminated,
+      path,
+  };
+  for (auto bytes : malformed) {
+    elf = test::MakeElf({{".gnu_debuglink", bytes}});
+    EXPECT_FALSE(OpenTestElf(elf)->GetGNUDebuglink());
+  }
+}
+
 TEST(ElfLib, ReadsZlibFromElf32AndElf64) {
   // ELF defines a distinct compression header for each class. Both encode the same payload.
   auto check = []<typename Ehdr, typename Chdr>() {

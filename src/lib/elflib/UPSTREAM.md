@@ -25,3 +25,5 @@ Only files needed by the standalone host build are imported. See `LICENSE`.
   `ReadSection()` borrows uncompressed bytes and owns decompressed bytes for
   the lifetime of the reader. The standalone library links zlib and zstd for
   ELF sections with `SHF_COMPRESSED`.
+- `GetGNUDebuglink()` reads the companion file name from `.gnu_debuglink`
+  and checks that the section contains the aligned CRC field.

@@ -91,8 +91,7 @@ Public headers expose these symbol classes, factories, and evaluators:
   unit's symbol DIEs. It first looks for `<program>.dwp`. With a separate
   debug file it next tries `<debug-file>.dwp`. With a single file it replaces
   the last extension, so `app.so` can use `app.so.dwp` or `app.dwp`.
-  This follows LLDB's local filename order. zxdb uses the paths from its
-  build ID index. LLDB also has symbol locator plugins and debug search paths.
+  This follows LLDB's local filename order.
 - The module opens the first package once. It matches compile units to
   skeletons by DWO ID and indexes each match and each package type unit
   once. A symbol reference's `dwo_index` selects the owning file in
@@ -303,9 +302,19 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
   Loading a module builds the raw ELF name and address indices. The first
   function-name lookup or completion indexes the source spellings of defined
   ELF functions.
-- `SystemSymbols::GetModule()` loads ELF and DWARF files from disk via
-  `BuildIDIndex` and builds the symbol `Index`, or calls
-  `RequestDownloadFunction` when local symbols are missing.
+- On a local connection, `SystemSymbols::GetModule()` resolves symlinks in the
+  module path and checks its directory before consulting `BuildIDIndex`. For a
+  build ID of `xxyyyy`, it tries `.build-id/xx/yyyy.debug`, the file named by
+  `.gnu_debuglink`, and that name under `.debug/`, in order. It opens these paths
+  directly and requires a matching GNU build ID. The module supplies ELF and
+  PLT symbols, and the companion supplies DWARF. If no companion matches,
+  zxdb checks the module's own `.debug_info`, including compressed sections.
+- If the module directory supplies no debug file, zxdb tries the build ID index and requests
+  a symbol download when enabled. A matching stripped local module can supply
+  ELF symbols while the download is pending. Processes that load the same
+  local file share these tables. A later lookup checks for DWARF before
+  reusing them, so a successful download can replace the fallback.
+  Remote connections start with the build ID index.
 - `ProcessSymbols::SetModules()` and `RetryLoadBuildID()` load and unload module
   symbols, update `TargetSymbols`, and invoke `ProcessSymbols::Notifications`
   callbacks.

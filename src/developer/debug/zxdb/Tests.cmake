@@ -272,6 +272,7 @@ add_executable(zxdb_tests
   symbols/symbol_data_provider_unittest.cc
   symbols/symbol_unittest.cc
   symbols/symbol_utils_unittest.cc
+  symbols/system_symbols_unittest.cc
   symbols/target_symbols_unittest.cc
   symbols/test_symbol_module.cc
   symbols/type_test_support.cc
@@ -324,6 +325,44 @@ add_custom_command(
 add_custom_target(zxdb_symbol_elf_fixtures
   DEPENDS "${symbol_elf_fixture_dir}/symbols.so" "${symbol_elf_fixture_dir}/symbols.debug")
 add_dependencies(zxdb_tests zxdb_symbol_elf_fixtures)
+
+# A fixed GNU build ID gives Ninja a known output path for the .build-id fixture.
+set(module_fixture_dir "${PROJECT_BINARY_DIR}/test_data/zxdb/module_lookup")
+add_library(zxdb_module_fixture SHARED symbols/test_data/cpp/line_lookup_symbol_test.cc)
+target_include_directories(zxdb_module_fixture PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_options(zxdb_module_fixture PRIVATE -O0 -g)
+target_link_options(zxdb_module_fixture PRIVATE
+  -Wl,--build-id=0xab123456 -Wl,--compress-debug-sections=zlib)
+set_target_properties(zxdb_module_fixture PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${module_fixture_dir}")
+
+set(module_binary "${module_fixture_dir}/beside/module.so")
+set(module_debug "${module_fixture_dir}/beside/companion.debug")
+set(module_id_debug "${module_fixture_dir}/build_id/.build-id/ab/123456.debug")
+set(module_subdir_debug "${module_fixture_dir}/subdir/.debug/companion.debug")
+set(module_fixture_outputs
+  "${module_binary}" "${module_debug}" "${module_fixture_dir}/beside/.debug/companion.debug"
+  "${module_fixture_dir}/subdir/module.so" "${module_subdir_debug}"
+  "${module_fixture_dir}/build_id/module.so" "${module_id_debug}" "${module_fixture_dir}/build_id/companion.debug")
+add_custom_command(
+  OUTPUT ${module_fixture_outputs}
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${module_fixture_dir}/beside/.debug"
+    "${module_fixture_dir}/build_id/.build-id/ab" "${module_fixture_dir}/subdir/.debug"
+  COMMAND "${CMAKE_OBJCOPY}" --only-keep-debug "$<TARGET_FILE:zxdb_module_fixture>" "${module_debug}"
+  COMMAND "${CMAKE_OBJCOPY}" --strip-debug "--add-gnu-debuglink=${module_debug}"
+    --add-symbol binary_only=.text:0,global,function
+    "$<TARGET_FILE:zxdb_module_fixture>" "${module_binary}"
+  # Lower-priority matches in two layouts exercise the search order.
+  COMMAND "${CMAKE_COMMAND}" -E copy "${module_debug}" "${module_fixture_dir}/beside/.debug/"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${module_debug}" "${module_fixture_dir}/build_id/"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${module_binary}" "${module_fixture_dir}/subdir/"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${module_debug}" "${module_subdir_debug}"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${module_binary}" "${module_fixture_dir}/build_id/"
+  # A full ELF is also a valid separate debug file. Its program tables lack binary_only.
+  COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:zxdb_module_fixture>" "${module_id_debug}"
+  DEPENDS zxdb_module_fixture
+  VERBATIM)
+add_custom_target(zxdb_module_lookup_fixtures DEPENDS ${module_fixture_outputs})
+add_dependencies(zxdb_tests zxdb_module_lookup_fixtures)
 
 # Line table fixtures. The same small source builds with different compilers, DWARF versions, and
 # linkers. line_program_binary_unittest.cc decodes each one and checks the rows for the lines of the

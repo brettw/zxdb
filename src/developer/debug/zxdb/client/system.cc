@@ -680,8 +680,7 @@ void System::DidConnect(Where where) {
   if (filters_changed)
     SyncFilters();
 
-  // When debugging locally, fall back to using symbols from the local modules themselves if not
-  // found in the normal symbol locations.
+  // Only the local agent reports module paths on this filesystem.
   GetSymbols()->set_enable_local_fallback(where == Where::kLocal);
 
 #if defined(__linux__)

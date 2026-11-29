@@ -4,50 +4,52 @@
 
 #include "src/developer/debug/zxdb/symbols/system_symbols.h"
 
+#include <filesystem>
 #include <memory>
+#include <vector>
 
 #include "src/developer/debug/shared/logging/logging.h"
-#include "src/developer/debug/zxdb/common/file_util.h"
-#include "src/developer/debug/zxdb/common/host_util.h"
 #include "src/developer/debug/zxdb/common/ref_ptr_to.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/module_symbols_impl.h"
 #include "src/lib/elflib/elflib.h"
-#include "src/lib/fxl/strings/string_printf.h"
 
 namespace zxdb {
 
 namespace {
 
-// Checks for a file with the given name on the local system that has the given build ID. If
-// it exists, it will return nonempty paths in the Entry, identical to
-// BuildIDIndex::EntryForBuildID().
-BuildIDIndex::Entry LoadLocalModuleSymbols(const std::string& name, const std::string& build_id) {
-  BuildIDIndex::Entry result;
+// A stripped local module can still supply ELF symbols if the index and downloads have no DWARF.
+BuildIDIndex::Entry FindLocalModuleSymbols(const std::string& name, const std::string& build_id) {
+  if (name.empty() || build_id.empty())
+    return {};
 
-  if (name.empty())
-    return result;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path module = fs::canonical(name, ec);
+  if (ec)
+    module = name;
+  if (!fs::is_regular_file(module, ec))
+    return {};
+  auto elf = elflib::ElfLib::CreateMapped(module);
+  if (elf.is_error() || elf.value()->GetGNUBuildID() != build_id)
+    return {};
 
-  auto file = fopen(name.c_str(), "r");
-  if (!file) {
-    DEBUG_LOG(BuildIDIndex) << "Couldn't open " << name << ": " << strerror(errno);
-    return result;
+  const fs::path dir = module.parent_path();
+  std::vector<fs::path> candidates = {dir / ".build-id" / build_id.substr(0, 2) /
+                                      (build_id.substr(2) + ".debug")};
+  if (auto link = elf.value()->GetGNUDebuglink()) {
+    candidates.push_back(dir / *link);
+    candidates.push_back(dir / ".debug" / *link);
   }
-  auto elf = elflib::ElfLib::Create(file, elflib::ElfLib::Ownership::kTakeOwnership);
-  if (!elf) {
-    DEBUG_LOG(SystemSymbols) << name << " is not an ELF file.";
-    return result;
+  for (const auto& candidate : candidates) {
+    if (!fs::is_regular_file(candidate, ec) || fs::equivalent(candidate, module, ec))
+      continue;
+    auto debug = elflib::ElfLib::CreateMapped(candidate);
+    if (debug.is_ok() && debug.value()->GetGNUBuildID() == build_id)
+      return {.debug_info = candidate, .binary = module};
   }
 
-  std::string file_build_id = elf->GetGNUBuildID();
-  if (file_build_id == build_id) {
-    // Matches, declare this local file contains both code and symbols.
-    result.debug_info = name;
-    result.binary = name;
-  } else {
-    DEBUG_LOG(SystemSymbols) << name << "'s build ID does not match " << build_id;
-  }
-  return result;
+  return {.debug_info = elf.value()->ProbeHasDebugInfo() ? module.string() : "", .binary = module};
 }
 
 }  // namespace
@@ -60,7 +62,7 @@ SystemSymbols::SystemSymbols(RequestDownloadFunction f, FunctionNameParser funct
 SystemSymbols::~SystemSymbols() = default;
 
 void SystemSymbols::InjectModuleForTesting(const std::string& build_id, ModuleSymbols* module) {
-  SaveModule(build_id, module);
+  SaveModule(build_id, {.symbols = module});
 }
 
 Err SystemSymbols::GetModule(const std::string& name, const std::string& build_id,
@@ -74,59 +76,65 @@ Err SystemSymbols::GetModule(const std::string& name, const std::string& build_i
       // Clear any cached symbols. Processes with existing references to the old symbols will keep
       // their existing reference to the old symbol file. This will only affect new symbol loads.
       modules_.erase(found_existing);
-    } else {
+    } else if (found_existing->second.elf_only_path.empty()) {
       // Use cached.
       DEBUG_LOG(SystemSymbols) << "Found cached symbols for " << build_id;
-      *module = RefPtrTo(found_existing->second);
+      *module = RefPtrTo(found_existing->second.symbols);
       return Err();
     }
   }
 
-  BuildIDIndex::Entry entry = build_id_index_.EntryForBuildID(build_id);
+  BuildIDIndex::Entry local;
+  if (enable_local_fallback_)
+    local = FindLocalModuleSymbols(name, build_id);
+  const bool use_local_symbols = !local.debug_info.empty();
+  auto entry = use_local_symbols ? std::move(local) : build_id_index_.EntryForBuildID(build_id);
 
-  if (enable_local_fallback_ && entry.debug_info.empty()) {
-    // Local fallback is enabled and the name could be an absolute local path. See if the binary
-    // matches and has symbols (this will leave entry.debug_info empty if still not found).
-    entry = LoadLocalModuleSymbols(name, build_id);
-  }
+  const bool found_debug_info = !entry.debug_info.empty();
+  if (!found_debug_info) {
+    if (download_type == kSymbols && request_download_) {
+      DEBUG_LOG(SystemSymbols) << "Requesting debuginfo download for " << build_id;
+      request_download_(build_id, DebugSymbolFileType::kDebugInfo);
+    }
 
-  if (entry.debug_info.empty() && download_type == SystemSymbols::DownloadType::kSymbols &&
-      request_download_) {
-    DEBUG_LOG(SystemSymbols) << "Requesting debuginfo download for " << build_id;
-    request_download_(build_id, DebugSymbolFileType::kDebugInfo);
-  }
-
-  if (auto debug = elflib::ElfLib::Create(entry.debug_info)) {
-    if (!debug->ProbeHasProgramBits() && entry.binary.empty() &&
-        download_type == SystemSymbols::DownloadType::kBinary && request_download_) {
-      // File doesn't exist or has no symbols, schedule a download.
+    if (local.binary.empty()) {
+      DEBUG_LOG(SystemSymbols) << "Symbols not synchronously available for " << build_id;
+      return Err();
+    }
+    auto cached = modules_.find(build_id);
+    if (cached != modules_.end() && cached->second.elf_only_path == local.binary) {
+      *module = RefPtrTo(cached->second.symbols);
+      return Err();
+    }
+    entry = std::move(local);
+    entry.debug_info = entry.binary;
+  } else if (entry.binary.empty() && download_type == kBinary && request_download_) {
+    auto debug = elflib::ElfLib::Create(entry.debug_info);
+    if (debug && !debug->ProbeHasProgramBits()) {
       DEBUG_LOG(SystemSymbols) << "Requesting binary download for " << build_id;
       request_download_(build_id, DebugSymbolFileType::kBinary);
     }
   }
 
-  if (entry.debug_info.empty()) {
-    DEBUG_LOG(SystemSymbols) << "Symbols not synchronously available for " << build_id;
-    return Err();  // No symbols synchronously available.
-  }
-
-  auto binary = std::make_unique<DwarfBinary>(entry.debug_info, entry.binary, build_id);
+  using ProgramTableSource = DwarfBinary::ProgramTableSource;
+  auto binary = std::make_unique<DwarfBinary>(
+      entry.debug_info, entry.binary, build_id,
+      use_local_symbols ? ProgramTableSource::kModuleBinary
+                        : ProgramTableSource::kSymbolFileIfHasProgramBits);
   auto module_impl = fxl::MakeRefCounted<ModuleSymbolsImpl>(std::move(binary), entry.build_dir,
                                                             function_name_parser_);
   if (Err err = module_impl->Load(create_index_); err.has_error()) {
     return err;
   }
 
-  *module = module_impl;                // Save to output parameter (as base class pointer).
-  SaveModule(build_id, module->get());  // Save in cache for future use.
+  *module = module_impl;
+  SaveModule(build_id,
+             {.symbols = module->get(), .elf_only_path = found_debug_info ? "" : entry.binary});
   return Err();
 }
 
-void SystemSymbols::SaveModule(const std::string& build_id, ModuleSymbols* module) {
-  // Can't save a module that already exists.
-  FX_DCHECK(modules_.find(build_id) == modules_.end());
-
-  module->set_deletion_cb(
+void SystemSymbols::SaveModule(const std::string& build_id, CachedModule module) {
+  module.symbols->set_deletion_cb(
       [weak_system = weak_factory_.GetWeakPtr(), build_id](ModuleSymbols* module) {
         if (!weak_system)
           return;
@@ -136,10 +144,10 @@ void SystemSymbols::SaveModule(const std::string& build_id, ModuleSymbols* modul
         // out-of-sync when symbols are force-updated: new module loads will get the new symbols but
         // old processes can still have references to the old one.
         auto found = system->modules_.find(build_id);
-        if (found != system->modules_.end() && module == found->second)
+        if (found != system->modules_.end() && module == found->second.symbols)
           system->modules_.erase(found);
       });
-  modules_[build_id] = module;
+  modules_[build_id] = std::move(module);
 }
 
 }  // namespace zxdb

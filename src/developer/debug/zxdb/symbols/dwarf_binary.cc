@@ -272,8 +272,12 @@ class DwarfBinary::DebugAranges {
 };
 
 DwarfBinary::DwarfBinary(const std::string& name, const std::string& binary_name,
-                         const std::string& build_id)
-    : name_(name), binary_name_(binary_name), build_id_(build_id), weak_factory_(this) {}
+                         const std::string& build_id, ProgramTableSource program_table_source)
+    : name_(name),
+      binary_name_(binary_name),
+      build_id_(build_id),
+      program_table_source_(program_table_source),
+      weak_factory_(this) {}
 
 DwarfBinary::DwarfBinary(DwarfSections sections) : sections_(sections), weak_factory_(this) {
   InitUnitLists();
@@ -312,7 +316,9 @@ Err DwarfBinary::Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::Fi
     elf_symbols_ = GetMergedElfSymbols(program);
     mapped_length_ = ComputeMappedLength(program);
   };
-  if (elf->ProbeHasProgramBits() || binary_name_ == name_) {
+  if (binary_name_ == name_ ||
+      (program_table_source_ == ProgramTableSource::kSymbolFileIfHasProgramBits &&
+       elf->ProbeHasProgramBits())) {
     load_program_tables(*elf);
   } else if (!binary_name_.empty()) {
     auto binary = elflib::ElfLib::CreateMapped(binary_name_);

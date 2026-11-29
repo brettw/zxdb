@@ -59,7 +59,10 @@ quit
 ```
 
 Compile the program with debug information (`-g`) for source-level debugging.
-Use `--symbol-path=/path/to/binary` if its symbols cannot be found automatically.
+In local mode, zxdb checks each module's directory first. It looks for a matching
+`.build-id/xx/yyyy.debug`, then the `.gnu_debuglink` file beside the module or
+in its `.debug/` subdirectory, then DWARF in the module itself. Use
+`--symbol-path=/path/to/binary` to add a symbol file stored elsewhere.
 Linux ptrace permissions apply to local launches and attachments. When the Yama
 `ptrace_scope` setting is 1, the default on Ubuntu, zxdb can usually attach
 only to programs that it launched. An exception is a debugger with

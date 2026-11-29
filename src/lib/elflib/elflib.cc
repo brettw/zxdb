@@ -717,6 +717,22 @@ std::string ElfLib::GetGNUBuildID() {
   return ret;
 }
 
+std::optional<std::string> ElfLib::GetGNUDebuglink() {
+  auto data = GetSectionData(".gnu_debuglink");
+  if (!data.ptr || data.size < 8 || data.size % 4 != 0)
+    return std::nullopt;
+
+  // The file name and its padding occupy the bytes before the aligned four-byte CRC.
+  std::string_view field(reinterpret_cast<const char*>(data.ptr), data.size - 4);
+  size_t end = field.find('\0');
+  if (end == std::string_view::npos || end == 0 || field.size() - end > 4)
+    return std::nullopt;
+  auto name = field.substr(0, end);
+  if (name.find('/') != std::string_view::npos)
+    return std::nullopt;
+  return std::string(name);
+}
+
 std::optional<std::string> ElfLib::GetSoname() {
   LoadDynamicSymbols();
 
