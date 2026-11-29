@@ -19,7 +19,9 @@ class ModalOptionState {
                    ModalLineInput::ModalCompletionCallback cb)
       : input_(input), options_(std::move(opts)), on_complete_(std::move(cb)) {}
 
-  void OnAccept(const std::string& line) { CheckAccept(line, true); }
+  void OnAccept(const std::string& line) {
+    CheckAccept(line.empty() ? options_.default_option : line, true);
+  }
 
   void OnChanged(const std::string& line) {
     if (options_.require_enter)

@@ -700,6 +700,8 @@ void System::DidConnect(Where where) {
 }
 
 void System::DidDisconnect() {
+  where_ = Where::kNone;
+  GetSymbols()->set_enable_local_fallback(false);
   // The logic here should be consistent with debug_agent::DebugAgent::Disconnect().
   for (auto& target : targets_)
     target->ImplicitlyDetach();

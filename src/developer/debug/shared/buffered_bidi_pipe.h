@@ -14,7 +14,7 @@ namespace debug {
 
 // An implementation of BufferedStream for a bidirectional pipe pair which consists of two separate
 // pipe ends, one for reading and one for writing.
-class BufferedBidiPipe final : public BufferedStream {
+class BufferedBidiPipe : public BufferedStream {
  public:
   // Constructs a !IsValid() buffered stream not doing anything.
   BufferedBidiPipe();
@@ -25,7 +25,7 @@ class BufferedBidiPipe final : public BufferedStream {
   // Start() must be called before stream events will be delivered.
   explicit BufferedBidiPipe(fbl::unique_fd read_fd, fbl::unique_fd write_fd);
 
-  ~BufferedBidiPipe() final;
+  ~BufferedBidiPipe() override;
 
   // BufferedStream implementation.
   bool Start() final;

@@ -4,12 +4,12 @@
 
 #include "src/developer/debug/zxdb/console/commands/verb_connect.h"
 
-#include <map>
 #include <string>
 
 #include "src/developer/debug/zxdb/client/session.h"
 #include "src/developer/debug/zxdb/common/inet_util.h"
 #include "src/developer/debug/zxdb/console/command.h"
+#include "src/developer/debug/zxdb/console/command_utils.h"
 #include "src/developer/debug/zxdb/console/console.h"
 #include "src/developer/debug/zxdb/console/verbs.h"
 #include "src/developer/debug/zxdb/format/output_buffer.h"
@@ -20,14 +20,17 @@ namespace {
 
 constexpr int kUnixSwitch = 1;
 constexpr int kQuietSwitch = 2;
+constexpr int kForceSwitch = 3;
 
 const char kConnectShortHelp[] = "connect: Connect to a remote system for debugging.";
-const char kConnectUsage[] = "connect [ <remote_address> ]";
+const char kConnectUsage[] = "connect [ -f ] [ <remote_address> ]";
 const char kConnectHelp[] = R"(
   Connects to a debug_agent at the given address/port. With no arguments,
   attempts to reconnect to the previously used remote address.
 
-  See also "disconnect".
+  This closes the current connection or dump before connecting. If processes are
+  attached, zxdb asks before detaching them. Replacing the built-in local agent
+  ends local debugging for this session. Restart zxdb to use it again.
 
 Addresses
 
@@ -42,9 +45,14 @@ Options
       Attempt to connect to a unix socket. In this case <host> is a filesystem
       path.
 
+  --force
+  -f
+      Replace the connection without asking for confirmation. Use this in a
+      non-interactive console when processes are attached.
+
   --quiet
   -q
-      Produce less information console output.
+      Suppress connection progress messages.
 
 Examples
 
@@ -82,19 +90,6 @@ void DisplayConnectionFailed(CommandContext* cmd_context, const Err& err) {
 void RunVerbConnect(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context) {
   SessionConnectionInfo connection_info;
 
-  // Should always be present because we were called synchronously.
-  ConsoleContext* console_context = cmd_context->GetConsoleContext();
-
-  // Catch the "already connected" case early to display a simple low-key error message. This
-  // avoids the more complex error messages issues by the Session object which might seem
-  // out-of-context.
-  if (console_context->session()->IsConnected()) {
-    return cmd_context->ReportError(
-        Err("connect: Already connected to the debugged system. Type \"status\" for more."));
-  }
-
-  const bool quiet = cmd.HasSwitch(kQuietSwitch);
-
   if (cmd.HasSwitch(kUnixSwitch)) {
     connection_info.type = SessionConnectionType::kUnix;
     if (cmd.args().size() == 1) {
@@ -127,31 +122,50 @@ void RunVerbConnect(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context)
     }
   }
 
-  console_context->session()->Connect(connection_info,
-                                      [cmd_context, quiet](const Err& err) mutable {
-                                        if (err.has_error()) {
-                                          // Don't display error message if they canceled the
-                                          // connection.
-                                          if (err.type() != ErrType::kCanceled)
-                                            DisplayConnectionFailed(cmd_context.get(), err);
-                                        } else {
-                                          if (!quiet)
-                                            cmd_context->Output("Connected successfully.\n");
-                                        }
-                                      });
-  if (!quiet)
-    cmd_context->Output("Connecting (use \"disconnect\" to cancel)...\n");
+  auto connect = [cmd_context, connection_info, quiet = cmd.HasSwitch(kQuietSwitch)](bool yes) {
+    if (!cmd_context->console())
+      return;
+    if (!yes)
+      return cmd_context->ReportError(
+          Err(ErrType::kCanceled, "Connect cancelled. The current connection was kept."));
+    if (!quiet)
+      cmd_context->Output("Connecting (use \"disconnect\" to cancel)...\n");
+    cmd_context->GetConsoleContext()->session()->Connect(
+        connection_info, [cmd_context, quiet](const Err& err) {
+          if (!cmd_context->console())
+            return;
+          if (err.has_error()) {
+            if (err.type() != ErrType::kCanceled)
+              DisplayConnectionFailed(cmd_context.get(), err);
+          } else if (!quiet) {
+            cmd_context->Output("Connected successfully.\n");
+          }
+        });
+  };
+
+  Session* session = cmd_context->GetConsoleContext()->session();
+  if (cmd.HasSwitch(kForceSwitch) || (!session->IsConnected() && !session->is_minidump()))
+    return connect(true);
+
+  std::string action;
+  if (session->is_minidump()) {
+    action = "Close dump " + session->minidump_path();
+  } else {
+    action = "Disconnect from " + session->connected_host();
+    if (session->connected_port())
+      action += " on port " + std::to_string(session->connected_port());
+  }
+  ConfirmDetach(*cmd_context->console(), action, std::move(connect));
 }
 
 }  // namespace
 
 VerbRecord GetConnectVerbRecord() {
-  SwitchRecord unix_switch(kUnixSwitch, false, "unix-socket", 'u');
-  SwitchRecord quiet_switch(kQuietSwitch, false, "quiet", 'q');
-  VerbRecord connect_record = VerbRecord(&RunVerbConnect, {"connect"}, kConnectShortHelp,
-                                         kConnectUsage, kConnectHelp, CommandGroup::kGeneral);
-  connect_record.switches.push_back(unix_switch);
-  connect_record.switches.push_back(quiet_switch);
+  VerbRecord connect_record(&RunVerbConnect, {"connect"}, kConnectShortHelp, kConnectUsage,
+                            kConnectHelp, CommandGroup::kGeneral);
+  connect_record.switches = {SwitchRecord(kUnixSwitch, false, "unix-socket", 'u'),
+                             SwitchRecord(kQuietSwitch, false, "quiet", 'q'),
+                             SwitchRecord(kForceSwitch, false, "force", 'f')};
   connect_record.needs_elision = true;
   return connect_record;
 }

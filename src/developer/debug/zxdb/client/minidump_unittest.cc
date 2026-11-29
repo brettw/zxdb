@@ -113,6 +113,34 @@ TEST_F(MinidumpTest, Load) {
   EXPECT_NE(nullptr, session().system().ProcessFromKoid(kTestExampleMinidumpKOID));
 }
 
+TEST_F(MinidumpTest, ConnectReplacesDump) {
+  ASSERT_ZXDB_SUCCESS(TryOpen("test_example_minidump.dmp"));
+  ASSERT_TRUE(session().system().ProcessFromKoid(kTestExampleMinidumpKOID));
+  EXPECT_EQ(1u, session().system().GetTargets().size());
+  session().Connect({.type = SessionConnectionType::kUnix, .host = "/dev/null/socket"},
+                    [&](const Err& err) {
+                      EXPECT_TRUE(err.has_error());
+                      loop().QuitNow();
+                    });
+  EXPECT_FALSE(session().is_minidump());
+  EXPECT_FALSE(session().system().ProcessFromKoid(kTestExampleMinidumpKOID));
+  ASSERT_TRUE(session().HasPendingConnection());
+  loop().Run();
+}
+
+TEST_F(MinidumpTest, DisconnectDuringOpen) {
+  auto path = std::filesystem::path(GetSelfPath()).parent_path() /
+              "test_data/zxdb/test_example_minidump.dmp";
+  Err open_err;
+  session().OpenMinidump(path, [&](const Err& err) { open_err = err; });
+  ASSERT_TRUE(session().is_minidump());
+  EXPECT_TRUE(session().Disconnect().ok());
+  loop().RunUntilNoTasks();
+  EXPECT_EQ(ErrType::kCanceled, open_err.type());
+  EXPECT_EQ(debug::Arch::kUnknown, session().arch());
+  EXPECT_FALSE(session().system().ProcessFromKoid(kTestExampleMinidumpKOID));
+}
+
 TEST_F(MinidumpTest, ProcessTreeRecord) {
   ASSERT_ZXDB_SUCCESS(TryOpen("test_example_minidump.dmp"));
 

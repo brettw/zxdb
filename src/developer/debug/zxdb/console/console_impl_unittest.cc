@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "src/developer/debug/zxdb/client/session.h"
+#include "src/developer/debug/zxdb/client/target_impl.h"
 #include "src/developer/debug/zxdb/common/test_with_loop.h"
 
 namespace zxdb {
@@ -41,6 +42,19 @@ class ConsoleImplTest : public TestWithLoop {
 };
 
 }  // namespace
+
+TEST_F(ConsoleImplTest, DeclineQuitRestoresInput) {
+  session->system().GetTargetImpls().front()->CreateProcessForTesting(1234, "program");
+
+  // Hold the command context so we can check input before and after command completion.
+  auto command = fxl::MakeRefCounted<ConsoleCommandContext>(console.get());
+  console->ProcessInputLine("quit", command);
+  ASSERT_TRUE(console->InputEnabled());
+  console->line_input_.OnInput('n');
+  EXPECT_FALSE(console->InputEnabled());
+  command = nullptr;
+  EXPECT_TRUE(console->InputEnabled());
+}
 
 TEST_F(ConsoleImplTest, ControlC) {
   // Sending an input + Control-C should clear the line.

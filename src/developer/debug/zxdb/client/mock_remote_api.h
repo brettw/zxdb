@@ -87,6 +87,8 @@ class MockRemoteAPI : public RemoteAPI {
   }
 
   // RemoteAPI implementation.
+  void RunBinary(const debug_ipc::RunBinaryRequest& request,
+                 fit::callback<void(const Err&, debug_ipc::RunBinaryReply)> cb) override;
   void Attach(const debug_ipc::AttachRequest& request,
               fit::callback<void(const Err&, debug_ipc::AttachReply)> cb) override;
   void AddOrChangeBreakpoint(

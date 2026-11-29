@@ -6,18 +6,49 @@
 
 #include <fcntl.h>
 #include <lib/syslog/cpp/macros.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <thread>
 
 #include "src/developer/debug/debug_agent/debug_agent.h"
 #include "src/developer/debug/debug_agent/linux_system_interface.h"
-#include "src/developer/debug/debug_agent/remote_api_adapter.h"
+#include "src/developer/debug/debug_agent/posix/eintr_wrapper.h"
 #include "src/developer/debug/shared/buffered_bidi_pipe.h"
 #include "src/developer/debug/shared/logging/logging.h"
 #include "src/developer/debug/shared/platform_message_loop.h"
 
 namespace zxdb {
+
+namespace {
+
+class LocalAgentConnection final : public debug::BufferedBidiPipe {
+ public:
+  LocalAgentConnection(pid_t pid, fbl::unique_fd read_fd, fbl::unique_fd write_fd)
+      : BufferedBidiPipe(std::move(read_fd), std::move(write_fd)), pid_(pid) {}
+
+  ~LocalAgentConnection() override {
+    // Closing the pipe lets the agent restore breakpoints and detach before it exits.
+    Reset();
+    // Interactive connect and disconnect also wait here on the message loop thread.
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (;;) {
+      pid_t result = waitpid(pid_, nullptr, WNOHANG);
+      if (result == pid_ || (result < 0 && errno == ECHILD))
+        return;
+      if (std::chrono::steady_clock::now() >= deadline)
+        break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    kill(pid_, SIGKILL);
+    HANDLE_EINTR(waitpid(pid_, nullptr, 0));
+  }
+
+ private:
+  pid_t pid_;
+};
 
 int RunLocalAgent(fbl::unique_fd read_pipe, fbl::unique_fd write_pipe,
                   bool inherited_sigpipe_ignored, bool debug_mode) {
@@ -54,27 +85,29 @@ int RunLocalAgent(fbl::unique_fd read_pipe, fbl::unique_fd write_pipe,
   return 0;
 }
 
+}  // namespace
+
 LocalAgentResult ForkLocalAgent(bool inherited_sigpipe_ignored, bool debug_mode) {
   // Two pipes, one for each direction to communicate with the agent.
   const char kPipeError[] = "Can't create pipe to agent process.\n";
   int client_to_agent[2] = {0, 0};
   if (pipe2(client_to_agent, O_NONBLOCK | O_CLOEXEC) == -1) {
     fprintf(stderr, kPipeError);
-    return LocalAgentResult(LocalAgentResult::kFailed, 1);
+    return {.exit_code = 1};
   }
 
   fbl::unique_fd client_read(client_to_agent[0]), client_write(client_to_agent[1]);
   int agent_to_client[2] = {0, 0};
   if (pipe2(agent_to_client, O_NONBLOCK | O_CLOEXEC) == -1) {
     fprintf(stderr, kPipeError);
-    return LocalAgentResult(LocalAgentResult::kFailed, 1);
+    return {.exit_code = 1};
   }
 
   fbl::unique_fd agent_read(agent_to_client[0]), agent_write(agent_to_client[1]);
   pid_t child_pid = fork();
   if (child_pid == -1) {
     fprintf(stderr, "Can't fork agent process\n");
-    return LocalAgentResult(LocalAgentResult::kFailed, 1);
+    return {.exit_code = 1};
   } else if (child_pid == 0) {
     // Run the debug agent.
 
@@ -83,18 +116,11 @@ LocalAgentResult ForkLocalAgent(bool inherited_sigpipe_ignored, bool debug_mode)
     agent_read.reset();
     int exit_code = RunLocalAgent(std::move(client_read), std::move(agent_write),
                                   inherited_sigpipe_ignored, debug_mode);
-    return LocalAgentResult(LocalAgentResult::kInForked, exit_code);
+    return {.exit_code = exit_code};
   }
 
-  // This is the zxdb frontend process. Close the handles the agent uses.
-  client_read.reset();
-  agent_write.reset();
-
-  // The other end gets returned as the Bidi pipe.
-  auto bidi_pipe =
-      std::make_unique<debug::BufferedBidiPipe>(std::move(agent_read), std::move(client_write));
-
-  return LocalAgentResult(child_pid, std::move(bidi_pipe));
+  return {.connection = std::make_unique<LocalAgentConnection>(child_pid, std::move(agent_read),
+                                                               std::move(client_write))};
 }
 
 }  // namespace zxdb

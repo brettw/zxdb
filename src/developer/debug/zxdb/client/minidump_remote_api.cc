@@ -50,12 +50,6 @@ void ErrNoArch(fit::callback<void(const Err&, ReplyType)> cb) {
       FROM_HERE, [cb = std::move(cb)]() mutable { cb(ErrNoArch(), ReplyType()); });
 }
 
-template <typename ReplyType>
-void Succeed(fit::callback<void(const Err&, ReplyType)> cb, ReplyType r) {
-  debug::MessageLoop::Current()->PostTask(FROM_HERE,
-                                          [cb = std::move(cb), r]() mutable { cb(Err(), r); });
-}
-
 template <typename ValueType>
 void AddReg(debug::RegisterID id, const ValueType& value,
             std::vector<debug::RegisterValue>* output) {
@@ -369,6 +363,17 @@ Err MinidumpRemoteAPI::Close() {
   return Err();
 }
 
+template <typename ReplyType>
+void MinidumpRemoteAPI::Succeed(fit::callback<void(const Err&, ReplyType)> cb, ReplyType reply) {
+  debug::MessageLoop::Current()->PostTask(
+      FROM_HERE,
+      [weak = weak_factory_.GetWeakPtr(), cb = std::move(cb), reply = std::move(reply)]() mutable {
+        if (!weak)
+          return cb(Err(ErrType::kCanceled, "The dump was closed."), {});
+        cb(Err(), std::move(reply));
+      });
+}
+
 void MinidumpRemoteAPI::Hello(const debug_ipc::HelloRequest& request,
                               fit::callback<void(const Err&, debug_ipc::HelloReply)> cb) {
   if (!minidump_) {
@@ -473,7 +478,6 @@ void MinidumpRemoteAPI::Attach(const debug_ipc::AttachRequest& request,
     notification.record.state = debug_ipc::ThreadRecord::State::kCoreDump;
   }
 
-  Session* session = session_;
   debug_ipc::NotifyModules mod_notification;
   debug_ipc::NotifyException exception_notification;
 
@@ -549,18 +553,20 @@ void MinidumpRemoteAPI::Attach(const debug_ipc::AttachRequest& request,
   }
 
   fit::callback<void(const Err&, debug_ipc::AttachReply)> new_cb =
-      [cb = std::move(cb), notifications, mod_notification, exception_notification, session](
-          const Err& e, debug_ipc::AttachReply a) mutable {
+      [cb = std::move(cb), notifications, mod_notification, exception_notification,
+       weak = weak_factory_.GetWeakPtr()](const Err& e, debug_ipc::AttachReply a) mutable {
         cb(e, std::move(a));
+        if (!weak)
+          return;
 
         for (const auto& notification : notifications) {
-          session->DispatchNotifyThreadStarting(notification);
+          weak->session_->DispatchNotifyThreadStarting(notification);
         }
 
-        session->DispatchNotifyModules(mod_notification);
+        weak->session_->DispatchNotifyModules(mod_notification);
 
         if (exception_notification.type != debug_ipc::ExceptionType::kNone) {
-          session->DispatchNotifyException(exception_notification);
+          weak->session_->DispatchNotifyException(exception_notification);
         }
       };
 

@@ -59,8 +59,7 @@ class VerbStatus : public RemoteAPITest {
 }  // namespace
 
 TEST_F(VerbStatus, Status) {
-  debug::StreamBuffer stream;
-  session().set_stream(&stream);
+  SetUpMockConnection();
   ASSERT_TRUE(session().IsConnected());
 
   MockConsole console(&session());

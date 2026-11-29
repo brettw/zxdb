@@ -32,6 +32,14 @@ void MockRemoteAPI::SetRegisterCategory(debug::RegisterCategory cat,
   register_replies_[cat] = std::move(regs);
 }
 
+void MockRemoteAPI::RunBinary(const debug_ipc::RunBinaryRequest& request,
+                              fit::callback<void(const Err&, debug_ipc::RunBinaryReply)> cb) {
+  debug::MessageLoop::Current()->PostTask(
+      FROM_HERE, [cb = std::move(cb), name = request.argv.front()] mutable {
+        cb(Err(), {.process_id = 1234, .process_name = name});
+      });
+}
+
 void MockRemoteAPI::Attach(const debug_ipc::AttachRequest& request,
                            fit::callback<void(const Err&, debug_ipc::AttachReply)> cb) {
   last_attach_ = request;

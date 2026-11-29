@@ -106,6 +106,9 @@ class RemoteAPITest : public TestWithLoop {
   // Sets the session platform and notifies the system of the connection, like a handshake does.
   void SimulateConnection(debug::Platform platform);
 
+  // Supplies a transport for tests that exercise connection state with the mock RemoteAPI.
+  void SetUpMockConnection();
+
   // Allows tests to override the architecture for the test to run in. Defaults to x64/Fuchsia.
   virtual debug::Arch GetArch() const { return debug::Arch::kX64; }
   virtual debug::Platform GetPlatform() const { return debug::Platform::kFuchsia; }

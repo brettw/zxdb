@@ -6,19 +6,12 @@
 
 #include <memory>
 
-#include <gmock/gmock.h>
-
 #include "src/developer/debug/zxdb/console/mock_console.h"
 
 namespace zxdb {
 
 constexpr uint64_t DebugAdapterContextTest::kProcessKoid;
 constexpr uint64_t DebugAdapterContextTest::kThreadKoid;
-
-class MockWriter : public debug::StreamBuffer::Writer {
- public:
-  MOCK_METHOD(size_t, ConsumeStreamBufferData, (const char* data, size_t len));
-};
 
 void DebugAdapterContextTest::SetUp() {
   RemoteAPITest::SetUp();
@@ -40,14 +33,7 @@ void DebugAdapterContextTest::TearDown() {
   RemoteAPITest::TearDown();
 }
 
-void DebugAdapterContextTest::SetUpConnectedContext() {
-  debug::StreamBuffer stream;
-  MockWriter writer;
-
-  stream.set_writer(&writer);
-
-  session().set_stream(&stream);
-}
+void DebugAdapterContextTest::SetUpConnectedContext() { SetUpMockConnection(); }
 
 void DebugAdapterContextTest::InitializeDebugging() {
   // Send initialize request from the client.

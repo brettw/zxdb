@@ -24,6 +24,7 @@ namespace zxdb {
 
 class Breakpoint;
 class Command;
+class Console;
 class ConsoleContext;
 class Err;
 class ExecutionScope;
@@ -157,6 +158,9 @@ ErrOr<Target*> GetRunnableTarget(ConsoleContext* context, const Command& cmd);
 // underlying Process object is alive, but may not have any actively running threads (they could be
 // suspended, in an exception state or any other valid state).
 std::vector<Process*> GetRunningProcesses(System* system);
+
+// Asks before an action detaches processes. With no attached processes, proceeds immediately.
+void ConfirmDetach(Console& console, const std::string& action, fit::callback<void(bool)> reply);
 
 // If the system has at least one running process, returns no error. If not, returns an error
 // describing that there must be a process running.

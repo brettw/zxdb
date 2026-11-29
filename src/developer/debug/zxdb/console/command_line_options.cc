@@ -7,15 +7,16 @@
 #include <lib/cmdline/args_parser.h>
 
 #include <filesystem>
-#include <iostream>
 #include <system_error>
+
+#include "src/developer/debug/zxdb/common/err_or.h"
 
 namespace zxdb {
 
 namespace {
 
 // Appears at the top of the --help output above the switch list.
-const char kHelpIntro[] = R"(zxdb [ <options> ]
+const char kHelpIntro[] = R"(zxdb [ <options> ] [ -- ] [ <program> [ <args>... ] ]
 
   For information on using the debugger, type "help" at the interactive prompt.
 
@@ -29,11 +30,14 @@ const char kUnixConnectHelp[] = R"(  --unix-connect=<filepath>
 
 const char kLocalHelp[] = R"(  --local
   -l
-      Runs the built-in local debug_agent for debugging the local system. Only
-      supported on x64 Linux.
+      Starts the built-in local debug_agent (the default on x64 Linux).
 
       In this mode, any non-switch parameters (or anything after '--') will be
       treated as the program to debug and its parameters.)";
+
+const char kNoLocalHelp[] = R"(  --no-local
+      Starts without the built-in local agent. With no other connection options,
+      zxdb starts disconnected. Program arguments require local debugging.)";
 
 const char kConnectHelp[] = R"(  --connect=<host>:<port>
   -c <host>:<port>
@@ -159,10 +163,27 @@ const char kSignalWhenReadyHelp[] = R"(  --signal-when-ready=<pid>
 const char kStreamFileHelp[] = R"(  --stream-file=<path>
       Stream the contents of the given file, usually a pipe, to the console.)";
 
+ErrOr<bool> SelectLocalMode(bool supports_local_agent, bool local, bool no_local,
+                            const CommandLineOptions& options, bool has_program) {
+  bool other_mode = options.connect || options.unix_connect || options.core || no_local;
+  if (local && other_mode)
+    return Err("--local cannot be used with --connect, --unix-connect, --core, or --no-local.");
+  if (options.connect && options.unix_connect)
+    return Err("--connect cannot be used with --unix-connect.");
+  if (options.core && (options.connect || options.unix_connect))
+    return Err("--core cannot be used with --connect or --unix-connect.");
+  if (local && !supports_local_agent)
+    return Err("Local debugging is not supported on this platform.");
+  bool use_local = supports_local_agent && !other_mode;
+  if (has_program && !use_local)
+    return Err("Positional program arguments require local debugging.");
+  return use_local;
+}
+
 }  // namespace
 
-cmdline::Status ParseCommandLine(int argc, const char* argv[], CommandLineOptions* options,
-                                 std::vector<std::string>* params) {
+cmdline::Status ParseCommandLine(int argc, const char* argv[], bool supports_local_agent,
+                                 CommandLineOptions* options, std::vector<std::string>* params) {
   using analytics::core_dev_tools::AnalyticsOption;
   using analytics::core_dev_tools::ParseAnalyticsOption;
 
@@ -170,7 +191,10 @@ cmdline::Status ParseCommandLine(int argc, const char* argv[], CommandLineOption
 
   parser.AddSwitch("connect", 'c', kConnectHelp, &CommandLineOptions::connect);
   parser.AddSwitch("unix-connect", 'u', kUnixConnectHelp, &CommandLineOptions::unix_connect);
-  parser.AddSwitch("local", 'l', kLocalHelp, &CommandLineOptions::local);
+  bool local = false;
+  bool no_local = false;
+  parser.AddGeneralSwitch("local", 'l', kLocalHelp, [&local] { local = true; });
+  parser.AddGeneralSwitch("no-local", 0, kNoLocalHelp, [&no_local] { no_local = true; });
   parser.AddSwitch("core", 0, kCoreHelp, &CommandLineOptions::core);
   parser.AddSwitch("debug-mode", 'd', kDebugModeHelp, &CommandLineOptions::debug_mode);
   parser.AddSwitch("console-mode", 0, kConsoleModeHelp, &CommandLineOptions::console_mode);
@@ -213,6 +237,11 @@ cmdline::Status ParseCommandLine(int argc, const char* argv[], CommandLineOption
   // Handle --help switch since we're the one that knows about the switches.
   if (requested_help)
     return cmdline::Status::Error(kHelpIntro + parser.GetHelp());
+
+  auto mode = SelectLocalMode(supports_local_agent, local, no_local, *options, !params->empty());
+  if (mode.has_error())
+    return cmdline::Status::Error(mode.err().msg() + "\n");
+  options->local = mode.value();
 
   // Default values for vector types.
   if (const char* home = std::getenv("HOME"); home) {

@@ -72,15 +72,16 @@ FUCHSIA_ANALYTICS_DISABLED=1 ./build-release/zxdb_tests \
 
 ## Manual Feature Verification
 
-Run the debugger with the integrated local agent and launch a program that has
-debug information:
+On Linux x86-64 the debugger starts the integrated local agent by default.
+Use `--no-local` to start disconnected or `--connect=host:port` for a remote
+agent. To debug a local program with debug information, run:
 
 ```bash
-./build/zxdb --local
+./build/zxdb
 ```
 
 To check DAP features, start the DAP server with the local agent:
 
 ```bash
-./build/zxdb --local --enable-debug-adapter --debug-adapter-port=15678
+./build/zxdb --enable-debug-adapter --debug-adapter-port=15678
 ```

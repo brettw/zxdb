@@ -8,6 +8,7 @@
 
 #include "src/developer/debug/ipc/protocol.h"
 #include "src/developer/debug/ipc/records.h"
+#include "src/developer/debug/shared/buffered_fd.h"
 #include "src/developer/debug/zxdb/client/frame.h"
 #include "src/developer/debug/zxdb/client/mock_remote_api.h"
 #include "src/developer/debug/zxdb/client/process_impl.h"
@@ -29,6 +30,11 @@ void RemoteAPITest::SetUp() {
 void RemoteAPITest::SimulateConnection(debug::Platform platform) {
   ASSERT_TRUE(session_->SetArch(GetArch(), platform, 4096).ok());
   session_->system().DidConnect(System::Where::kRemote);
+}
+
+void RemoteAPITest::SetUpMockConnection() {
+  session_->SetConnection(std::make_unique<debug::BufferedFD>(),
+                          {.host = "test-host", .port = 1234});
 }
 
 void RemoteAPITest::TearDown() { session_.reset(); }

@@ -627,6 +627,27 @@ std::vector<Process*> GetRunningProcesses(System* system) {
   return running_processes;
 }
 
+void ConfirmDetach(Console& console, const std::string& action, fit::callback<void(bool)> reply) {
+  size_t count = 0;
+  for (Target* target : console.context().session()->system().GetTargets()) {
+    if (target->GetState() != Target::kNone)
+      count++;
+  }
+  if (!count)
+    return reply(true);
+
+  OutputBuffer message(fxl::StringPrintf("\n%s and detach from %zu running process%s?\n",
+                                         action.c_str(), count, count == 1 ? "" : "es"));
+  line_input::ModalPromptOptions options{.require_enter = false,
+                                         .case_sensitive = false,
+                                         .options = {"y", "n"},
+                                         .cancel_option = "n",
+                                         .default_option = "n"};
+  console.ModalGetOption(
+      options, message, "y/N > ",
+      [reply = std::move(reply)](const std::string& answer) mutable { reply(answer == "y"); });
+}
+
 Err VerifySystemHasRunningProcess(System* system) {
   return GetRunningProcesses(system).empty() ? Err("No processes are running.") : Err();
 }

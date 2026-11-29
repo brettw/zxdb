@@ -28,7 +28,7 @@
 
 namespace debug {
 class BufferedFD;
-class StreamBuffer;
+class BufferedStream;
 }  // namespace debug
 
 namespace zxdb {
@@ -76,9 +76,6 @@ class Session : public SettingStoreObserver {
   Session(std::unique_ptr<RemoteAPI> remote_api, debug::Arch arch, debug::Platform platform,
           uint64_t page_size);
 
-  // Creates with a previously-allocated local connection. The pointer must outlive this class. In
-  // this mode, the stream can not be disconnected.
-  explicit Session(debug::StreamBuffer* stream);
   virtual ~Session();
 
   fxl::WeakPtr<Session> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
@@ -117,7 +114,7 @@ class Session : public SettingStoreObserver {
   void OnStreamError();
 
   // Returns true if there is currently a connection.
-  bool IsConnected() const { return stream_ != nullptr; }
+  bool IsConnected() const { return connection_storage_ != nullptr; }
 
   // Returns whether a connection is pending.
   bool HasPendingConnection() const { return pending_connection_.get(); }
@@ -130,6 +127,11 @@ class Session : public SettingStoreObserver {
   const std::string connected_host() const { return connected_info_.host; }
   uint16_t connected_port() const { return connected_info_.port; }
 
+  // Initializes a new session with a started local agent stream. Calls cb after the hello reply.
+  void ConnectToLocalAgent(std::unique_ptr<debug::BufferedStream> connection,
+                           fit::callback<void(const Err&)> cb);
+
+  // Replaces the current connection or open minidump.
   // Call with an empty host and 0 port to reconnect to the last attempted connection destination.
   // If there is no previous destination, this will be issue an error.
   void Connect(const SessionConnectionInfo& info, fit::callback<void(const Err&)> cb);
@@ -217,9 +219,6 @@ class Session : public SettingStoreObserver {
   // SettingStoreObserver
   void OnSettingChanged(const SettingStore&, const std::string& setting_name) override;
 
-  // For test purposes, so that the Session appears to be connected.
-  void set_stream(debug::StreamBuffer* stream) { stream_ = stream; }
-
   AnalyticsReporter& analytics() { return analytics_reporter_; }
 
  protected:
@@ -261,6 +260,9 @@ class Session : public SettingStoreObserver {
   // rather than connect to a debug agent.
   bool ConnectCanProceed(fit::callback<void(const Err&)>& callback, bool opening_dump);
 
+  void SetConnection(std::unique_ptr<debug::BufferedStream> connection,
+                     const SessionConnectionInfo& info);
+
   // Dispatches unsolicited notifications sent from the agent.
   void DispatchNotification(const debug_ipc::MsgHeader& header, std::vector<char> data);
 
@@ -269,7 +271,7 @@ class Session : public SettingStoreObserver {
 
   // Resolve a pending connection that has been established. An error could be returned if e.g. the
   // protocol is not supported.
-  Err ResolvePendingConnection(fxl::RefPtr<PendingConnection> pending,
+  Err ResolvePendingConnection(const SessionConnectionInfo& info,
                                const debug_ipc::HelloReply& reply,
                                std::unique_ptr<debug::BufferedFD> buffer);
 
@@ -317,21 +319,10 @@ class Session : public SettingStoreObserver {
   fxl::ObserverList<DownloadObserver> download_observers_;
   fxl::ObserverList<ComponentObserver> component_observers_;
 
-  // Non-owning pointer to the connected stream. If this is non-null and connection_storage_ is
-  // null, the connection is persistent (made via the constructor) and can't be disconnected.
-  //
-  // This could be null when the connection_storage_ isn't when we're waiting for the initial
-  // connection.
-  debug::StreamBuffer* stream_ = nullptr;
+  std::unique_ptr<debug::BufferedStream> connection_storage_;
 
   std::unique_ptr<RemoteAPI> remote_api_;
   uint32_t ipc_version_ = 0;
-
-  // When using non-persistent connections (no connection passed in via the constructor), this will
-  // hold the underlying OS connection that is used to back stream_ as well as the
-  //
-  // Code should use stream_ for sending and receiving.
-  std::unique_ptr<debug::BufferedFD> connection_storage_;
 
   // Stores what the session is currently connected to.
   std::string minidump_path_;

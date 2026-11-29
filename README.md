@@ -27,7 +27,7 @@ sudo apt-get install clang clang-format g++ cmake ninja-build llvm-19-dev \
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j 4
 ctest --test-dir build --output-on-failure
-./build/zxdb --local
+./build/zxdb
 ```
 
 CMake selects Clang by default because upstream host syslog uses Clang
@@ -36,7 +36,17 @@ C++ and Rust demangler. To choose an LLVM installation, pass
 `-DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm`. Use a fresh build directory when
 changing compilers.
 
-Inside the console, launch a local program with an absolute path:
+On Linux x86-64, zxdb starts the built-in local agent by default. To set the
+program and arguments for `run`, use `./build/zxdb -- /path/to/program arg`.
+Use `--no-local` to start disconnected, `--connect=host:port` or
+`--unix-connect=path` for a remote agent, and `--core=file` to open a dump.
+Only local mode accepts positional program arguments.
+
+In the console, `connect` replaces the current connection or dump. It asks
+before detaching processes. Use `connect -f` to skip confirmation.
+Disconnecting from the built-in agent ends local debugging until you restart zxdb.
+
+To launch a local program from the console, use an absolute path:
 
 ```text
 break main
@@ -64,7 +74,7 @@ path. With `attach --exact`, the name must equal one of these or its base name.
 The DAP server can use the integrated agent too:
 
 ```sh
-./build/zxdb --local --enable-debug-adapter --debug-adapter-port=15678
+./build/zxdb --enable-debug-adapter --debug-adapter-port=15678
 ```
 
 Fuchsia analytics are disabled by default. Use `zxdb --analytics=enable` to

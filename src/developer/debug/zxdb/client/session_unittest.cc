@@ -9,8 +9,10 @@
 
 #include <gtest/gtest.h>
 
+#include "src/developer/debug/ipc/message_reader.h"
+#include "src/developer/debug/ipc/message_writer.h"
 #include "src/developer/debug/ipc/records.h"
-#include "src/developer/debug/shared/stream_buffer.h"
+#include "src/developer/debug/shared/buffered_stream.h"
 #include "src/developer/debug/shared/string_util.h"
 #include "src/developer/debug/zxdb/client/breakpoint.h"
 #include "src/developer/debug/zxdb/client/breakpoint_settings.h"
@@ -30,10 +32,31 @@ using debug::MessageLoop;
 
 class SessionTest;
 
-// An implementation of StreamBuffer::Writer that discards all data.
-class NullStreamBufferWriter : public debug::StreamBuffer::Writer {
+class FakeConnection : public debug::BufferedStream {
  public:
-  size_t ConsumeStreamBufferData(const char* data, size_t len) override { return len; }
+  explicit FakeConnection(bool& closed) : closed_(closed) {}
+  ~FakeConnection() override { closed_ = true; }
+
+  bool Start() override { return true; }
+  bool Stop() override { return true; }
+  bool IsValid() override { return true; }
+  void ResetInternal() override {}
+  size_t ConsumeStreamBufferData(const char* data, size_t len) override {
+    last_request_.assign(data, data + len);
+    return len;
+  }
+
+  void ReplyToStatusRequest() {
+    debug_ipc::StatusRequest request;
+    uint32_t transaction_id;
+    ASSERT_TRUE(debug_ipc::Deserialize(std::move(last_request_), &request, &transaction_id, 0));
+    stream().AddReadData(debug_ipc::Serialize(debug_ipc::StatusReply{}, transaction_id, 0));
+    callback()();
+  }
+
+ private:
+  bool& closed_;
+  std::vector<char> last_request_;
 };
 
 class SessionSink : public RemoteAPI {
@@ -519,20 +542,69 @@ TEST_F(SessionTest, DisableAutoAttachToLimbo) {
   EXPECT_EQ(targets[0]->GetState(), Target::State::kNone);
 }
 
-// Tests that certain operations requiring the architecture work as soon as a Session is created for
-// a "local" connection with a StreamBuffer. This sends an internal "hello" message but the Session
-// is in a partially constructed state until the asynchronous hello reply is handled.
+// A local session has a valid ArchInfo even while the hello reply is pending.
 TEST(SessionRaw, ArchOnInit) {
-  // This buffer doesn't need to go anywhere since this test expects to run before any data is
-  // "received" back from the remote side.
-  NullStreamBufferWriter null_writer;
-  debug::StreamBuffer buffer;
-  buffer.set_writer(&null_writer);
-
-  Session session(&buffer);
+  bool closed = false;
+  Session session;
+  session.ConnectToLocalAgent(std::make_unique<FakeConnection>(closed), [](const Err&) {});
   // Platform is "unknown" before hello reply.
   EXPECT_EQ(debug::Arch::kUnknown, session.arch());
   EXPECT_EQ(debug::Arch::kUnknown, session.arch_info().arch());
+}
+
+TEST_F(SessionTest, DisconnectOwnedStream) {
+  bool closed = false;
+  Session local;
+  std::optional<Err> hello_result;
+  local.ConnectToLocalAgent(std::make_unique<FakeConnection>(closed),
+                            [&](const Err& err) { hello_result = err; });
+  ASSERT_TRUE(local.IsConnected());
+  EXPECT_TRUE(local.Disconnect().ok());
+  ASSERT_TRUE(hello_result);
+  EXPECT_EQ(ErrType::kNoConnection, hello_result->type());
+  EXPECT_FALSE(local.IsConnected());
+  EXPECT_TRUE(closed);
+  EXPECT_TRUE(local.Disconnect().has_error());
+}
+
+TEST_F(SessionTest, DisconnectFromReplyCallback) {
+  bool closed = false;
+  auto connection = std::make_unique<FakeConnection>(closed);
+  auto* agent = connection.get();
+  Session local;
+  local.ConnectToLocalAgent(std::move(connection), [](const Err&) {});
+  local.remote_api()->Status({}, [&](const Err& err, debug_ipc::StatusReply) {
+    EXPECT_TRUE(err.ok()) << err.msg();
+    EXPECT_TRUE(local.Disconnect().ok());
+  });
+
+  agent->ReplyToStatusRequest();
+  EXPECT_FALSE(closed);
+  loop().RunUntilNoTasks();
+  EXPECT_TRUE(closed);
+}
+
+TEST_F(SessionTest, ReplaceOwnedStream) {
+  bool closed = false;
+  Session local;
+  local.ConnectToLocalAgent(std::make_unique<FakeConnection>(closed), [](const Err&) {});
+  local.Connect({}, [&](const Err& err) {
+    EXPECT_EQ("No previous destination to reconnect to.", err.msg());
+  });
+  loop().RunUntilNoTasks();
+  EXPECT_FALSE(closed);
+
+  // A missing Unix socket exercises replacement and failure without a server.
+  local.Connect({.type = SessionConnectionType::kUnix, .host = "/dev/null/socket"},
+                [&](const Err& err) {
+                  EXPECT_TRUE(err.has_error());
+                  loop().QuitNow();
+                });
+  EXPECT_TRUE(closed);
+  EXPECT_FALSE(local.IsConnected());
+  EXPECT_TRUE(local.HasPendingConnection());
+  loop().Run();
+  EXPECT_FALSE(local.HasPendingConnection());
 }
 
 }  // namespace zxdb

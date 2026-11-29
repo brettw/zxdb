@@ -10,8 +10,6 @@
 #include "src/developer/debug/zxdb/console/command_utils.h"
 #include "src/developer/debug/zxdb/console/console.h"
 #include "src/developer/debug/zxdb/console/console_context.h"
-#include "src/developer/debug/zxdb/format/output_buffer.h"
-#include "src/lib/fxl/strings/string_printf.h"
 
 namespace zxdb {
 
@@ -49,39 +47,10 @@ void RunVerbQuit(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context) {
     return;
   }
 
-  int running_processes = 0;
-  for (Target* t : cmd_context->GetConsoleContext()->session()->system().GetTargets()) {
-    if (t->GetState() != Target::kNone)
-      running_processes++;
-  }
-
-  if (running_processes == 0) {
-    // Nothing running, quit immediately.
-    cmd_context->console()->Quit();
-    return;
-  }
-
-  OutputBuffer message;
-  if (running_processes == 1) {
-    message =
-        OutputBuffer("\nAre you sure you want to quit and detach from the running process?\n");
-  } else {
-    message = OutputBuffer(
-        fxl::StringPrintf("\nAre you sure you want to quit and detach from %d running processes?\n",
-                          running_processes));
-  }
-
-  line_input::ModalPromptOptions options;
-  options.require_enter = false;
-  options.case_sensitive = false;
-  options.options.push_back("y");
-  options.options.push_back("n");
-  options.cancel_option = "n";
-  Console::get()->ModalGetOption(options, message, "y/n > ",
-                                 [cmd_context](const std::string& answer) {
-                                   if (answer == "y")
-                                     cmd_context->console()->Quit();
-                                 });
+  ConfirmDetach(*cmd_context->console(), "Are you sure you want to quit", [cmd_context](bool yes) {
+    if (yes && cmd_context->console())
+      cmd_context->console()->Quit();
+  });
 }
 
 }  // namespace

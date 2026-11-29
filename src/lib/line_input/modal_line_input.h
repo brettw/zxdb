@@ -30,6 +30,9 @@ struct ModalPromptOptions {
   //
   // This should be one of the |options| strings. It will be passed unvalidated to the callback.
   std::string cancel_option;
+
+  // The option selected by pressing Enter on an empty line, if any.
+  std::string default_option;
 };
 
 // Manages multiple line input objects to manage regular input and temporary modal input for

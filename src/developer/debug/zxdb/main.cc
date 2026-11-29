@@ -3,20 +3,17 @@
 // found in the LICENSE file.
 
 #include <fcntl.h>
-#include <lib/cmdline/args_parser.h>
 #include <lib/fit/defer.h>
 #include <signal.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
-#include <chrono>
 #include <cstdlib>
 #include <memory>
-#include <thread>
+#include <optional>
 
 #include "src/developer/debug/debug_agent/posix/eintr_wrapper.h"
 #include "src/developer/debug/ipc/protocol.h"
-#include "src/developer/debug/shared/buffered_bidi_pipe.h"
+#include "src/developer/debug/shared/buffered_fd.h"
 #include "src/developer/debug/shared/logging/logging.h"
 #include "src/developer/debug/shared/message_loop_poll.h"
 #include "src/developer/debug/zxdb/client/analytics.h"
@@ -34,11 +31,12 @@
 #include "src/developer/debug/zxdb/debug_adapter/server.h"
 #include "src/developer/debug/zxdb/format/output_buffer.h"
 #include "src/developer/debug/zxdb/local_agent.h"
-#include "src/lib/fxl/strings/string_printf.h"
 
 #if defined(__linux__) && defined(__x86_64__)
 // Indicates that we can support the local built-in debug agent on this platform.
-#define SUPPORTS_LOCAL_AGENT
+#define SUPPORTS_LOCAL_AGENT 1
+#else
+#define SUPPORTS_LOCAL_AGENT 0
 #endif
 
 namespace zxdb {
@@ -47,12 +45,8 @@ namespace {
 
 // Loads any actions specified on the command line into the vector.
 Err SetupActions(const CommandLineOptions& options, std::vector<std::string>* actions) {
-  if (options.core) {
-    if (options.connect) {
-      return Err("--core can't be used with commands to connect.");
-    }
+  if (options.core)
     actions->push_back(VerbToString(Verb::kOpenDump) + " " + *options.core);
-  }
 
   if (options.connect)
     actions->push_back(VerbToString(Verb::kConnect) + " " + *options.connect);
@@ -122,24 +116,11 @@ void SetupCommandLineOptions(const CommandLineOptions& options, Session* session
 int ConsoleMain(int argc, const char* argv[]) {
   [[maybe_unused]] bool inherited_sigpipe_ignored = signal(SIGPIPE, SIG_IGN) == SIG_IGN;
 
-  // Declare the loop at the top because it must outlive other objects that
-  // might call loop methods during their destruction.
-  //
-  // Declaring `defer_loop_cleanup` before those objects ensures that
-  // `loop.Cleanup()` runs after they have been fully cleaned up.
-  debug::MessageLoopPoll loop;
-  bool loop_is_initialized = false;
-  auto defer_loop_cleanup = fit::defer([&loop, &loop_is_initialized] {
-    if (loop_is_initialized) {
-      loop.Cleanup();
-    }
-  });
-
   using ::analytics::core_dev_tools::EarlyProcessAnalyticsOptions;
 
   CommandLineOptions options;
   std::vector<std::string> params;
-  cmdline::Status status = ParseCommandLine(argc, argv, &options, &params);
+  cmdline::Status status = ParseCommandLine(argc, argv, SUPPORTS_LOCAL_AGENT, &options, &params);
   if (status.has_error()) {
     fprintf(stderr, "%s", status.error_message().c_str());
     return 1;
@@ -150,6 +131,10 @@ int ConsoleMain(int argc, const char* argv[]) {
     return 0;
   }
 
+  // Curl can own FD watches until GlobalCleanup. Construct the loop after the fork,
+  // and keep it active until both curl and analytics have finished cleaning up.
+  std::optional<debug::MessageLoopPoll> message_loop;
+  fit::deferred_callback cleanup_loop;
   Curl::GlobalInit();
   auto deferred_cleanup_curl = fit::defer(Curl::GlobalCleanup);
   auto deferred_cleanup_analytics = fit::defer(Analytics::CleanUp);
@@ -158,43 +143,14 @@ int ConsoleMain(int argc, const char* argv[]) {
     return 0;
   }
 
-#ifdef SUPPORTS_LOCAL_AGENT
-  // Handle a local connection to the built-in debug agent when supported. We want to fork as early
-  // as possible to avoid accumulating state that isn't relevant to the debug_agent process
-  // (especially message loops which will conflict). To accommodate early returns later in this
-  // function, we set up a deferred callback which kills the agent on return. This is removed
-  // when we "commit" the connection at which point the client sents IPC messages to manage the
-  // agent lifetime.
-  //
-  // To prevent a zombie, every process should wait on the PID for every subprocess it forks.
-  std::optional<LocalAgentResult> local_agent;
-  fit::deferred_callback cleanup_local_agent;
+  std::unique_ptr<debug::BufferedStream> local_connection;
+#if SUPPORTS_LOCAL_AGENT
+  // Fork before initializing the message loop or starting any threads.
   if (options.local) {
-    local_agent = ForkLocalAgent(inherited_sigpipe_ignored, options.debug_mode);
-    if (local_agent->status == LocalAgentResult::kSuccess) {
-      cleanup_local_agent = fit::defer_callback([&local_agent]() {
-        // Closing the connection lets the agent restore breakpoints and detach.
-        local_agent->pipe.reset();
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        for (;;) {
-          int result = waitpid(local_agent->agent_pid, nullptr, WNOHANG);
-          if (result > 0 || (result < 0 && errno == ECHILD))
-            return;
-          if (std::chrono::steady_clock::now() >= deadline)
-            break;
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        kill(local_agent->agent_pid, SIGKILL);
-        HANDLE_EINTR(waitpid(local_agent->agent_pid, nullptr, 0));
-      });
-    } else {
-      return local_agent->exit_code;
-    }
-  }
-#else  // No local agent
-  if (options.local) {
-    fprintf(stderr, "No local debugging supported on this platform.");
-    return 1;
+    auto result = ForkLocalAgent(inherited_sigpipe_ignored, options.debug_mode);
+    if (!result.connection)
+      return result.exit_code;
+    local_connection = std::move(result.connection);
   }
 #endif
 
@@ -205,60 +161,39 @@ int ConsoleMain(int argc, const char* argv[]) {
     return 1;
   }
 
+  auto& loop = message_loop.emplace();
   std::string error_message;
   if (!loop.Init(&error_message)) {
     fprintf(stderr, "%s", error_message.c_str());
     return 1;
   }
-  loop_is_initialized = true;
+  cleanup_loop = fit::defer_callback([&loop] { loop.Cleanup(); });
 
   // This scope forces all the objects to be destroyed before the Cleanup() call which will mark the
   // message loop as not-current.
   int ret_code = 0;
   {
-    // Hold ownership of any local pipe in our scope to ensure it gets cleaned up before the
-    // message loop exits (it will attach to the loop when its Start() function is called and
-    // will disconnect from the loop in its destructor).
-    std::unique_ptr<debug::BufferedBidiPipe> local_pipe;
-
-    std::unique_ptr<Session> session;
-    if (options.local) {
-#ifdef SUPPORTS_LOCAL_AGENT
-      // The local debug_agent will have been started above.
-      local_pipe = std::move(local_agent->pipe);
-      session = std::make_unique<Session>(&local_pipe->stream());
-
-      local_pipe->set_data_available_callback([&session]() { session->OnStreamReadable(); });
-      if (!local_pipe->Start()) {
-        fprintf(stderr, "Failed to connect to the pipe.");
-        return 1;
-      }
-
-      // If a binary is supplied on the command line, set it as the default target's process name.
-      if (!params.empty()) {
-        auto targets = session->system().GetTargets();
-        FX_CHECK(!targets.empty());  // Should always have a default target.
-        targets[0]->SetArgs(params);
-      }
-#endif  // SUPPORTS_LOCAL_AGENT
-    } else {
-      // Normal remote connections don't start with a connected session.
-      session = std::make_unique<Session>();
+    if (local_connection && !local_connection->Start()) {
+      fprintf(stderr, "Failed to connect to the local agent pipe.\n");
+      return 1;
     }
+    Session session;
+    if (!params.empty())
+      session.system().GetTargets().front()->SetArgs(std::move(params));
 
-    Analytics::Init(*session, options.analytics);
-    session->analytics().Init(session.get());
-    session->analytics().ReportInvoked();
+    Analytics::Init(session, options.analytics);
+    session.analytics().Init(&session);
+    session.analytics().ReportInvoked();
 
     debug::SetLogCategories({debug::LogCategory::kAll});
-    SetupCommandLineOptions(options, session.get());
+    SetupCommandLineOptions(options, &session);
 
     std::unique_ptr<Console> console;
     std::unique_ptr<DebugAdapterServer> debug_adapter;
 
     if (options.enable_debug_adapter) {
       int port = options.debug_adapter_port;
-      console = std::make_unique<ConsoleNoninteractive>(session.get());
+      console = std::make_unique<ConsoleNoninteractive>(&session);
       debug_adapter = std::make_unique<DebugAdapterServer>(console->get(), port);
       err = debug_adapter->Init();
       if (err.has_error()) {
@@ -271,7 +206,7 @@ int ConsoleMain(int argc, const char* argv[]) {
         fprintf(stderr, "Error: This program cannot be run in the background.\n");
         return EXIT_FAILURE;
       }
-      console = std::make_unique<ConsoleImpl>(session.get());
+      console = std::make_unique<ConsoleImpl>(&session);
     }
 
     // Suppress input during startup.
@@ -315,30 +250,47 @@ int ConsoleMain(int argc, const char* argv[]) {
     // Run the actions and then initialize the console to enter interactive mode. Errors in
     // running actions should be fatal and quit the debugger.
     std::unique_ptr<ScriptRunner> script_runner;
-    RunCommandSequence(
-        console.get(), std::move(actions),
-        fxl::MakeRefCounted<ConsoleCommandContext>(console.get(), [&](const Err& err) {
-          if (err.has_error()) {
-            ret_code = 1;
-            loop.QuitNow();
-          } else {
-            if (options.script_file) {
-              script_runner = std::make_unique<ScriptRunner>(session.get(), console.get());
-              script_runner->Run(*options.script_file, [&](bool success) {
-                if (!success) {
-                  ret_code = 1;
-                  loop.QuitNow();
-                } else {
-                  // Successful script completion.
-                  on_ready();
-                }
-              });
+    auto on_actions_done = [&](const Err& err) {
+      if (err.has_error()) {
+        ret_code = 1;
+        loop.QuitNow();
+      } else {
+        if (options.script_file) {
+          script_runner = std::make_unique<ScriptRunner>(&session, console.get());
+          script_runner->Run(*options.script_file, [&](bool success) {
+            if (!success) {
+              ret_code = 1;
+              loop.QuitNow();
             } else {
+              // Successful script completion.
               on_ready();
             }
-          }
-        }));
+          });
+        } else {
+          on_ready();
+        }
+      }
+    };
 
+    auto run_actions = [&] {
+      RunCommandSequence(
+          console.get(), std::move(actions),
+          fxl::MakeRefCounted<ConsoleCommandContext>(console.get(), on_actions_done));
+    };
+    if (local_connection) {
+      session.ConnectToLocalAgent(std::move(local_connection), [&](const Err& err) {
+        if (err.has_error()) {
+          fprintf(stderr, "Local agent handshake failed: %s\n", err.msg().c_str());
+          ret_code = 1;
+          loop.QuitNow();
+          return;
+        }
+        run_actions();
+      });
+    } else {
+      // Startup commands such as "quit" can stop the loop synchronously.
+      loop.PostTask(FROM_HERE, run_actions);
+    }
     loop.Run();
   }
 

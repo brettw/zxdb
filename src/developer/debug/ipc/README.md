@@ -125,7 +125,7 @@ These functions produce the following state and callback side effects:
 In the standalone repository, configure with `cmake -S . -B build -G Ninja`,
 build with `cmake --build build -j 4`, and run
 `ctest --test-dir build --output-on-failure`. The integrated Linux x86-64
-executable is `build/zxdb`; start it with `--local`. See the root `README.md`
+executable `build/zxdb` starts the local agent by default. See the root `README.md`
 for packages, options, and optional test fixtures.
 
 

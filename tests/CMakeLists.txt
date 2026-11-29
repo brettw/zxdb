@@ -5,7 +5,7 @@ configure_file(local.script.in local.script @ONLY)
 add_test(NAME zxdb_version COMMAND zxdb --version)
 set_tests_properties(zxdb_version PROPERTIES PASS_REGULAR_EXPRESSION "Version: [0-9]+")
 add_test(NAME local_debugging
-  COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0
+  COMMAND zxdb --enable-debug-adapter --debug-adapter-port=0
     --symbol-cache=${CMAKE_CURRENT_BINARY_DIR}/symbol-cache
     --symbol-path=$<TARGET_FILE:local_inferior>
     --script-file=${CMAKE_CURRENT_BINARY_DIR}/local.script)
@@ -13,6 +13,14 @@ set_tests_properties(local_debugging PROPERTIES
   ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1
   TIMEOUT 45
   LABELS integration)
+
+# Startup commands must wait for the local agent's handshake. quit --force exits without the
+# detach prompt, so the test doesn't wait for interactive input.
+add_test(NAME local_execute_run
+  COMMAND zxdb --execute=run "--execute=quit --force" -- $<TARGET_FILE:local_inferior>)
+set_tests_properties(local_execute_run PROPERTIES
+  ENVIRONMENT "FUCHSIA_ANALYTICS_DISABLED=1;HOME=${CMAKE_CURRENT_BINARY_DIR}"
+  TIMEOUT 15 LABELS integration)
 
 configure_file(local_exit.script.in local_exit.script @ONLY)
 add_test(NAME local_nonzero_exit

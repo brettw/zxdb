@@ -77,6 +77,7 @@ add_executable(zxdb_tests
   common/tagged_data_unittest.cc
   console/analyze_memory_unittest.cc
   console/command_context_unittest.cc
+  console/command_line_options_unittest.cc
   console/command_parser_unittest.cc
   console/command_sequence_unittest.cc
   console/command_utils_unittest.cc
@@ -84,6 +85,7 @@ add_executable(zxdb_tests
   console/commands/verb_attach_unittest.cc
   console/commands/verb_break_unittest.cc
   console/commands/verb_clear_unittest.cc
+  console/commands/verb_connect_unittest.cc
   console/commands/verb_detach_unittest.cc
   console/commands/verb_disassemble_unittest.cc
   console/commands/verb_display_unittest.cc

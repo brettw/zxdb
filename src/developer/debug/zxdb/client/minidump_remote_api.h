@@ -89,6 +89,9 @@ class MinidumpRemoteAPI : public RemoteAPI, public DownloadObserver {
   void OnDownloadsStopped(size_t num_succeeded, size_t num_failed) override;
 
  private:
+  template <typename ReplyType>
+  void Succeed(fit::callback<void(const Err&, ReplyType)> cb, ReplyType reply);
+
   // Initialization routine. Iterates minidump structures and finds all the readable memory.
   // memory_ becomes valid after calling this.
   void CollectMemory();
@@ -112,6 +115,8 @@ class MinidumpRemoteAPI : public RemoteAPI, public DownloadObserver {
   std::unique_ptr<MinidumpMemory> memory_;
 
   std::unique_ptr<unwinder::Unwinder> unwinder_;
+
+  fxl::WeakPtrFactory<MinidumpRemoteAPI> weak_factory_{this};
 
   FXL_DISALLOW_COPY_AND_ASSIGN(MinidumpRemoteAPI);
 };

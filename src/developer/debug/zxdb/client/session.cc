@@ -463,17 +463,30 @@ Session::Session(std::unique_ptr<RemoteAPI> remote_api, debug::Arch arch, debug:
   ListenForSystemSettings();
 }
 
-Session::Session(debug::StreamBuffer* stream)
-    : stream_(stream),
-      remote_api_(std::make_unique<RemoteAPIImpl>(this)),
-      system_(this),
-      weak_factory_(this) {
-  // The architecture will get set by the "local hello" reply but that's asynchronous. We want to
-  // be sure the architecture pointer is guaranteed non-null during that time.
-  SetArch(debug::Arch::kUnknown, debug::Platform::kUnknown, 0);
+void Session::ConnectToLocalAgent(std::unique_ptr<debug::BufferedStream> connection,
+                                  fit::callback<void(const Err&)> cb) {
+  SetConnection(std::move(connection), {.host = "local agent"});
+  SendLocalHello(std::move(cb));
+}
 
-  ListenForSystemSettings();
-  SendLocalHello([](const Err&) {});
+void Session::SetConnection(std::unique_ptr<debug::BufferedStream> connection,
+                            const SessionConnectionInfo& info) {
+  // A reply callback can disconnect and destroy the BufferedStream while its read callback
+  // is still running. Dispatch replies and errors in order after the I/O callback returns.
+  connection->set_data_available_callback([weak = GetWeakPtr()] {
+    debug::MessageLoop::Current()->PostTask(FROM_HERE, [weak] {
+      if (weak)
+        weak->OnStreamReadable();
+    });
+  });
+  connection->set_error_callback([weak = GetWeakPtr()] {
+    debug::MessageLoop::Current()->PostTask(FROM_HERE, [weak] {
+      if (weak && weak->connection_storage_ && !weak->connection_storage_->IsValid())
+        weak->OnStreamError();
+    });
+  });
+  connected_info_ = info;
+  connection_storage_ = std::move(connection);
 }
 
 Session::~Session() {
@@ -483,16 +496,14 @@ Session::~Session() {
 }
 
 void Session::OnStreamReadable() {
-  if (!stream_)
-    return;  // Notification could have raced with detaching the stream.
-
-  while (true) {
-    if (!stream_ || !stream_->IsAvailable(debug_ipc::MsgHeader::kSerializedHeaderSize))
+  while (connection_storage_) {
+    auto& stream = connection_storage_->stream();
+    if (!stream.IsAvailable(debug_ipc::MsgHeader::kSerializedHeaderSize))
       return;
 
     std::vector<char> serialized_header;
     serialized_header.resize(debug_ipc::MsgHeader::kSerializedHeaderSize);
-    stream_->Peek(serialized_header.data(), debug_ipc::MsgHeader::kSerializedHeaderSize);
+    stream.Peek(serialized_header.data(), debug_ipc::MsgHeader::kSerializedHeaderSize);
 
     // header doesn't have a version.
     debug_ipc::MessageReader reader(std::move(serialized_header), 0);
@@ -510,14 +521,14 @@ void Session::OnStreamReadable() {
       return;
     }
 
-    if (!stream_->IsAvailable(header.size))
+    if (!stream.IsAvailable(header.size))
       return;  // Wait for more data.
 
     // Consume the message now that we know the size. Do this before doing anything else so the data
     // is consumed if the size is right, even if the transaction ID is wrong.
     std::vector<char> serialized;
     serialized.resize(header.size);
-    stream_->Read(serialized.data(), header.size);
+    stream.Read(serialized.data(), header.size);
 
     // Transaction ID 0 is reserved for notifications.
     if (header.transaction_id == 0) {
@@ -536,9 +547,9 @@ void Session::OnStreamReadable() {
     }
 
     // Do the type-specific deserialization and callback.
-    found->second(Err(), std::move(serialized));
-
+    auto callback = std::move(found->second);
     pending_.erase(found);
+    callback(Err(), std::move(serialized));
   }
 }
 
@@ -553,16 +564,12 @@ void Session::OnStreamError() {
 
 bool Session::ConnectCanProceed(fit::callback<void(const Err&)>& callback, bool opening_dump) {
   Err err;
-  if (stream_) {
-    if (opening_dump) {
-      err = Err("Cannot open a dump while connected to a debugged system.");
-    } else {
-      err = Err("Already connected.");
-    }
-  } else if (is_minidump_) {
-    err = Err("A dump file is currently open.");
-  } else if (pending_connection_.get()) {
+  if (pending_connection_) {
     err = Err("A connection is already pending.");
+  } else if (opening_dump && IsConnected()) {
+    err = Err("Cannot open a dump while connected. Use \"disconnect\" first.");
+  } else if (opening_dump && is_minidump_) {
+    err = Err("A dump file is currently open.");
   }
 
   if (err.has_error()) {
@@ -589,29 +596,30 @@ void Session::Connect(const SessionConnectionInfo& info, fit::callback<void(cons
     return;
   }
 
-  connected_info_ = info;
-  if (!connected_info_.host.empty()) {
+  if (IsConnected() || is_minidump_)
+    Disconnect();
+  if (!info.host.empty())
     last_connection_ = info;
-  }
 
   pending_connection_ = fxl::MakeRefCounted<PendingConnection>(last_connection_);
-  pending_connection_->Initiate(
-      [weak_this = GetWeakPtr(), pending = pending_connection_, cb = std::move(cb)](
-          Err err, const debug_ipc::HelloReply& reply,
-          std::unique_ptr<debug::BufferedFD> buffer) mutable {
-        if (!weak_this) {
-          cb(Err("Session was destroyed."));
-        } else {
-          if (!err.has_error()) {
-            err = weak_this->ResolvePendingConnection(pending, reply, std::move(buffer));
-          }
-          for (auto& observer : weak_this->observers_) {
-            observer.DidResolveConnection(err);
-          }
-          cb(err);
-          weak_this->last_connection_error_ = err;
-        }
-      });
+  pending_connection_->Initiate([weak_this = GetWeakPtr(), pending = pending_connection_,
+                                 cb = std::move(cb)](
+                                    Err err, const debug_ipc::HelloReply& reply,
+                                    std::unique_ptr<debug::BufferedFD> buffer) mutable {
+    if (!weak_this)
+      return cb(Err("Session was destroyed."));
+    if (weak_this->pending_connection_ != pending)
+      return cb(Err(ErrType::kCanceled, "Connect operation cancelled."));
+
+    weak_this->pending_connection_ = nullptr;
+    if (err.ok())
+      err =
+          weak_this->ResolvePendingConnection(pending->connection_info(), reply, std::move(buffer));
+    weak_this->last_connection_error_ = err;
+    for (auto& observer : weak_this->observers_)
+      observer.DidResolveConnection(err);
+    cb(err);
+  });
 }
 
 Err Session::SetArch(debug::Arch arch, debug::Platform platform, uint64_t page_size) {
@@ -665,41 +673,37 @@ void Session::OpenMinidump(const std::string& path, fit::callback<void(const Err
 }
 
 Err Session::Disconnect() {
-  if (!stream_ && !is_minidump_) {
-    if (pending_connection_) {
-      // Cancel pending connection.
-      pending_connection_ = nullptr;
-      return Err();
-    } else {
-      return Err("Not connected.");
-    }
+  if (pending_connection_) {
+    pending_connection_ = nullptr;
+    last_connection_error_ = Err(ErrType::kCanceled, "Connect operation cancelled.");
+    for (auto& observer : observers_)
+      observer.DidResolveConnection(last_connection_error_);
+    return Err();
   }
+  return ClearConnectionData() ? Err() : Err("Not connected.");
+}
+
+bool Session::ClearConnectionData() {
+  if (!IsConnected() && !is_minidump_)
+    return false;
 
   if (is_minidump_) {
     is_minidump_ = false;
     minidump_path_.clear();
     remote_api_ = std::make_unique<RemoteAPIImpl>(this);
-  } else if (!connection_storage_) {
-    // The connection is persistent (passed in via the constructor) and can't
-    // be disconnected.
-    return Err(ErrType::kGeneral,
-               "The connection can't be disconnected in this build of the debugger.");
   }
-
-  ClearConnectionData();
-  return Err();
-}
-
-bool Session::ClearConnectionData() {
-  if (!connection_storage_)
-    return false;
-
-  stream_ = nullptr;
-  connected_info_.host.clear();
-  connected_info_.port = 0;
-  arch_info_ = std::make_unique<ArchInfo>();  // Reset to default one (always keep non-null).
   connection_storage_.reset();
+  connected_info_ = {};
+  arch_info_ = std::make_unique<ArchInfo>();
   arch_ = debug::Arch::kUnknown;
+  platform_ = debug::Platform::kUnknown;
+  ipc_version_ = 0;
+  koid_seen_in_limbo_.clear();
+
+  // Complete requests while their target state still exists.
+  auto pending = std::move(pending_);
+  for (auto& [id, callback] : pending)
+    callback(Err(ErrType::kNoConnection, "Disconnected from the debugged system."), {});
   system_.DidDisconnect();
   return true;
 }
@@ -1106,31 +1110,18 @@ ThreadImpl* Session::ThreadImplFromKoid(const debug_ipc::ProcessThreadId& id) {
   return process->GetThreadImplFromKoid(id.thread);
 }
 
-Err Session::ResolvePendingConnection(fxl::RefPtr<PendingConnection> pending,
+Err Session::ResolvePendingConnection(const SessionConnectionInfo& info,
                                       const debug_ipc::HelloReply& reply,
                                       std::unique_ptr<debug::BufferedFD> buffer) {
-  if (pending.get() != pending_connection_.get()) {
-    // When the connection doesn't match the pending one, that means the pending connection was
-    // cancelled and we should drop the one we just got.
-    return Err(ErrType::kCanceled, "Connect operation cancelled.");
-  }
-  pending_connection_ = nullptr;
-
   if (Err err = HandleHelloReply(reply); err.has_error()) {
     return err;
   }
 
-  // Success, connect up the stream buffers.
-  connection_storage_ = std::move(buffer);
-
-  stream_ = &connection_storage_->stream();
-  connection_storage_->set_data_available_callback([this]() { OnStreamReadable(); });
-  connection_storage_->set_error_callback([this]() { OnStreamError(); });
+  SetConnection(std::move(buffer), info);
 
   // Simple heuristic to tell if we're connected to the local system.
   // TODO As we extend local debugging support, this will need to get more complex and robust.
-  System::Where where = pending->connection_info().host == "localhost" ? System::Where::kLocal
-                                                                       : System::Where::kRemote;
+  System::Where where = info.host == "localhost" ? System::Where::kLocal : System::Where::kRemote;
 
   // Connection succeeds.
   system_.DidConnect(where);
@@ -1147,14 +1138,17 @@ void Session::SendLocalHello(fit::callback<void(const Err&)> cb) {
   remote_api_->Hello(debug_ipc::HelloRequest{.version = debug_ipc::kCurrentProtocolVersion},
                      [weak_this = GetWeakPtr(), cb = std::move(cb)](
                          const Err& err, debug_ipc::HelloReply reply) mutable {
-                       if (weak_this && !err.has_error()) {
-                         if (weak_this->HandleHelloReply(reply).ok()) {
-                           weak_this->analytics_reporter_.ReportSessionStarted();
-                           weak_this->SyncAgentStatus();
-                           weak_this->system_.DidConnect(System::Where::kLocal);
-                         }
-                         cb(err);
+                       if (!weak_this)
+                         return cb(Err("Session was destroyed."));
+                       if (err.has_error())
+                         return cb(err);
+                       Err hello_err = weak_this->HandleHelloReply(reply);
+                       if (hello_err.ok()) {
+                         weak_this->analytics_reporter_.ReportSessionStarted();
+                         weak_this->SyncAgentStatus();
+                         weak_this->system_.DidConnect(System::Where::kLocal);
                        }
+                       cb(hello_err);
                      });
 }
 
@@ -1203,7 +1197,11 @@ void Session::SyncAgentStatus() {
           }
         }
 
-        // Notify about previously connected processes.
+        // A startup attach can finish before the status reply arrives. Reporting that process
+        // again would create a second target for it.
+        std::erase_if(reply.processes, [this](const auto& record) {
+          return system_.ProcessFromKoid(record.process_koid) != nullptr;
+        });
         if (!reply.processes.empty()) {
           for (auto& observer : observers_) {
             observer.HandlePreviousConnectedProcesses(reply.processes);

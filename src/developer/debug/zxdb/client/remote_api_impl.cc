@@ -9,8 +9,8 @@
 #include "lib/fpromise/bridge.h"
 #include "src/developer/debug/ipc/message_reader.h"
 #include "src/developer/debug/ipc/message_writer.h"
+#include "src/developer/debug/shared/buffered_stream.h"
 #include "src/developer/debug/shared/message_loop.h"
-#include "src/developer/debug/shared/stream_buffer.h"
 #include "src/developer/debug/zxdb/client/session.h"
 #include "src/developer/debug/zxdb/common/async_util.h"
 #include "src/lib/fxl/strings/string_printf.h"
@@ -31,7 +31,7 @@ void RemoteAPIImpl::Send(const SendMsgType& send_msg,
                          fit::callback<void(const Err&, RecvMsgType)> callback) {
   uint32_t transaction_id = session_->next_transaction_id_;
   session_->next_transaction_id_++;
-  if (!session_->stream_) {
+  if (!session_->IsConnected()) {
     // No connection, asynchronously issue the error.
     if (callback) {
       debug::MessageLoop::Current()->PostTask(FROM_HERE, [callback =
@@ -54,7 +54,7 @@ void RemoteAPIImpl::Send(const SendMsgType& send_msg,
     return;
   }
 
-  session_->stream_->Write(std::move(serialized));
+  session_->connection_storage_->stream().Write(std::move(serialized));
   // This is the reply callback that unpacks the data in a vector, converts it to the requested
   // RecvMsgType struct, and issues the callback.
   Session::Callback dispatch_callback = [callback = std::move(callback), version = version_](

@@ -172,8 +172,13 @@ void ConsoleImpl::ModalGetOption(const line_input::ModalPromptOptions& options,
   // are multiple prompts pending.
   //
   // Okay to capture |this| because we own the line_input_.
-  line_input_.ModalGetOption(options, prompt, std::move(cb),
-                             [this, message]() { GetWeakPtr()->Output(message); });
+  line_input_.ModalGetOption(
+      options, prompt,
+      [this, cb = std::move(cb)](const std::string& answer) {
+        DisableInput();
+        cb(answer);
+      },
+      [this, message]() { GetWeakPtr()->Output(message); });
 }
 
 void ConsoleImpl::Quit() {

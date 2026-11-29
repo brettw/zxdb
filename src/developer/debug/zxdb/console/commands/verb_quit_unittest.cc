@@ -43,11 +43,29 @@ TEST_F(VerbQuit, QuitRunningProcs) {
 
   auto output = console.GetOutputEvent();
   ASSERT_EQ(output.type, MockConsole::OutputEvent::Type::kOutput);
-  EXPECT_EQ("\nAre you sure you want to quit and detach from the running process?\n",
+  EXPECT_EQ("\nAre you sure you want to quit and detach from 1 running process?\n",
             output.output.AsString());
 
   EXPECT_TRUE(console.SendModalReply("y"));
   EXPECT_TRUE(console.has_quit());
+}
+
+TEST_F(VerbQuit, QuitWhileLaunchPending) {
+  SimulateConnection(debug::Platform::kLinux);
+  MockConsole console(&session());
+  console.Init();
+
+  console.ProcessInputLine("run program");
+  auto* target = console.context().GetActiveTarget();
+  ASSERT_EQ(Target::kStarting, target->GetState());
+  ASSERT_EQ(nullptr, target->GetProcess());
+
+  console.ProcessInputLine("quit");
+  EXPECT_TRUE(console.SendModalReply("n"));
+  EXPECT_FALSE(console.has_quit());
+
+  loop().RunUntilNoTasks();
+  EXPECT_EQ(Target::kRunning, console.context().GetActiveTarget()->GetState());
 }
 
 TEST_F(VerbQuit, QuitInEmbeddedMode) {

@@ -49,6 +49,7 @@ class ConsoleImpl : public Console {
   void DisableInput() override;
 
  private:
+  FRIEND_TEST(ConsoleImplTest, DeclineQuitRestoresInput);
   FRIEND_TEST(ConsoleImplTest, ControlC);
 
   // Returns true if input handling is enabled. False means input is blocked.

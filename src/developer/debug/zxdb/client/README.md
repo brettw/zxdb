@@ -191,7 +191,9 @@ Public headers expose these client classes and observers:
 Callers and implementations must preserve these invariants:
 
 - `Session` and `System` maintain a 1:1 lifecycle correspondence, and `Session`
-  owns the `System` instance.
+  owns the `System` instance. It also owns its connection transport. Closing
+  the local transport reaps the built-in agent. A new `Connect` closes the
+  existing connection or dump before attempting the new destination.
 - `ArchInfo` holds the target ABI, page size, and instruction size and alignment.
   `Disassembler` shares read-only LLVM target data per architecture and owns
   its context, decoder, and printer.

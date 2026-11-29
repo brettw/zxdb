@@ -47,7 +47,7 @@ Top-level host entry points in `//src/developer/debug/zxdb` include:
   runs the console or DAP server.
 - `zxdb::ForkLocalAgent(bool inherited_sigpipe_ignored, bool debug_mode)` and `zxdb::LocalAgentResult` (`local_agent.h`,
   `local_agent.cc`): Forks a local Linux `debug_agent` over a
-  `debug::BufferedBidiPipe` for `--local` on Linux x64 hosts.
+  `debug::BufferedBidiPipe` by default on Linux x64 hosts.
 - `zxdb::RunLocalAgent(read_pipe, write_pipe, inherited_sigpipe_ignored, debug_mode)`
   (`local_agent.cc`): Runs the child `debug_agent::DebugAgent` backed by
   `debug_agent::LinuxSystemInterface` on a `debug::MessageLoopPoll`.
@@ -66,12 +66,17 @@ Callers and entry points must preserve these invariants:
   (scoped in an inner block).
 - In `RunLocalAgent`, an inner scope destroys `DebugAgent` and
   `BufferedBidiPipe` before calling `message_loop.Cleanup()`.
-- The `--core` and `--connect` command-line flags are mutually exclusive.
+- The `--core`, `--connect`, and `--unix-connect` flags are mutually exclusive.
 - When running interactively (without `enable_debug_adapter`) on a TTY
   `STDIN_FILENO`, the process must own the foreground process group
   (`tcgetpgrp(STDIN_FILENO) == getpgrp()`) or exit with `EXIT_FAILURE`.
-- When `ForkLocalAgent()` succeeds, the parent closes the connection and waits
-  for agent cleanup on exit. It kills and reaps a stuck agent after five seconds.
+- On Linux x64, `--connect`, `--unix-connect`, `--core`, and `--no-local` skip
+  the local agent. Positional program arguments configure the first local target.
+  Local startup commands run after the agent's hello reply sets the target platform.
+- After the early fork, `Session` owns the connection to the local agent.
+  Disconnecting, replacing the connection, or destroying the session closes
+  the pipes and waits for the child. It kills and reaps a stuck agent after five seconds.
+  Restart zxdb to start another built-in agent.
   Both communication pipes use CLOEXEC, and all failure paths release owned FDs.
 - `--debug-mode` enables frontend and local-agent logs.
 
@@ -86,7 +91,7 @@ Running `zxdb` produces these process, I/O, and network side effects:
   `Curl::GlobalCleanup`) and telemetry (`Analytics::Init` /
   `Analytics::CleanUp`).
 - Creates non-blocking OS pipes (`pipe2` with `O_NONBLOCK`) and calls `fork()`
-  for `--local` on Linux x64, running and reaping a child `DebugAgent`.
+  in local mode on Linux x64.
 - Reads command sequences from `config_files` and `script_file`, and opens
   `stream_files` (`O_RDONLY | O_NONBLOCK`) to stream output to the console.
 - Sends `SIGUSR1` via `kill(options.signal_when_ready, SIGUSR1)` after console
@@ -97,7 +102,7 @@ Running `zxdb` produces these process, I/O, and network side effects:
 In the standalone repository, configure with `cmake -S . -B build -G Ninja`,
 build with `cmake --build build -j 4`, and run
 `ctest --test-dir build --output-on-failure`. The integrated Linux x86-64
-executable is `build/zxdb`; start it with `--local`. See the root `README.md`
+executable `build/zxdb` starts the local agent by default. See the root `README.md`
 for packages, options, and optional test fixtures.
 
 

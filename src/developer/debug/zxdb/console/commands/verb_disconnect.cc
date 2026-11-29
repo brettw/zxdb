@@ -15,11 +15,13 @@ namespace zxdb {
 
 namespace {
 
-const char kDisconnectShortHelp[] = "disconnect: Disconnect from the remote system.";
+const char kDisconnectShortHelp[] = "disconnect: Close the current connection or dump.";
 const char kDisconnectUsage[] = "disconnect";
 const char kDisconnectHelp[] = R"(
-  Disconnects from the remote system, or cancels an in-progress connection if
-  there is one.
+  Closes the current connection or dump, or cancels a pending connection.
+  Disconnecting from the built-in local agent ends local debugging for this
+  session. The command may wait briefly while the agent detaches its processes.
+  Restart zxdb to use the local agent again.
 
   There are no arguments.
 )";

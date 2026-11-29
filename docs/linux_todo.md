@@ -138,9 +138,8 @@ Sources: [Linux thread registers][linux-thread], [Linux general-register mapping
   Fuchsia has a service/launcher and debug-agent connection setup. The standalone
   CMake build makes `debug_agent` a static library and starts the Linux agent as
   a child connected by anonymous pipes. It provides no standalone Linux agent
-  listener executable. `Session::Disconnect()` rejects disconnecting this
-  persistent local connection. The DAP listener connects an IDE to the frontend;
-  it is not a remote target-agent endpoint.
+  listener executable. Disconnecting closes the local agent and allows a new
+  remote connection. The DAP listener connects an IDE to the frontend.
   **Complete when:** an agent can run on a separate Linux machine and a frontend
   can connect through a documented transport, with tested disconnect/cleanup and
   subsequent connection behavior. Define whether reconnect preserves a session.
@@ -149,7 +148,7 @@ Sources: [Linux thread registers][linux-thread], [Linux general-register mapping
   [session lifecycle][session], [Fuchsia agent entry point][agent-main].
 
 - [ ] **L29 · P2 · Remove the stray breakpoint after a local startup action.**
-  `zxdb --local -e "break main"` creates Breakpoint 1, but a later `bp` also
+  `zxdb -e "break main"` creates Breakpoint 1, but a later `bp` also
   lists a pending Breakpoint 2 with `<no location>`. Later breakpoints get
   higher numbers. The likely cause is the asynchronous agent-status sync of the
   local session. Its reply can arrive after the startup action has given the
@@ -159,16 +158,11 @@ Sources: [Linux thread registers][linux-thread], [Linux general-register mapping
   scripts appear once, with consecutive numbers, in local and remote sessions.
   Sources: [session lifecycle][session], [local agent startup][local-agent].
 
-- [ ] **L30 · P2 · Make local debugging the default.**
-  The standalone debugger debugs programs on this machine only with `--local`.
-  Without it, zxdb starts disconnected, as the Fuchsia frontend does. A local
-  session also can't change to a remote agent, because
-  `Session::Disconnect()` rejects the local connection (see L14).
-  **Complete when:** zxdb without connection options starts the local agent.
-  `--connect`, `--unix-connect`, and `--core` start without it. From a local
-  session, `connect`, `disconnect`, and `opendump` work and leave a clear
-  state. Help, README, and DAP documentation give the new default. Test the
-  startup modes and the change from local to remote.
+- [x] **L30 · P2 · Make local debugging the default.**
+  On Linux x86-64, zxdb starts the built-in agent unless `--connect`,
+  `--unix-connect`, `--core`, or `--no-local` selects another mode.
+  `connect` replaces the current connection. Use `disconnect` before
+  `opendump`. Restart zxdb to use the built-in agent again.
   Sources: [local agent startup][local-agent], [session lifecycle][session].
 
 - [ ] **L15 · P2 · Support native Linux AArch64.**
