@@ -32,6 +32,8 @@ class MessageLoopLinux : public MessageLoopPoll {
 
   using SignalWatcher = fit::function<void(pid_t pid, int status)>;
   WatchHandle WatchChildSignals(pid_t pid, SignalWatcher watcher);
+  // Collect the final status of a child whose tracer released it after its exit stop.
+  void ReapExitingChild(pid_t pid);
 
  protected:
   // Syscall boundary for deterministic child-event tests.
@@ -53,6 +55,7 @@ class MessageLoopLinux : public MessageLoopPoll {
 
   using SignalWatchMap = std::map<int, std::shared_ptr<SignalWatchInfo>>;
   SignalWatchMap signal_watches_;
+  std::map<pid_t, WatchHandle> exiting_children_;
 };
 
 }  // namespace debug

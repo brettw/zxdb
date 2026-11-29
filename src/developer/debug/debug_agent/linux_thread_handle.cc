@@ -193,7 +193,7 @@ std::unique_ptr<SuspendHandle> LinuxThreadHandle::Suspend() {
 
 bool LinuxThreadHandle::WaitForSuspension(TickTimePoint deadline) const {
   // Linux suspensions are synchronous so we never need to wait for one.
-  return task_->is_suspended();
+  return task_->is_suspended() || task_->is_exiting();
 }
 
 debug_ipc::ThreadRecord LinuxThreadHandle::GetThreadRecord(zx_koid_t process_koid) const {

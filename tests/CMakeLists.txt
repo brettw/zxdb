@@ -22,6 +22,20 @@ set_tests_properties(local_execute_run PROPERTIES
   ENVIRONMENT "FUCHSIA_ANALYTICS_DISABLED=1;HOME=${CMAKE_CURRENT_BINARY_DIR}"
   TIMEOUT 15 LABELS integration)
 
+add_library(peer_exit_library SHARED peer_exit_library.cc)
+add_executable(peer_exit_inferior peer_exit_inferior.cc)
+target_link_libraries(peer_exit_inferior PRIVATE pthread ${CMAKE_DL_LIBS})
+add_test(NAME local_peer_exit
+  COMMAND zxdb --enable-debug-adapter --debug-adapter-port=0
+    "--execute=set console-mode = shell" --execute=run
+    --script-file=${CMAKE_CURRENT_SOURCE_DIR}/local_peer_exit.script
+    -- $<TARGET_FILE:peer_exit_inferior> $<TARGET_FILE:peer_exit_library>)
+set_tests_properties(local_peer_exit PROPERTIES
+  ENVIRONMENT "FUCHSIA_ANALYTICS_DISABLED=1;HOME=${CMAKE_CURRENT_BINARY_DIR}"
+  TIMEOUT 15 LABELS integration
+  PASS_REGULAR_EXPRESSION "inferior done"
+  FAIL_REGULAR_EXPRESSION "a peer did not stop;Cannot stop task for module inspection;Cannot safely release process;Timeout waiting for pattern")
+
 configure_file(local_exit.script.in local_exit.script @ONLY)
 add_test(NAME local_nonzero_exit
   COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0

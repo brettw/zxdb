@@ -150,7 +150,8 @@ debug::Status LinuxProcessHandle::Attach(ProcessHandleObserver* observer, Attach
       return debug::Status("Cannot enumerate process threads.");
     for (int pid : pids) {
       auto found = tasks_.find(pid);
-      if (found != tasks_.end() && found->second->is_attached() && found->second->is_suspended())
+      if (found != tasks_.end() && found->second->is_attached() &&
+          (found->second->is_suspended() || found->second->is_exiting()))
         continue;
       auto task = found == tasks_.end() ? fxl::MakeRefCounted<LinuxTask>(pid) : found->second;
       auto status = task->Attach();
@@ -163,6 +164,8 @@ debug::Status LinuxProcessHandle::Attach(ProcessHandleObserver* observer, Attach
       tasks_[pid] = task;
       task->SetObserver(this);
       stops.push_back(std::make_unique<LinuxSuspendHandle>(task));
+      if (task->is_exiting())
+        continue;
       if (!task->is_suspended()) {
         auto error = task->last_error();
         Detach();
@@ -251,10 +254,10 @@ std::optional<debug_ipc::AddressRegion> LinuxProcessHandle::GetSharedAddressSpac
 std::vector<debug_ipc::Module> LinuxProcessHandle::GetModules() const {
   std::vector<std::unique_ptr<LinuxSuspendHandle>> stops;
   for (auto& [pid, task] : tasks_) {
-    if (!task->is_attached() || task->is_exiting())
+    if (!task->is_attached())
       continue;
     stops.push_back(std::make_unique<LinuxSuspendHandle>(task));
-    if (!task->is_suspended()) {
+    if (!task->is_suspended() && !task->is_exiting()) {
       LOGS(Error) << "Cannot stop task for module inspection: " << task->last_error().message();
       return {};
     }
@@ -322,9 +325,9 @@ debug::Status LinuxProcessHandle::WriteMemory(uintptr_t address, const void* buf
   std::vector<std::unique_ptr<LinuxSuspendHandle>> stops;
   fxl::RefPtr<LinuxTask> memory_task;
   for (auto& [pid, task] : tasks_) {
+    stops.push_back(std::make_unique<LinuxSuspendHandle>(task));
     if (task->is_exiting())
       continue;
-    stops.push_back(std::make_unique<LinuxSuspendHandle>(task));
     if (!task->is_suspended())
       return task->last_error();
     memory_task = task;

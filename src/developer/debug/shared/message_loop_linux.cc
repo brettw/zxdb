@@ -60,6 +60,7 @@ bool MessageLoopLinux::Init(std::string* error_message) {
 }
 
 void MessageLoopLinux::Cleanup() {
+  exiting_children_.clear();
   // Force unregister our signal watch before cleaning up current MessageLoop.
   signal_fd_watch_.StopWatching();
   signal_fd_.reset();
@@ -77,6 +78,7 @@ MessageLoop::WatchHandle MessageLoopLinux::WatchChildSignals(pid_t pid, SignalWa
   // loop is.
   FX_DCHECK(Current() == static_cast<MessageLoop*>(this));
 
+  exiting_children_.erase(pid);  // A new owner will collect this child's exit.
   auto info = std::make_shared<SignalWatchInfo>();
   info->pid = pid;
   info->watcher = std::move(watcher);
@@ -99,6 +101,13 @@ MessageLoop::WatchHandle MessageLoopLinux::WatchChildSignals(pid_t pid, SignalWa
   return WatchHandle(this, watch_id);
 }
 
+void MessageLoopLinux::ReapExitingChild(pid_t pid) {
+  exiting_children_[pid] = WatchChildSignals(pid, [this](pid_t child, int status) {
+    if (WIFEXITED(status) || WIFSIGNALED(status))
+      exiting_children_.erase(child);
+  });
+}
+
 pid_t MessageLoopLinux::WaitForChildEvent(pid_t pid, int* status) {
   return HANDLE_EINTR(waitpid(pid, status, __WALL | WUNTRACED | WNOHANG));
 }
@@ -116,6 +125,10 @@ void MessageLoopLinux::DrainChildSignals() {
       if (pid > 0) {
         auto retained = info;
         retained->watcher(pid, status);
+        delivered = true;
+        break;
+      }
+      if (pid < 0 && errno == ECHILD && exiting_children_.erase(info->pid)) {
         delivered = true;
         break;
       }

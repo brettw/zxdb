@@ -46,7 +46,8 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   debug::Status Detach();
   debug::Status ResumeIfReady() { return suspend_count_ == 0 ? Resume() : debug::Status(); }
   bool single_step() const { return single_step_; }
-  bool is_exiting() const { return exiting_; }
+  // After the exit stop a task can't run user code, but its final wait status can arrive later.
+  bool is_exiting() const { return exiting_ || terminated_; }
   const debug::Status& last_error() const { return last_error_; }
   void set_resume_signal(int signal) { resume_signal_ = signal; }
 
@@ -136,6 +137,7 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   // For LinuxSuspendHandle. See suspend_count_.
   void IncrementSuspendCount();
   void DecrementSuspendCount();
+  void RecordSuspendError(debug::Status error);
 
   int pid_ = 0;
 

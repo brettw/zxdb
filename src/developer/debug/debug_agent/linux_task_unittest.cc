@@ -27,7 +27,12 @@
 #include "src/developer/debug/debug_agent/linux_process_handle.h"
 #include "src/developer/debug/debug_agent/linux_thread_handle.h"
 #include "src/developer/debug/debug_agent/linux_utils.h"
+#include "src/developer/debug/debug_agent/mock_debug_agent_harness.h"
+#include "src/developer/debug/debug_agent/mock_exception_handle.h"
+#include "src/developer/debug/debug_agent/mock_process.h"
+#include "src/developer/debug/debug_agent/mock_thread.h"
 #include "src/developer/debug/debug_agent/process_handle_observer.h"
+#include "src/developer/debug/debug_agent/software_breakpoint.h"
 #include "src/developer/debug/shared/message_loop_linux.h"
 #include "src/lib/fxl/strings/string_printf.h"
 
@@ -173,6 +178,48 @@ TEST_F(LinuxTaskTest, UnattachedSuspensionIsNotKernelStop) {
   auto token = thread.Suspend();
   EXPECT_FALSE(thread.WaitForSuspension(TickTimePoint::max()));
   EXPECT_TRUE(task->last_error().has_error());
+}
+
+TEST_F(LinuxTaskTest, StepOverWithExitingPeer) {
+  // Leave the exit status available to the agent. A zombie can't service a ptrace interrupt.
+  pid_t pid = fork();
+  ASSERT_GE(pid, 0);
+  if (pid == 0)
+    _exit(0);
+  ChildGuard cleanup(pid);
+  siginfo_t info{};
+  ASSERT_EQ(0, waitid(P_PID, pid, &info, WEXITED | WNOWAIT));
+
+  MockDebugAgentHarness harness;
+  MockProcess* process = harness.AddProcess(1234);
+  MockThread* stepping = process->AddThread(1);
+  auto peer = fxl::MakeRefCounted<LinuxTask>(pid, true);
+  process->InjectThreadForTest(std::make_unique<DebuggedThread>(
+      harness.debug_agent(), process, std::make_unique<LinuxThreadHandle>(peer)));
+  constexpr uint64_t kAddress = 0x1234;
+  process->mock_process_handle().mock_memory().AddMemory(kAddress, {0x90});
+  ASSERT_TRUE(harness.AddOrChangeBreakpoint(1, process->koid(), kAddress).ok());
+  auto& breakpoint = *process->software_breakpoints().at(kAddress);
+  breakpoint.BeginStepOver(stepping);
+  ASSERT_TRUE(stepping->stepping_over_breakpoint());
+  EXPECT_FALSE(stepping->is_client_suspended());
+  EXPECT_FALSE(breakpoint.Installed(0));
+  EXPECT_TRUE(peer->is_exiting());
+  EXPECT_FALSE(peer->is_suspended());
+
+  ASSERT_TRUE(peer->Detach().ok());
+  EXPECT_FALSE(peer->is_attached());
+  loop.RunUntilNoTasks();
+  int status;
+  EXPECT_EQ(-1, waitpid(pid, &status, WNOHANG));
+  EXPECT_EQ(ECHILD, errno);
+  ProcessHandleObserver& observer = *process;
+  observer.OnThreadExiting(std::make_unique<MockExceptionHandle>(pid));
+  EXPECT_FALSE(process->GetThread(pid));
+  breakpoint.EndStepOver(stepping);
+  EXPECT_TRUE(breakpoint.Installed(0));
+  EXPECT_TRUE(breakpoint.CurrentlySuspendedThreads().empty());
+  EXPECT_TRUE(process->step_over_queue().empty());
 }
 
 TEST_F(LinuxTaskTest, AttachExistingWorkersAndRegisters) {

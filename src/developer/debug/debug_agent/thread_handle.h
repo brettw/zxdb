@@ -82,7 +82,8 @@ class ThreadHandle {
 
   // Waits for a previous suspend call to take effect. Does nothing if the thread is already
   // suspended. Returns true if we could find a valid suspension condition (either suspended or on
-  // an exception). False if timeout or error.
+  // an exception). Linux also returns true if the thread can no longer run user code after exit.
+  // False if timeout or error.
   virtual bool WaitForSuspension(TickTimePoint deadline) const = 0;
 
   // Retry a failed kernel resume once no suspend or exception token prohibits it.

@@ -128,6 +128,9 @@ Callers and implementations must preserve these invariants:
   authorizes registers, memory writes, or detach. The agent keeps per-TID wait
   ownership through final reaping, and invalidates deferred events on observer
   replacement or detach. Launch and attach both use SEIZE/INTERRUPT.
+  A task resumed past its exit stop can't run user code while it awaits final
+  reaping. It satisfies an all-thread stop. Detach leaves its final wait status
+  for the message loop to collect.
 - Linux exec invalidates sibling identities, saved trap bytes, step-over queues,
   and module state. A versioned module-reset notification forces the frontend
   to resolve breakpoints again even when the load addresses do not change.

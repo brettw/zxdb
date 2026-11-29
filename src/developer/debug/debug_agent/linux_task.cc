@@ -153,6 +153,12 @@ debug::Status LinuxTask::Detach() {
   IncrementSuspendCount();
   if (!is_suspended()) {
     DecrementSuspendCount();
+    if (is_exiting()) {
+      if (!terminated_)
+        debug::MessageLoopLinux::Current()->ReapExitingChild(pid_);
+      Forget();
+      return debug::Status();
+    }
     return last_error_;
   }
 
@@ -228,7 +234,6 @@ void LinuxTask::DispatchEvent(const SignalRecord& record) {
     Resume();
   } else if (WIFEXITED(record.status) || WIFSIGNALED(record.status)) {
     terminated_ = true;
-    exiting_ = true;
     stopped_ = false;
     is_attached_ = false;
     ++generation_;
@@ -392,6 +397,7 @@ void LinuxTask::OnExit(const SignalRecord& record) {
   // client tokens remain, and retain the watch until the kernel reports death.
   exiting_ = true;
   single_step_ = false;
+  group_stopped_ = false;
   resume_signal_ = 0;
   Resume();
 }
@@ -407,7 +413,7 @@ void LinuxTask::OnStopped(const SignalRecord& record) {
   if ((record.status >> 16) == PTRACE_EVENT_STOP) {
     if (WSTOPSIG(record.status) == SIGTRAP) {
       if (!stop_pending_)
-        group_stopped_ = false;  // SIGCONT woke a listening group stop.
+        group_stopped_ = false;  // A late interrupt or SIGCONT waking a listening group stop.
       stop_pending_ = false;
       if (suspend_count_ == 0)
         Resume();
@@ -467,6 +473,11 @@ LinuxTask::SignalRecord LinuxTask::MakeSignalRecord(int pid, int status) {
   }
 
   if (WIFSTOPPED(status)) {
+    // The kernel's ptrace_stop() clears JOBCTL_TRAP_STOP on entry to any ptrace stop.
+    // After a competing stop, the next suspension must request a fresh interrupt.
+    if (!IsPtraceEvent(status, PTRACE_EVENT_STOP))
+      stop_pending_ = false;
+
     siginfo_t sig = {};
     if (ptrace(PTRACE_GETSIGINFO, pid, nullptr, &sig) != -1) {
       rec.siginfo = sig;
@@ -480,7 +491,7 @@ LinuxTask::SignalRecord LinuxTask::MakeSignalRecord(int pid, int status) {
 
 void LinuxTask::IncrementSuspendCount() {
   ++suspend_count_;
-  if (stopped_ || terminated_)
+  if (stopped_ || is_exiting())
     return;
   if (!is_attached_) {
     last_error_ = debug::Status("Cannot suspend an unattached task.");
@@ -489,7 +500,7 @@ void LinuxTask::IncrementSuspendCount() {
   if (!stop_pending_ && !initial_stop_pending_) {
     int result = ptrace(PTRACE_INTERRUPT, pid_, nullptr, nullptr);
     if (result == -1) {
-      last_error_ = debug::ErrnoStatus(errno, "Could not request task stop.");
+      RecordSuspendError(debug::ErrnoStatus(errno, "Could not request task stop."));
       return;
     }
     stop_pending_ = true;
@@ -503,11 +514,11 @@ void LinuxTask::IncrementSuspendCount() {
     if (result == pid_)
       break;
     if (result < 0 && errno != EINTR) {
-      last_error_ = debug::ErrnoStatus(errno, "Could not collect task stop.");
+      RecordSuspendError(debug::ErrnoStatus(errno, "Could not collect task stop."));
       return;
     }
     if (std::chrono::steady_clock::now() >= deadline) {
-      last_error_ = debug::Status("Timed out waiting for task stop.");
+      RecordSuspendError(debug::Status("Timed out waiting for task stop."));
       return;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -522,8 +533,11 @@ void LinuxTask::IncrementSuspendCount() {
     last_error_ = debug::Status();
     return;
   }
-  if (!stopped_)
+  if (WIFEXITED(status) || WIFSIGNALED(status)) {
+    terminated_ = true;
+    process_watch_handle_.StopWatching();
     last_error_ = debug::Status("Task exited while waiting for suspension.");
+  }
 
   // A competing stop must be delivered with the metadata captured at collection.
   // Keep its token until replay, and invalidate replay on detach or observer replacement.
@@ -539,7 +553,17 @@ void LinuxTask::IncrementSuspendCount() {
       });
 }
 
+void LinuxTask::RecordSuspendError(debug::Status error) {
+  last_error_ = std::move(error);
+  // A zombie leader's final wait status can be delayed until its last worker exits.
+  auto state = linux::ThreadStateFromLinuxState(linux::GetStatus(pid_)["State"]);
+  if (state && state->state == debug_ipc::ThreadRecord::State::kDead)
+    exiting_ = true;
+}
+
 debug::Status LinuxTask::Resume() {
+  if (!is_attached_ || !stopped_ || terminated_)
+    return debug::Status();
   if (unsupported_abi_) {
     last_error_ = debug::Status("Cannot resume an unsupported inferior ABI; detach first.");
     return last_error_;
@@ -550,8 +574,6 @@ debug::Status LinuxTask::Resume() {
     LOGS(Error) << last_error_.message();
     return last_error_;
   }
-  if (!is_attached_ || !stopped_ || terminated_)
-    return debug::Status();
   auto request =
       group_stopped_ && seized_ ? PTRACE_LISTEN : (single_step_ ? PTRACE_SINGLESTEP : PTRACE_CONT);
   if (ptrace(request, pid_, nullptr,
