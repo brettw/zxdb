@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <lib/fit/defer.h>
 #include <signal.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
@@ -20,6 +21,7 @@
 #include <string>
 #include <thread>
 
+#include <fbl/unique_fd.h>
 #include <gtest/gtest.h>
 
 #include "src/developer/debug/debug_agent/linux_binary_launcher.h"
@@ -604,6 +606,131 @@ TEST_F(LinuxTaskTest, DetachInvalidatesDeferredStopAndPreservesSignal) {
   ASSERT_EQ(pid, waitpid(pid, &status, 0));
   EXPECT_TRUE(WIFEXITED(status));
   EXPECT_EQ(7, WEXITSTATUS(status));
+}
+
+// Leave the stop in the kernel for Detach or the message loop to collect.
+testing::AssertionResult HasPendingEvent(pid_t pid, int event) {
+  siginfo_t info{};
+  if (waitid(P_PID, pid, &info, WSTOPPED | WEXITED | WNOWAIT | __WALL) == -1)
+    return testing::AssertionFailure() << strerror(errno);
+  if (info.si_code != CLD_TRAPPED || info.si_status != (SIGTRAP | (event << 8)))
+    return testing::AssertionFailure()
+           << "si_code=" << info.si_code << " si_status=" << info.si_status;
+  return testing::AssertionSuccess();
+}
+
+TEST_F(LinuxTaskTest, DetachWithPendingWorkerExec) {
+  fbl::unique_fd ready(eventfd(0, EFD_CLOEXEC)), exit_leader(eventfd(0, EFD_CLOEXEC)),
+      exec_worker(eventfd(0, EFD_CLOEXEC));
+  ASSERT_TRUE(ready.is_valid() && exit_leader.is_valid() && exec_worker.is_valid());
+  pid_t pid = fork();
+  ASSERT_GE(pid, 0);
+  if (pid == 0) {
+    std::thread([&] {
+      eventfd_t value;
+      if (eventfd_write(ready.get(), 1) == 0 && eventfd_read(exec_worker.get(), &value) == 0)
+        execl(LINUX_LIFECYCLE_INFERIOR, LINUX_LIFECYCLE_INFERIOR, "stepi", nullptr);
+      _exit(1);
+    }).detach();
+    eventfd_t value;
+    if (eventfd_read(exit_leader.get(), &value) == 0)
+      syscall(SYS_exit, 0);
+    _exit(1);
+  }
+  ChildGuard cleanup(pid);
+  eventfd_t value;
+  ASSERT_EQ(0, eventfd_read(ready.get(), &value));
+  auto leader = fxl::MakeRefCounted<LinuxTask>(pid);
+  ProcessObserver observer(loop);
+  observer.process = std::make_unique<LinuxProcessHandle>(leader);
+  ASSERT_TRUE(observer.process->Attach(&observer, {}).ok());
+  ASSERT_EQ(2u, observer.process->GetChildThreads().size());
+
+  ASSERT_EQ(0, eventfd_write(exit_leader.get(), 1));
+  ASSERT_TRUE(HasPendingEvent(pid, PTRACE_EVENT_EXIT));
+  loop.RunUntilNoTasks();
+  ASSERT_TRUE(leader->is_exiting());
+  ASSERT_EQ(0, eventfd_write(exec_worker.get(), 1));
+  ASSERT_TRUE(HasPendingEvent(pid, PTRACE_EVENT_EXEC));
+
+  auto status = observer.process->Detach();
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_FALSE(observer.process->IsAttached());
+  loop.RunUntilNoTasks();
+  ASSERT_EQ("0", linux::GetStatus(pid)["TracerPid"]);
+  int result;
+  ASSERT_EQ(pid, waitpid(pid, &result, 0));
+  ASSERT_TRUE(WIFEXITED(result));
+  EXPECT_EQ(7, WEXITSTATUS(result));
+}
+
+TEST_F(LinuxTaskTest, DetachWithPendingClone) {
+  fbl::unique_fd start(eventfd(0, EFD_CLOEXEC)), finish(eventfd(0, EFD_CLOEXEC));
+  ASSERT_TRUE(start.is_valid() && finish.is_valid());
+  pid_t pid = fork();
+  ASSERT_GE(pid, 0);
+  if (pid == 0) {
+    eventfd_t value;
+    if (eventfd_read(start.get(), &value) != 0)
+      _exit(1);
+    std::thread([&] {
+      if (eventfd_read(finish.get(), &value) != 0)
+        _exit(1);
+    }).join();
+    _exit(7);
+  }
+  ChildGuard cleanup(pid);
+  ProcessObserver observer(loop);
+  observer.process = std::make_unique<LinuxProcessHandle>(fxl::MakeRefCounted<LinuxTask>(pid));
+  ASSERT_TRUE(observer.process->Attach(&observer, {}).ok());
+  ASSERT_EQ(0, eventfd_write(start.get(), 1));
+  ASSERT_TRUE(HasPendingEvent(pid, PTRACE_EVENT_CLONE));
+  unsigned long tid = 0;
+  ASSERT_EQ(0, ptrace(PTRACE_GETEVENTMSG, pid, nullptr, &tid));
+  ASSERT_GT(tid, 0u);
+  ChildGuard worker_cleanup(tid);
+
+  auto status = observer.process->Detach();
+  ASSERT_TRUE(status.ok()) << status.message();
+  ASSERT_EQ("0", linux::GetStatus(pid)["TracerPid"]);
+  ASSERT_EQ("0", linux::GetStatus(tid)["TracerPid"]);
+  loop.RunUntilNoTasks();
+  EXPECT_EQ(0, observer.starts);
+  ASSERT_EQ(0, eventfd_write(finish.get(), 1));
+  int result;
+  ASSERT_EQ(pid, waitpid(pid, &result, 0));
+  ASSERT_TRUE(WIFEXITED(result));
+  EXPECT_EQ(7, WEXITSTATUS(result));
+}
+
+TEST_F(LinuxTaskTest, DetachWithPendingForkAndVfork) {
+  for (auto [mode, event] :
+       {std::pair{"fork", PTRACE_EVENT_FORK}, std::pair{"vfork-exit", PTRACE_EVENT_VFORK}}) {
+    SCOPED_TRACE(mode);
+    LinuxBinaryLauncher launcher;
+    ASSERT_TRUE(launcher.Setup({LINUX_LIFECYCLE_INFERIOR, mode}).ok());
+    ProcessObserver observer(loop);
+    observer.process = launcher.GetProcess();
+    ASSERT_TRUE(observer.process->Attach(&observer, {}).ok());
+    pid_t pid = observer.process->GetKoid();
+    ChildGuard cleanup(pid);
+    ASSERT_TRUE(launcher.Start().ok());
+    ASSERT_TRUE(HasPendingEvent(pid, event));
+    unsigned long child = 0;
+    ASSERT_EQ(0, ptrace(PTRACE_GETEVENTMSG, pid, nullptr, &child));
+    ASSERT_GT(child, 0u);
+    ChildGuard child_cleanup(child);
+
+    auto status = observer.process->Detach();
+    ASSERT_TRUE(status.ok()) << status.message();
+    ASSERT_NE(std::to_string(getpid()), linux::GetStatus(child)["TracerPid"]);
+    loop.RunUntilNoTasks();
+    EXPECT_TRUE(observer.children.empty());
+    int result;
+    ASSERT_EQ(pid, waitpid(pid, &result, 0));
+    ASSERT_TRUE(WIFEXITED(result));
+    EXPECT_EQ(7, WEXITSTATUS(result));
+  }
 }
 
 TEST_F(LinuxTaskTest, SharedVmCloneStopsAndDetachesSafely) {

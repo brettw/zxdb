@@ -8,7 +8,6 @@
 #include <sys/wait.h>
 #include <zircon/syscalls/debug.h>
 
-#include <map>
 #include <optional>
 
 #include "src/developer/debug/shared/message_loop.h"
@@ -114,14 +113,12 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   void DispatchEvent(const SignalRecord& record);
 
   void OnExec(const SignalRecord& record);
-  void OnClone(const SignalRecord& record);
-  void OnFork(const SignalRecord& record);
-  void OnVFork(const SignalRecord& reocr);
   void OnExit(const SignalRecord& record);
   void OnSignaled(const SignalRecord& record);
   void OnStopped(const SignalRecord& record);
   void OnContinued();
   void CompleteVfork(bool exec);
+  debug::Status PreparePendingChild();
   void OnChild(const SignalRecord& record);
   void CollectChild(int pid, int status);
 
@@ -166,7 +163,8 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   uint64_t generation_ = 0;
   int resume_signal_ = 0;
   debug::Status last_error_;
-  std::map<int, fxl::RefPtr<LinuxTask>> pending_children_;
+  std::optional<pid_t> pending_child_pid_;
+  fxl::RefPtr<LinuxTask> pending_child_;
   fxl::WeakPtr<LinuxTask> vfork_parent_;
   bool single_step_ = false;
 

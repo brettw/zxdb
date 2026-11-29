@@ -129,8 +129,10 @@ Callers and implementations must preserve these invariants:
   ownership through final reaping, and invalidates deferred events on observer
   replacement or detach. Launch and attach both use SEIZE/INTERRUPT.
   A task resumed past its exit stop can't run user code while it awaits final
-  reaping. It satisfies an all-thread stop. Detach leaves its final wait status
-  for the message loop to collect.
+  reaping. It satisfies an all-thread stop. On detach, the message loop collects
+  the final status or detaches a worker that takes over the leader PID at exec.
+  Detach also collects and releases any new child whose clone, fork, or vfork
+  event is still pending delivery.
 - Linux exec invalidates sibling identities, saved trap bytes, step-over queues,
   and module state. A versioned module-reset notification forces the frontend
   to resolve breakpoints again even when the load addresses do not change.

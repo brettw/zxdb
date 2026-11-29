@@ -32,7 +32,7 @@ class MessageLoopLinux : public MessageLoopPoll {
 
   using SignalWatcher = fit::function<void(pid_t pid, int status)>;
   WatchHandle WatchChildSignals(pid_t pid, SignalWatcher watcher);
-  // Collect the final status of a child whose tracer released it after its exit stop.
+  // Reap the exiting child or detach a worker that takes over its PID during exec.
   void ReapExitingChild(pid_t pid);
 
  protected:

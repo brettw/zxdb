@@ -44,11 +44,15 @@ bool IsPtraceEvent(int status, int ptrace_event_type) {
   return status >> 8 == (SIGTRAP | (ptrace_event_type << 8));
 }
 
+bool IsChildEvent(int status) {
+  return IsPtraceEvent(status, PTRACE_EVENT_CLONE) || IsPtraceEvent(status, PTRACE_EVENT_FORK) ||
+         IsPtraceEvent(status, PTRACE_EVENT_VFORK);
+}
+
 // Returns true for all messages that can be used with PTRACE_GETEVENTMSG.
 bool HasEventMessage(int status) {
-  return IsPtraceEvent(status, PTRACE_EVENT_EXEC) || IsPtraceEvent(status, PTRACE_EVENT_CLONE) ||
-         IsPtraceEvent(status, PTRACE_EVENT_EXIT) || IsPtraceEvent(status, PTRACE_EVENT_FORK) ||
-         IsPtraceEvent(status, PTRACE_EVENT_SECCOMP) || IsPtraceEvent(status, PTRACE_EVENT_VFORK) ||
+  return IsPtraceEvent(status, PTRACE_EVENT_EXEC) || IsChildEvent(status) ||
+         IsPtraceEvent(status, PTRACE_EVENT_EXIT) || IsPtraceEvent(status, PTRACE_EVENT_SECCOMP) ||
          IsPtraceEvent(status, PTRACE_EVENT_VFORK_DONE);
 }
 
@@ -177,6 +181,23 @@ debug::Status LinuxTask::Detach() {
     }
     original_debug_regs_.reset();
   }
+  // The kernel already traces a new child when suspension collects the parent's creation event.
+  // Collect its initial stop and release it before detaching the parent cancels event delivery.
+  if (auto status = PreparePendingChild(); status.has_error()) {
+    --suspend_count_;
+    return status;
+  }
+  if (pending_child_) {
+    bool watching = pending_child_->process_watch_handle_.watching();
+    if (auto status = pending_child_->Detach(); status.has_error()) {
+      --suspend_count_;
+      return status;
+    }
+    if (watching)
+      --suspend_count_;  // Release the parent's hold from OnChild.
+    pending_child_.reset();
+  }
+
   if (ptrace(PTRACE_DETACH, pid_, nullptr,
              reinterpret_cast<void*>(static_cast<intptr_t>(resume_signal_))) == -1) {
     last_error_ = debug::ErrnoStatus(errno, "Could not detach task.");
@@ -222,12 +243,8 @@ void LinuxTask::DispatchEvent(const SignalRecord& record) {
     stopped_ = true;
   if (IsPtraceEvent(record.status, PTRACE_EVENT_EXEC)) {
     OnExec(record);
-  } else if (IsPtraceEvent(record.status, PTRACE_EVENT_CLONE)) {
-    OnClone(record);
-  } else if (IsPtraceEvent(record.status, PTRACE_EVENT_FORK)) {
-    OnFork(record);
-  } else if (IsPtraceEvent(record.status, PTRACE_EVENT_VFORK)) {
-    OnVFork(record);
+  } else if (IsChildEvent(record.status)) {
+    OnChild(record);
   } else if (IsPtraceEvent(record.status, PTRACE_EVENT_EXIT)) {
     OnExit(record);
   } else if (IsPtraceEvent(record.status, PTRACE_EVENT_VFORK_DONE)) {
@@ -281,25 +298,34 @@ void LinuxTask::OnExec(const SignalRecord& record) {
   observer_->OnExec(this, record.event_msg ? static_cast<int>(*record.event_msg) : pid_);
 }
 
-void LinuxTask::OnClone(const SignalRecord& record) { OnChild(record); }
-
-void LinuxTask::OnFork(const SignalRecord& record) { OnChild(record); }
+debug::Status LinuxTask::PreparePendingChild() {
+  if (!pending_child_pid_)
+    return debug::Status();
+  unsigned long pid = *pending_child_pid_;
+  if (!pid && (ptrace(PTRACE_GETEVENTMSG, pid_, nullptr, &pid) == -1 || !pid))
+    return debug::Status("Could not collect ptrace child identity.");
+  // Attach enumeration can adopt the child between collecting and replaying the parent's stop.
+  if (!observer_ || !observer_->HasTask(pid)) {
+    pending_child_ = fxl::MakeRefCounted<LinuxTask>(pid, true);
+    pending_child_->seized_ = seized_;
+    pending_child_->initial_stop_pending_ = true;
+  }
+  pending_child_pid_.reset();
+  return debug::Status();
+}
 
 void LinuxTask::OnChild(const SignalRecord& record) {
-  if (!record.event_msg || *record.event_msg == 0) {
-    last_error_ = debug::Status("Could not collect ptrace child identity.");
+  if (auto status = PreparePendingChild(); status.has_error()) {
+    last_error_ = status;
     LOGS(Error) << last_error_.message();
     return;
   }
-  int child_pid = static_cast<int>(*record.event_msg);
-  if (observer_->HasTask(child_pid)) {
-    // Attach enumeration already collected and registered this kernel child.
+  auto child = pending_child_;
+  if (!child) {
     if (suspend_count_ == 0)
       Resume();
     return;
   }
-  auto child = fxl::MakeRefCounted<LinuxTask>(child_pid, true);
-  child->seized_ = seized_;
   if (auto regs = linux::ReadGeneralRegisters(pid_)) {
     unsigned long flags = 0;
     if (regs->orig_rax == SYS_clone)
@@ -316,12 +342,11 @@ void LinuxTask::OnChild(const SignalRecord& record) {
   }
   if (IsPtraceEvent(record.status, PTRACE_EVENT_VFORK))
     child->vfork_parent_ = weak_factory_.GetWeakPtr();
-  pending_children_[child_pid] = child;
   ++suspend_count_;
   // Waiting by child PID preserves an early initial stop in the kernel. Registration
   // also schedules a scan, so no second SIGCHLD is needed when the child stopped first.
   child->process_watch_handle_ = debug::MessageLoopLinux::Current()->WatchChildSignals(
-      child_pid,
+      child->pid(),
       [weak = weak_factory_.GetWeakPtr(), generation = generation_](int pid, int status) {
         if (weak && weak->generation_ == generation && weak->observer_)
           weak->CollectChild(pid, status);
@@ -330,12 +355,10 @@ void LinuxTask::OnChild(const SignalRecord& record) {
 
 void LinuxTask::CollectChild(int pid, int status) {
   auto keep_alive = fxl::RefPtr<LinuxTask>(this);
-  auto found = pending_children_.find(pid);
-  if (found == pending_children_.end())
-    return;
-  auto child = found->second;
+  auto child = std::move(pending_child_);
+  FX_DCHECK(child && child->pid() == pid);
   child->process_watch_handle_.StopWatching();
-  pending_children_.erase(found);
+  child->initial_stop_pending_ = false;
   if (WIFSTOPPED(status)) {
     child->stopped_ = true;
     ++child->suspend_count_;
@@ -379,8 +402,6 @@ void LinuxTask::ClearInheritedDebugRegisters() {
                << status.message();
   }
 }
-
-void LinuxTask::OnVFork(const SignalRecord& record) { OnChild(record); }
 
 void LinuxTask::CompleteVfork(bool exec) {
   auto parent = vfork_parent_;
@@ -472,6 +493,9 @@ LinuxTask::SignalRecord LinuxTask::MakeSignalRecord(int pid, int status) {
     }
   }
 
+  if (IsChildEvent(status))
+    pending_child_pid_ = rec.event_msg.value_or(0);
+
   if (WIFSTOPPED(status)) {
     // The kernel's ptrace_stop() clears JOBCTL_TRAP_STOP on entry to any ptrace stop.
     // After a competing stop, the next suspension must request a fresh interrupt.
@@ -555,6 +579,13 @@ void LinuxTask::IncrementSuspendCount() {
 
 void LinuxTask::RecordSuspendError(debug::Status error) {
   last_error_ = std::move(error);
+  // An exec by a worker removes its former TID without a terminal wait status.
+  siginfo_t info{};
+  if (waitid(P_PID, pid_, &info, WEXITED | WSTOPPED | WNOHANG | WNOWAIT | __WALL) == -1 &&
+      errno == ECHILD) {
+    terminated_ = true;
+    return;
+  }
   // A zombie leader's final wait status can be delayed until its last worker exits.
   auto state = linux::ThreadStateFromLinuxState(linux::GetStatus(pid_)["State"]);
   if (state && state->state == debug_ipc::ThreadRecord::State::kDead)

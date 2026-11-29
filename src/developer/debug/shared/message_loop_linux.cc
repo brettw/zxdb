@@ -6,9 +6,12 @@
 
 #include <lib/syslog/cpp/macros.h>
 #include <signal.h>
+#include <string.h>
+#include <sys/ptrace.h>
 #include <sys/signalfd.h>
 #include <sys/wait.h>
 
+#include "src/developer/debug/shared/logging/logging.h"
 #include "src/lib/files/eintr_wrapper.h"
 
 namespace debug {
@@ -102,10 +105,19 @@ MessageLoop::WatchHandle MessageLoopLinux::WatchChildSignals(pid_t pid, SignalWa
 }
 
 void MessageLoopLinux::ReapExitingChild(pid_t pid) {
-  exiting_children_[pid] = WatchChildSignals(pid, [this](pid_t child, int status) {
-    if (WIFEXITED(status) || WIFSIGNALED(status))
-      exiting_children_.erase(child);
-  });
+  auto reap = [this](pid_t child, int status) {
+    // A worker can exec after the leader's exit stop and take over its PID.
+    if (WIFSTOPPED(status) && ptrace(PTRACE_DETACH, child, nullptr, nullptr) == -1) {
+      if (errno != ESRCH)
+        LOGS(Error) << "Could not detach task " << child << ": " << strerror(errno);
+      return;
+    }
+    exiting_children_.erase(child);
+  };
+  exiting_children_[pid] = WatchChildSignals(pid, reap);
+  int status;
+  if (WaitForChildEvent(pid, &status) == pid)
+    reap(pid, status);
 }
 
 pid_t MessageLoopLinux::WaitForChildEvent(pid_t pid, int* status) {
