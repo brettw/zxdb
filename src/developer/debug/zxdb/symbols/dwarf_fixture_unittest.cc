@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
 #include <filesystem>
 #include <initializer_list>
 #include <string_view>
@@ -194,7 +195,7 @@ TEST_P(SymbolLibrary, Symbols) {
     ASSERT_EQ(1u, entries.size());
     EXPECT_EQ(DwarfTag::kSubprogram, entries.front().tag);
     EXPECT_EQ(GetFirstDieOfTagAndName(*unit, DwarfTag::kSubprogram, "GetIntPtr").ref(),
-              entries.front().die_ref);
+              setup.symbols()->DebugNamesEntryToSymbol(entries.front()).die_ref());
   }
 }
 
@@ -203,11 +204,57 @@ INSTANTIATE_TEST_SUITE_P(DwarfFixture, SymbolLibrary,
                                          "libzxdb_symbol_test.targetso",
                                          "elf_sections/symbols.debug"));
 
+// line_table_split.cc defines a pair of ints. The name index refers to both the struct and
+// its member type in the same foreign TU, at different TU-relative DIE offsets.
+void CheckForeignTypeNames(ModuleSymbols& module) {
+  ASSERT_TRUE(module.HasDebugNames());
+  auto entries = module.FindDebugNamesEntries("LineTableSplitPoint");
+  ASSERT_EQ(1u, entries.size());
+  auto symbol = module.DebugNamesEntryToSymbol(entries.front());
+  auto type = symbol.Get()->As<Collection>();
+  ASSERT_TRUE(type);
+  EXPECT_EQ("LineTableSplitPoint", type->GetAssignedName());
+  EXPECT_EQ(8u, type->byte_size());
+  ASSERT_EQ(2u, type->data_members().size());
+  EXPECT_EQ("x", type->data_members()[0].Get()->GetAssignedName());
+  EXPECT_EQ("y", type->data_members()[1].Get()->GetAssignedName());
+
+  // Clang's index has one implicit skeleton. A missing or invalid hint cannot select a TU.
+  auto entry = entries.front();
+  ASSERT_TRUE(entry.foreign_tu_signature);
+  EXPECT_EQ(0u, entry.unit_offset);
+  entry.unit_offset.reset();
+  EXPECT_FALSE(module.DebugNamesEntryToSymbol(entry));
+  entry.unit_offset = 1;
+  EXPECT_FALSE(module.DebugNamesEntryToSymbol(entry));
+  entry = entries.front();
+  entry.die_unit_offset = UINT64_MAX;
+  EXPECT_FALSE(module.DebugNamesEntryToSymbol(entry));
+  entry = entries.front();
+  entry.foreign_tu_signature = 0;  // Absent from this fixture.
+  EXPECT_FALSE(module.DebugNamesEntryToSymbol(entry));
+
+  bool found_int_in_tu = false;
+  for (const auto& entry : module.FindDebugNamesPrefixEntries("int")) {
+    auto match = module.DebugNamesEntryToSymbol(entry);
+    auto unit = match.Get()->GetDwarfUnit();
+    if (unit && unit->GetUnitDie().tag() == DwarfTag::kTypeUnit) {
+      auto member_type = match.Get()->As<Type>();
+      ASSERT_TRUE(member_type);
+      EXPECT_EQ("int", member_type->GetAssignedName());
+      EXPECT_EQ(4u, member_type->byte_size());
+      found_int_in_tu = true;
+    }
+  }
+  EXPECT_TRUE(found_int_in_tu);
+}
+
 TEST(DwarfFixture, SplitTypeUnit) {
   auto dir = TestSymbolModule::GetTestDataDir() + "line_table_split/";
   TestSymbolModule setup(dir + "clang_split.so", "");
   ASSERT_TRUE(setup.Init(dir).ok());
   auto& binary = *setup.symbols()->binary();
+  CheckForeignTypeNames(*setup.symbols());
   CheckInfoUnits(binary, 1);
   const char* linkage = "_Z17LineTableSplitSum19LineTableSplitPoint";
   auto address = binary.GetELFSymbols().at(linkage).value;
@@ -220,10 +267,81 @@ TEST(DwarfFixture, SplitTypeUnit) {
   ASSERT_TRUE(type);
   // line_table_split.cc defines the two-int struct and the entire function on line 14.
   CheckLayout(*type, "LineTableSplitPoint", 8, {{"x", 0}, {"y", 4}});
+  auto entries = setup.symbols()->FindDebugNamesEntries("LineTableSplitSum");
+  ASSERT_EQ(1u, entries.size());
+  auto function_die =
+      GetFirstDieOfTagAndName(*found.details_unit, DwarfTag::kSubprogram, "LineTableSplitSum");
+  ASSERT_TRUE(function_die);
+  EXPECT_EQ(function_die.ref().offset() - function_die.unit_header().offset,
+            entries.front().die_unit_offset);
+  EXPECT_EQ(split.GetSymbolFactory()->MakeLazy(function_die.ref()),
+            setup.symbols()->DebugNamesEntryToSymbol(entries.front()));
   CheckFunction(*found.details_unit, binary, "LineTableSplitSum", linkage);
   CheckLine(*found.main_binary_unit, address, "line_table_split.cc", 14);
   CheckGlobal(*setup.symbols(), "split_point", "split_point");
 }
+
+class ForeignTypeUnitFixture : public testing::TestWithParam<bool> {};
+
+TEST_P(ForeignTypeUnitFixture, SecondaryDieOwnership) {
+  const auto dir = TestSymbolModule::GetTestDataDir() + "foreign_type_unit/";
+  const bool packaged = GetParam();
+  files::ScopedTempDir temp;
+  std::string program = dir + "copies.so";
+  if (packaged) {
+    if (!std::filesystem::exists(dir + "retained.dwp"))
+      GTEST_SKIP() << "Optional LLVM packager unavailable.";
+    program = temp.path() + "/copies.so";
+    ASSERT_TRUE(std::filesystem::copy_file(dir + "copies.so", program));
+    ASSERT_TRUE(std::filesystem::copy_file(dir + "retained.dwp", program + ".dwp"));
+  }
+  TestSymbolModule setup(program, "");
+  ASSERT_TRUE(setup.Init(packaged ? temp.path() : dir).ok());
+  auto& module = *setup.symbols();
+  auto entries = module.FindDebugNamesEntries("int");
+  std::erase_if(entries, [](const auto& entry) { return !entry.foreign_tu_signature; });
+  ASSERT_EQ(2u, entries.size());
+  std::ranges::sort(entries, {}, &DebugNamesEntry::unit_offset);
+  const auto& first = entries[0];
+  const auto& second = entries[1];
+  EXPECT_EQ(first.foreign_tu_signature, second.foreign_tu_signature);
+  auto second_cu = module.GetDwarfUnitForAddress(
+      SymbolContext::ForRelativeAddresses(), module.binary()->GetELFSymbols().at("ReadX300").value);
+  ASSERT_TRUE(second_cu);
+  EXPECT_EQ(0u, first.unit_offset);
+  EXPECT_EQ(second_cu.main_binary_unit->GetOffset(), second.unit_offset);
+  if (packaged)
+    EXPECT_EQ(program + ".dwp", second_cu.details_unit->GetBinary()->GetName());
+  EXPECT_NE(first.die_unit_offset, second.die_unit_offset);
+
+  auto first_int = module.DebugNamesEntryToSymbol(first);
+  EXPECT_EQ("int", first_int.Get()->GetAssignedName());
+  // The same offset selects a valid base type in both encodings.
+  auto collision = first;
+  collision.die_unit_offset = second.die_unit_offset;
+  EXPECT_EQ("double", module.DebugNamesEntryToSymbol(collision).Get()->GetAssignedName());
+
+  auto second_int = module.DebugNamesEntryToSymbol(second);
+  if (packaged) {
+    // llvm-dwp retained the first TU.
+    EXPECT_FALSE(second_int) << second_int.Get()->GetAssignedName();
+  } else {
+    EXPECT_EQ("int", second_int.Get()->GetAssignedName());
+    for (const auto& [symbol, copy] : {std::pair{first_int, "line10"}, {second_int, "line300"}}) {
+      auto unit = symbol.Get()->GetDwarfUnit();
+      ASSERT_TRUE(unit);
+      EXPECT_TRUE(
+          std::filesystem::equivalent(dir + copy + "/same.dwo", unit->GetBinary()->GetName()));
+    }
+  }
+  auto unhinted = second;
+  unhinted.unit_offset.reset();
+  auto unresolved = module.DebugNamesEntryToSymbol(unhinted);
+  EXPECT_FALSE(unresolved) << unresolved.Get()->GetAssignedName();
+}
+
+INSTANTIATE_TEST_SUITE_P(DwarfFixture, ForeignTypeUnitFixture, testing::Bool(),
+                         [](const auto& info) { return info.param ? "Package" : "Individual"; });
 
 class GnuSplitFixture : public testing::TestWithParam<std::string> {};
 
@@ -375,6 +493,7 @@ TEST(DwarfFixture, DiscoverPackageWithTypeUnit) {
   ASSERT_TRUE(std::filesystem::copy_file(dir + "line_table/clang_split.dwp", package));
   TestSymbolModule setup(program, "");
   ASSERT_TRUE(setup.Init(temp.path()).ok());
+  CheckForeignTypeNames(*setup.symbols());
   CheckIndexedFunction(*setup.symbols(), "LineTableSplitSum",
                        "_Z17LineTableSplitSum19LineTableSplitPoint", package);
   CheckGlobal(*setup.symbols(), "split_point", "split_point");
@@ -504,7 +623,7 @@ TEST(DwarfFixture, FunctionNames) {
       ASSERT_EQ(1u, entries.size());
       EXPECT_EQ(DwarfTag::kSubprogram, entries.front().tag);
       EXPECT_EQ(GetFirstDieOfTagAndName(*unit, DwarfTag::kSubprogram, "f").ref(),
-                entries.front().die_ref);
+                setup.symbols()->DebugNamesEntryToSymbol(entries.front()).die_ref());
     }
   }
 }

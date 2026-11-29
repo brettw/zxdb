@@ -5,28 +5,30 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_DEBUG_NAMES_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_DEBUG_NAMES_H_
 
+#include <compare>
+#include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
-#include "src/developer/debug/zxdb/symbols/dwarf_die_ref.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_tag.h"
 
 namespace zxdb {
 
 class DebugNamesReader;
 
-// Represents a matching entry resolved from the DWARF v5 .debug_names accelerator table.
+// Identifies a DIE in the DWARF v5 .debug_names accelerator table.
 struct DebugNamesEntry {
-  DwarfDieRef die_ref;
-  DwarfTag tag = DwarfTag::kNone;
+  DwarfTag tag;
+  uint64_t die_unit_offset;
+  // The CU or local TU header offset. For a foreign TU this identifies the optional skeleton.
+  std::optional<uint64_t> unit_offset;
+  std::optional<uint64_t> foreign_tu_signature;
 
   auto operator<=>(const DebugNamesEntry& other) const = default;
 };
 
 // Looks up all entries in the DWARF v5 accelerator table matching name.
-//
-// Computes absolute DIE offsets from compile unit or local type unit offsets, safely handling
-// unit offset 0.
 std::vector<DebugNamesEntry> FindDebugNamesEntries(const DebugNamesReader& debug_names,
                                                    std::string_view name);
 

@@ -251,6 +251,7 @@ class DwarfBinary final {
   fxl::RefPtr<DwarfSymbolFactory> symbol_factory_;
 
   struct PackageUnit {
+    bool matched_by_hash;
     UnitContextCache::AbbrevSection abbrev;
     UnitContext::PackageContributions contributions;
     std::optional<PackageIndex::Contribution> line;

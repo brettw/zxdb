@@ -503,7 +503,7 @@ add_custom_command(
     "${line_table_split_dir}/clang_split.dwo"
   BYPRODUCTS "${line_table_split_dir}/clang_split.o"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${line_table_fixture_dir}"
-  COMMAND "${CMAKE_CXX_COMPILER}" -c -g -gdwarf-5 -gsplit-dwarf -fdebug-types-section -fPIC
+  COMMAND "${CMAKE_CXX_COMPILER}" -c -g -gdwarf-5 -gsplit-dwarf -fdebug-types-section -gpubnames -fPIC
     -fdebug-compilation-dir=. "-fdebug-prefix-map=${PROJECT_SOURCE_DIR}=../.."
     -o clang_split.o "${line_table_split_source}"
   COMMAND "${CMAKE_CXX_COMPILER}" -shared -nostdlib -o clang_split.so clang_split.o
@@ -513,6 +513,29 @@ add_custom_command(
   VERBATIM)
 list(APPEND line_table_fixture_outputs "${line_table_fixture_dir}/clang_split.dwo"
   "${line_table_split_dir}/clang_split.so")
+
+# Two encodings of one split TU. Each skeleton names same.dwo in its own directory.
+set(foreign_dir "${PROJECT_BINARY_DIR}/test_data/zxdb/foreign_type_unit")
+set(foreign_source "${CMAKE_CURRENT_SOURCE_DIR}/symbols/test_data/line_table/foreign_type_unit.cc")
+foreach(line 10 300)
+  set(dir "${foreign_dir}/line${line}")
+  file(MAKE_DIRECTORY "${dir}")
+  add_custom_command(
+    OUTPUT "${dir}/same.o" "${dir}/same.dwo"
+    COMMAND "${CMAKE_CXX_COMPILER}" -c -gdwarf-5 -gsplit-dwarf -fdebug-types-section -gpubnames -fPIC
+      "-fdebug-compilation-dir=line${line}" "-DSTRUCT_LINE=${line}" "-DREAD_X=ReadX${line}"
+      -o same.o "${foreign_source}"
+    DEPENDS "${foreign_source}"
+    WORKING_DIRECTORY "${dir}"
+    VERBATIM)
+endforeach()
+add_custom_command(
+  OUTPUT "${foreign_dir}/copies.so"
+  COMMAND "${CMAKE_CXX_COMPILER}" -shared -nostdlib -o copies.so line10/same.o line300/same.o
+  DEPENDS "${foreign_dir}/line10/same.o" "${foreign_dir}/line300/same.o"
+  WORKING_DIRECTORY "${foreign_dir}"
+  VERBATIM)
+list(APPEND line_table_fixture_outputs "${foreign_dir}/copies.so")
 
 # GNU Debug Fission. Clang's basic block sections give the split function a DW_AT_ranges list.
 function(zxdb_add_gnu_split_fixture name compiler)
@@ -565,6 +588,13 @@ if(ZXDB_DWP)
 endif()
 find_program(ZXDB_LLVM_DWP NAMES llvm-dwp HINTS "${LLVM_TOOLS_BINARY_DIR}")
 if(ZXDB_LLVM_DWP)
+  add_custom_command(
+    OUTPUT "${foreign_dir}/retained.dwp"
+    COMMAND "${ZXDB_LLVM_DWP}" line10/same.dwo line300/same.dwo -o retained.dwp
+    DEPENDS "${foreign_dir}/line10/same.dwo" "${foreign_dir}/line300/same.dwo"
+    WORKING_DIRECTORY "${foreign_dir}"
+    VERBATIM)
+  list(APPEND line_table_fixture_outputs "${foreign_dir}/retained.dwp")
   set(package "${line_table_fixture_dir}/clang_split.dwp")
   add_custom_command(
     OUTPUT "${package}"

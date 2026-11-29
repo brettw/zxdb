@@ -176,8 +176,11 @@ directly from in-memory fixtures.
   by name. Hash lookup uses the stored hashes and skips hashless indexes.
   Exact lookup compares the original spelling after a case-folded hash match.
 - The reader decodes entry attributes with `ReadForm()`. A TU index takes
-  precedence over a CU index. A single CU is implicit when the entry omits
-  its CU index. Parent offsets are relative to the entry pool.
+  precedence over a CU index. TU indexes start with the local TU offsets
+  and continue into the foreign TU signatures. For a foreign TU, the CU
+  index identifies its skeleton. A single CU is implicit when the entry omits
+  its CU index. The DIE offset is relative to the indexed CU or TU. Parent
+  offsets are relative to the entry pool.
   A unit index encoded as `DW_FORM_flag` uses the raw byte, as in LLVM 19.
   `DW_FORM_flag_present` means that the parent has no entry in the pool.
 - The parsed name indexes have no lazy state. Lookups can share the reader

@@ -309,7 +309,8 @@ ErrOr<std::optional<DebugNamesReader::Entry>> DebugNamesReader::ReadEntry(
       if (*tu_row < local_count) {
         entry.local_tu_offset = ReadTableOffset(index, index.local_tus, *tu_row);
       } else if (uint64_t foreign_row = *tu_row - local_count;
-                 foreign_row < index.foreign_tus.size() / kSignatureWidth) {
+                 foreign_row < index.foreign_tus.size() / kSignatureWidth &&
+                 (!cu || entry.related_cu_offset)) {
         entry.foreign_tu_signature = ReadFixed(
             index.foreign_tus.data() + foreign_row * kSignatureWidth, kSignatureWidth, endian_);
       }

@@ -175,11 +175,14 @@ Callers and implementations must preserve these invariants:
   has no matching signature, the lookup searches the other set in the binary.
 - `DwarfBinary` parses `.debug_names` at load time. The reader uses
   immutable section bytes and parsed abbreviations.
-- `FindDebugNamesEntries()` checks that both the unit and DIE offsets
-  are present and that their sum fits. Offset zero is valid. Local type units
-  use `.debug_info` offsets. The reader returns foreign type signatures and
-  their related CU offsets. The symbol lookup skips those entries until
-  `DebugNamesEntry` can identify the owning DWO (https://fxbug.dev/583730372).
+- Exact and prefix `.debug_names` lookups keep the unit-relative DIE offset.
+  `ModuleSymbols::DebugNamesEntryToSymbol()` uses the owning file's symbol
+  factory. For a foreign TU, the related skeleton selects the split file and
+  the type signature selects the unit. Without a related CU, the entry stays
+  unresolved. In a package, the retained TU and skeleton must identify the same
+  DWO path because copies can have different DIE offsets. A relative DWO name
+  requires a compilation directory on its own unit. The binary's signature map
+  uses the contributions selected by signature in the package TU index.
 - Exact and prefix name lookups omit a variable when its indexed parent
   identifies it as function-local. If the parent record cannot be read,
   normal DIE resolution can still check the entry.

@@ -232,11 +232,11 @@ ErrOr<UnitContext> UnitContext::Parse(const DwarfSections& sections, const UnitH
     return value ? result.ResolveString(*value) : std::nullopt;
   };
   result.compilation_dir_ = string(DwarfAttr::kCompDir);
+  result.dwo_name_ = string(DwarfAttr::kGnuDwoName);
+  if (!result.dwo_name_)
+    result.dwo_name_ = string(DwarfAttr::kDwoName);
   // Clang also writes the GNU name and ID on the companion compile unit in .debug_info.dwo.
   if (!options.is_dwo) {
-    result.dwo_name_ = string(DwarfAttr::kGnuDwoName);
-    if (!result.dwo_name_)
-      result.dwo_name_ = string(DwarfAttr::kDwoName);
     result.is_skeleton_ = header.unit_type == kUnitTypeSkeleton ||
                           declaration->tag == static_cast<uint64_t>(DwarfTag::kSkeletonUnit) ||
                           (header.unit_type == kUnitTypeCompile &&

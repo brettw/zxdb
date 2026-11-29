@@ -4,10 +4,8 @@
 
 #include "src/developer/debug/zxdb/symbols/dwarf_debug_names.h"
 
-#include <optional>
 #include <set>
 
-#include "src/developer/debug/zxdb/common/checked_math.h"
 #include "src/developer/debug/zxdb/symbols/dwarf/debug_names_reader.h"
 
 namespace zxdb {
@@ -29,32 +27,25 @@ bool IsLocalVariableEntry(const DebugNamesReader& names, const DebugNamesReader:
          tag == DwarfTag::kLexicalBlock;
 }
 
-std::optional<DwarfDieRef> ResolveEntryDieRef(const DebugNamesReader& names,
-                                              const DebugNamesReader::Entry& entry) {
-  if (!entry.die_unit_offset || IsLocalVariableEntry(names, entry))
-    return std::nullopt;
-
-  auto unit_offset = entry.cu_offset ? entry.cu_offset : entry.local_tu_offset;
-  if (unit_offset) {
-    if (auto offset = CheckedAdd(*unit_offset, *entry.die_unit_offset))
-      return DwarfDieRef::Main(*offset);
-  }
-
-  // TODO(https://fxbug.dev/583730372): Resolve foreign TUs when DebugNamesEntry can identify the
-  // owning DWO. LLDB's GetForeignTypeUnit uses the related CU to select the DWO.
-  return std::nullopt;
-}
-
 }  // namespace
 
 std::vector<DebugNamesEntry> FindDebugNamesEntries(const DebugNamesReader& debug_names,
                                                    std::string_view name) {
   std::vector<DebugNamesEntry> results;
-  std::set<DwarfDieRef> seen;
+  std::set<DebugNamesEntry> seen;
   debug_names.LookupName(name, [&](std::string_view, const DebugNamesReader::Entry& entry) {
-    auto ref = ResolveEntryDieRef(debug_names, entry);
-    if (ref && seen.insert(*ref).second)
-      results.push_back({.die_ref = *ref, .tag = entry.tag});
+    if (!entry.die_unit_offset || IsLocalVariableEntry(debug_names, entry))
+      return;
+    auto unit = entry.cu_offset ? entry.cu_offset : entry.local_tu_offset;
+    if (!unit && !entry.foreign_tu_signature)
+      return;
+    DebugNamesEntry match{
+        .tag = entry.tag,
+        .die_unit_offset = *entry.die_unit_offset,
+        .unit_offset = entry.foreign_tu_signature ? entry.related_cu_offset : unit,
+        .foreign_tu_signature = entry.foreign_tu_signature};
+    if (seen.insert(match).second)
+      results.push_back(match);
   });
   return results;
 }
@@ -62,14 +53,14 @@ std::vector<DebugNamesEntry> FindDebugNamesEntries(const DebugNamesReader& debug
 std::vector<DebugNamesEntry> FindDebugNamesPrefixEntries(const DebugNamesReader& debug_names,
                                                          std::string_view prefix) {
   std::vector<DebugNamesEntry> results;
-  std::set<DwarfDieRef> seen;
+  std::set<DebugNamesEntry> seen;
   std::set<std::string_view> seen_names;
   debug_names.VisitNamesWithPrefix(prefix, [&](std::string_view name) {
     // A spelling can occur in more than one index. Look it up once across all indexes.
     if (!seen_names.insert(name).second)
       return;
     for (const auto& entry : FindDebugNamesEntries(debug_names, name)) {
-      if (seen.insert(entry.die_ref).second)
+      if (seen.insert(entry).second)
         results.push_back(entry);
     }
   });

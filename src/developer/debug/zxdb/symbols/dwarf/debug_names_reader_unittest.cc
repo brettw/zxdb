@@ -169,9 +169,9 @@ TEST(DebugNamesReader, MultipleIndexesAndUnhashedLists) {
   EXPECT_EQ(0x2au, entries[2].die_unit_offset);
 
   const std::vector<DebugNamesEntry> expected = {
-      {DwarfDieRef::Main(0), DwarfTag::kSubprogram},
-      {DwarfDieRef::Main(0x18), DwarfTag::kSubprogram},
-      {DwarfDieRef::Main(0x10000002a), DwarfTag::kSubprogram}};
+      {DwarfTag::kSubprogram, 0, 0, std::nullopt},
+      {DwarfTag::kSubprogram, 0x18, 0, std::nullopt},
+      {DwarfTag::kSubprogram, 0x2a, 0x100000000, std::nullopt}};
   EXPECT_EQ(expected, FindDebugNamesEntries(reader, "name"));
   EXPECT_EQ(expected, FindDebugNamesPrefixEntries(reader, "na"));
   EXPECT_TRUE(ByName(reader, "Name").empty());
@@ -291,14 +291,47 @@ TEST(DebugNamesReader, TypeUnitsAndForms) {
         EXPECT_EQ(0u, result.type_hash);
       }
 
-      // The public symbol result can represent only DIEs in this object.
       auto symbols = FindDebugNamesEntries(reader, "x");
-      ASSERT_EQ(2u, symbols.size());
-      EXPECT_EQ(DwarfDieRef::Main(*results[0].die_unit_offset), symbols[0].die_ref);
-      EXPECT_EQ(DwarfDieRef::Main(0x600 + *results[1].die_unit_offset), symbols[1].die_ref);
+      ASSERT_EQ(4u, symbols.size());
+      EXPECT_EQ(0u, symbols[2].foreign_tu_signature);
+      EXPECT_EQ(0u, symbols[2].unit_offset);
+      EXPECT_EQ(0x123456789abcdef0u, symbols[3].foreign_tu_signature);
+      EXPECT_EQ(0x500u, symbols[3].unit_offset);
+      EXPECT_EQ(0u, symbols[0].unit_offset);
+      EXPECT_EQ(0x600u, symbols[1].unit_offset);
+      EXPECT_EQ(results[0].die_unit_offset, symbols[0].die_unit_offset);
+      EXPECT_EQ(results[1].die_unit_offset, symbols[1].die_unit_offset);
       EXPECT_EQ(symbols, FindDebugNamesPrefixEntries(reader, "x"));
     }
   }
+}
+
+TEST(DebugNamesReader, ForeignTypeUnitWithoutCompileUnit) {
+  // TU row 2 selects the second signature after one local TU. With two CUs, neither is
+  // implicit. An explicitly out-of-range CU must not turn into a search of all companions.
+  IndexBytes index = {.cus = {0, 0x500},
+                      .local_tus = {0x100},
+                      .foreign_tus = {0xaa, 0xbb},
+                      .names = {{0, 0}},
+                      .pool = {1, 2, 0x21, 2, 2, 2, 0x31, 0}};
+  DwarfSectionBuilder abbrevs(index.abbrevs, index.endian);
+  WriteAbbrev(abbrevs, 1, DwarfTag::kClassType,
+              {{kTypeUnit, DwarfForm::kData1}, {kDieOffset, DwarfForm::kRef1}});
+  WriteAbbrev(abbrevs, 2, DwarfTag::kClassType,
+              {{kTypeUnit, DwarfForm::kData1},
+               {kCompileUnit, DwarfForm::kData1},
+               {kDieOffset, DwarfForm::kRef1}});
+  abbrevs.Uleb(0);
+  std::vector<uint8_t> section;
+  index.AppendTo(section);
+  const auto reader =
+      DebugNamesReader::Parse({.str = AsBytes(std::string_view("x\0", 2)), .names = section});
+  ASSERT_FALSE(reader.error().has_error()) << reader.error().msg();
+  auto entries = FindDebugNamesEntries(reader, "x");
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ(0xbbu, entries.front().foreign_tu_signature);
+  EXPECT_FALSE(entries.front().unit_offset);
+  EXPECT_EQ(0x21u, entries.front().die_unit_offset);
 }
 
 TEST(DebugNamesReader, ParentEntries) {
@@ -487,8 +520,12 @@ TEST(DebugNamesReader, InvalidNamesAndOffsets) {
   const auto reader = DebugNamesReader::Parse({.str = strings, .names = section});
   ASSERT_FALSE(reader.error().has_error()) << reader.error().msg();
   EXPECT_EQ(1u, ByName(reader, "x").size());
-  EXPECT_TRUE(FindDebugNamesEntries(reader, "x").empty());  // CU plus DIE offset would wrap.
-  EXPECT_TRUE(ByName(reader, "y").empty());                 // Missing NUL.
+  // The resolver validates each offset against its owning unit.
+  auto matches = FindDebugNamesEntries(reader, "x");
+  ASSERT_EQ(1u, matches.size());
+  EXPECT_EQ(UINT64_MAX, matches.front().unit_offset);
+  EXPECT_EQ(1u, matches.front().die_unit_offset);
+  EXPECT_TRUE(ByName(reader, "y").empty());  // Missing NUL.
   EXPECT_TRUE(ByName(reader, "").empty());
   reader.VisitNamesWithPrefix("y", [](std::string_view) { ADD_FAILURE() << "Missing NUL."; });
 

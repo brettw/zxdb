@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <memory>
 #include <set>
 
@@ -207,6 +208,41 @@ std::string_view StripTemplateArgs(std::string_view leaf) {
   return base;
 }
 
+std::filesystem::path RecordedDwoPath(const DwarfDie& die) {
+  auto context = die.binary().GetUnitContext(die);
+  if (!context)
+    return {};
+  auto name = context.value()->dwo_name();
+  if (!name || name->empty())
+    return {};
+  std::filesystem::path path(*name);
+  if (path.is_relative()) {
+    auto dir = context.value()->compilation_dir();
+    if (!dir || dir->empty())
+      return {};
+    path = std::filesystem::path(*dir) / path;
+  }
+  return path.lexically_normal();
+}
+
+// DWARF 5 section 6.1.1 makes the DIE offset relative to the TU. The signature identifies
+// the unit even when the indexed name belongs to a different DIE than the primary type.
+DwarfDie FindForeignTypeDie(const DwarfBinary& split, const DebugNamesEntry& entry,
+                            const DwarfDie& skeleton) {
+  auto type = split.GetDieForSignature(*entry.foreign_tu_signature, true);
+  if (!type || !type.unit_is_dwo())
+    return {};
+  // A package keeps one encoding per signature. LLDB compares the recorded DWO names.
+  // Require matching paths because different compilation directories can reuse a relative name.
+  if (!split.GetSections().tu_index.empty() || !split.GetSections().cu_index.empty()) {
+    auto path = RecordedDwoPath(type);
+    if (path.empty() || path != RecordedDwoPath(skeleton))
+      return {};
+  }
+  auto die = type.GetUnitRelativeDie(entry.die_unit_offset);
+  return die && die.tag() == entry.tag ? die : DwarfDie();
+}
+
 }  // namespace
 
 ModuleSymbolsImpl::ModuleSymbolsImpl(std::unique_ptr<DwarfBinary> binary,
@@ -322,19 +358,18 @@ std::vector<fxl::RefPtr<Function>> ModuleSymbolsImpl::GetMainFunctions() const {
   if (HasDebugNames()) {
     std::vector<fxl::RefPtr<Function>> result;
     static constexpr DwarfAttr kAttrs[] = {DwarfAttr::kMainSubprogram};
-    DwarfDieDecoder decoder(*binary_, kAttrs);
     auto entries = FindDebugNamesEntries("main");
     for (const auto& entry : entries) {
       if (entry.tag != DwarfTag::kSubprogram) {
         continue;
       }
-      // Skip split DIEs here because the main binary's symbol factory reads only normal sections.
-      DwarfDie die = binary_->GetDieAtOffset(entry.die_ref, false);
-      if (!die || !decoder.Decode(die) ||
-          !decoder.GetBool(DwarfAttr::kMainSubprogram).value_or(false)) {
+      DwarfDie die = ResolveDebugNamesDie(entry);
+      if (!die)
         continue;
-      }
-      auto symbol = GetSymbolFactory()->CreateSymbol(entry.die_ref);
+      DwarfDieDecoder decoder(die.binary(), kAttrs);
+      if (!decoder.Decode(die) || !decoder.GetBool(DwarfAttr::kMainSubprogram).value_or(false))
+        continue;
+      auto symbol = die.binary().GetSymbolFactory()->CreateSymbol(die.ref());
       if (const Function* func = symbol->As<Function>())
         result.emplace_back(RefPtrTo(func));
     }
@@ -376,6 +411,30 @@ std::vector<DebugNamesEntry> ModuleSymbolsImpl::FindDebugNamesPrefixEntries(
   if (const auto* names = GetDebugNames())
     return zxdb::FindDebugNamesPrefixEntries(*names, prefix);
   return {};
+}
+
+DwarfDie ModuleSymbolsImpl::ResolveDebugNamesDie(const DebugNamesEntry& entry) const {
+  // A foreign signature alone cannot identify which copy supplied a secondary DIE's offset.
+  if (!entry.unit_offset)
+    return {};
+
+  auto unit = binary_->GetUnitDieForRef(DwarfDieRef::Main(*entry.unit_offset), false);
+  if (!unit || unit.unit_header().offset != *entry.unit_offset)
+    return {};
+  auto details = details_units_.find(unit.unit_index());
+  if (entry.foreign_tu_signature) {
+    if (details == details_units_.end())
+      return {};
+    return FindForeignTypeDie(*details->second.GetBinary(), entry, unit);
+  }
+  if (details != details_units_.end())
+    unit = details->second.GetUnitDie(DwarfDie::Load::kRootOnly);
+  return unit.GetUnitRelativeDie(entry.die_unit_offset);
+}
+
+LazySymbol ModuleSymbolsImpl::DebugNamesEntryToSymbol(const DebugNamesEntry& entry) const {
+  auto die = ResolveDebugNamesDie(entry);
+  return die ? die.binary().GetSymbolFactory()->MakeLazy(die.ref()) : LazySymbol();
 }
 
 LazySymbol ModuleSymbolsImpl::IndexSymbolRefToSymbol(const IndexNode::SymbolRef& ref) const {
@@ -565,7 +624,7 @@ std::vector<LazySymbol> ModuleSymbolsImpl::FindDebugNamesSymbols(
         entry.tag != DwarfTag::kVariable) {
       continue;
     }
-    LazySymbol lazy_symbol = GetSymbolFactory()->MakeLazy(entry.die_ref);
+    LazySymbol lazy_symbol = DebugNamesEntryToSymbol(entry);
     const Symbol* symbol = lazy_symbol.Get();
     if (!symbol || !IdentifierMatchesSymbol(symbol_to_find, symbol->GetIdentifier())) {
       continue;

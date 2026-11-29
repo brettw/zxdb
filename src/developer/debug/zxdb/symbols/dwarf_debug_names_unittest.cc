@@ -37,7 +37,7 @@ TEST(DwarfDebugNamesTest, LookupBuiltBinary) {
   for (const auto& entry : fn_entries) {
     if (entry.tag == DwarfTag::kSubprogram) {
       found_func = true;
-      LazySymbol lazy = module->GetSymbolFactory()->MakeLazy(entry.die_ref);
+      LazySymbol lazy = module->DebugNamesEntryToSymbol(entry);
       const Symbol* sym = lazy.Get();
       ASSERT_TRUE(sym);
       const Function* func = sym->As<Function>();
@@ -55,7 +55,7 @@ TEST(DwarfDebugNamesTest, LookupBuiltBinary) {
   for (const auto& entry : class_entries) {
     if (entry.tag == DwarfTag::kStructureType || entry.tag == DwarfTag::kClassType) {
       found_class = true;
-      LazySymbol lazy = module->GetSymbolFactory()->MakeLazy(entry.die_ref);
+      LazySymbol lazy = module->DebugNamesEntryToSymbol(entry);
       const Symbol* sym = lazy.Get();
       ASSERT_TRUE(sym);
       EXPECT_EQ(sym->GetAssignedName(), "MyClass");
@@ -71,7 +71,7 @@ TEST(DwarfDebugNamesTest, LookupBuiltBinary) {
   for (const auto& entry : ns_entries) {
     if (entry.tag == DwarfTag::kNamespace) {
       found_ns = true;
-      LazySymbol lazy = module->GetSymbolFactory()->MakeLazy(entry.die_ref);
+      LazySymbol lazy = module->DebugNamesEntryToSymbol(entry);
       const Symbol* sym = lazy.Get();
       ASSERT_TRUE(sym);
       EXPECT_EQ(sym->GetAssignedName(), TestSymbolModule::kMyNamespaceName);
@@ -86,7 +86,7 @@ TEST(DwarfDebugNamesTest, LookupBuiltBinary) {
   for (const auto& entry : var_entries) {
     if (entry.tag == DwarfTag::kVariable) {
       found_var = true;
-      LazySymbol lazy = module->GetSymbolFactory()->MakeLazy(entry.die_ref);
+      LazySymbol lazy = module->DebugNamesEntryToSymbol(entry);
       const Symbol* sym = lazy.Get();
       ASSERT_TRUE(sym);
       const Variable* var = sym->As<Variable>();

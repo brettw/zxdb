@@ -483,6 +483,45 @@ TEST(DwarfBinary, SplitTypeSignatureWithOverlappingOffsets) {
   EXPECT_EQ(split_null, binary.GetDieAtOffset(split_null.ref(), true));
 }
 
+TEST(DwarfBinary, PackageTypeSignatureUsesIndexedContribution) {
+  std::vector<uint8_t> abbrev, info, index;
+  DwarfSectionBuilder abbrevs(abbrev, Endian::kLittle);
+  abbrevs.AbbrevDeclaration(1, static_cast<uint64_t>(DwarfTag::kTypeUnit), true);
+  abbrevs.AbbrevDeclaration(2, static_cast<uint64_t>(DwarfTag::kStructureType), false);
+  abbrevs.EndAbbrevTable();
+  DwarfSectionBuilder units(info, Endian::kLittle);
+  // The primary type follows the 24-byte DWARF32 split TU header and one-byte root DIE.
+  for (uint64_t signature : {1, 1, 2}) {
+    auto unit = units.BeginUnit(
+        {.unit_type = kUnitTypeSplitType, .type_signature = signature, .type_offset = 25});
+    units.Bytes(std::array<uint8_t, 3>{1, 2, 0});
+    units.EndUnit(unit);
+  }
+
+  DwarfSectionBuilder rows(index, Endian::kLittle);
+  for (uint32_t word : {5, 2, 2, 4})  // Version, columns, units, slots.
+    rows.Fixed(word, 4);
+  for (uint64_t hash : {0, 1, 0, 3})
+    rows.Fixed(hash, 8);
+  for (uint32_t word : {0, 1, 0, 2, 1, 3})  // Rows, then INFO/ABBREV column IDs.
+    rows.Fixed(word, 4);
+  for (uint32_t offset : {0, 0, 54, 0})  // Rows select the first and third TUs.
+    rows.Fixed(offset, 4);
+  for (int i = 0; i < 2; ++i) {
+    rows.Fixed(27, 4);
+    rows.Fixed(abbrev.size(), 4);
+  }
+
+  DwarfBinary binary(DwarfSections{.info_dwo = info, .abbrev_dwo = abbrev, .tu_index = index});
+  auto type = binary.GetDieForSignature(1, true);
+  ASSERT_TRUE(type);
+  EXPECT_EQ(25u, type.offset());
+  // Row 2 can supply the third TU's abbreviations by offset, but its hash disagrees.
+  EXPECT_TRUE(binary.GetDieAtOffset(DwarfDieRef::Main(54 + 25), true));
+  EXPECT_FALSE(binary.GetDieForSignature(2, true));
+  EXPECT_FALSE(binary.GetDieForSignature(3, true));
+}
+
 namespace {
 
 class DwarfPackageFixture {

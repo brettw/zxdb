@@ -66,6 +66,8 @@ class ModuleSymbolsImpl final : public ModuleSymbols {
   std::vector<DebugNamesEntry> FindDebugNamesEntries(std::string_view name) const override;
   std::vector<DebugNamesEntry> FindDebugNamesPrefixEntries(std::string_view prefix) const override;
 
+  LazySymbol DebugNamesEntryToSymbol(const DebugNamesEntry& entry) const override;
+
   void SetForceSlowIndex(bool force);
   bool force_slow_index() const;
 
@@ -89,6 +91,8 @@ class ModuleSymbolsImpl final : public ModuleSymbols {
 
   // Returns the loaded split compile unit, or the main unit if no companion is available.
   DwarfUnit GetDetailsUnit(const DwarfUnit& unit) const;
+
+  DwarfDie ResolveDebugNamesDie(const DebugNamesEntry& entry) const;
 
   // Helpers for ResolveInputLocation() for the different types of inputs.
   std::vector<Location> ResolveLineInputLocation(const SymbolContext& symbol_context,

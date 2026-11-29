@@ -372,6 +372,7 @@ DwarfBinary::PackageUnitResult DwarfBinary::ReadPackageUnit(
   using Section = PackageIndex::Section;
   auto id = header.is_type_unit() ? header.type_signature : header.dwo_id;
   auto row = id ? index.FindByHash(*id) : std::nullopt;
+  bool matched_by_hash = row.has_value();
   if (!row)
     row = index.FindByOffset(header.offset);
   if (!row)
@@ -391,6 +392,7 @@ DwarfBinary::PackageUnitResult DwarfBinary::ReadPackageUnit(
     return Err("Invalid DWARF package abbreviation contribution.");
 
   return std::optional(PackageUnit{
+      .matched_by_hash = matched_by_hash,
       .abbrev = {abbrev_bytes.first(abbrev->offset + abbrev->size),
                  abbrev->offset + header.abbrev_offset},
       .contributions = {index.GetContribution(*row, Section::kStrOffsets),
@@ -620,20 +622,23 @@ void DwarfBinary::EnsureSignatureMap() const {
     return;
 
   auto& maps = signature_to_die_.emplace();
-  auto add_units = [](SignatureMap& map, const UnitList& units, UnitSection section) {
-    for (const UnitHeader& unit : units) {
-      if (unit.type_signature) {
-        uint64_t offset = unit.offset + *unit.type_offset;
-        map[*unit.type_signature] =
-            section == UnitSection::kInfo ? DwarfDieRef::Main(offset) : DwarfDieRef::Type(offset);
+  for (bool is_dwo : {false, true}) {
+    uint32_t count = is_dwo ? GetDWOUnitCount() : GetNormalUnitCount();
+    for (uint32_t i = 0; i < count; ++i) {
+      UnitIndex index(is_dwo, i);
+      const auto& header = GetUnitHeader(index)->header;
+      if (!header.type_signature)
+        continue;
+      // For a package, use the TU contribution selected by signature at load time.
+      // A row found only by section offset can serve direct DIE reads.
+      if (is_dwo && !sections_.tu_index.empty()) {
+        const auto& row = package_units_[i];
+        if (!row || !row.value() || !row.value()->matched_by_hash)
+          continue;
       }
+      maps[is_dwo][*header.type_signature] = GetUnitRef(index, header.offset + *header.type_offset);
     }
-  };
-
-  add_units(maps[false], info_units_, UnitSection::kInfo);
-  add_units(maps[false], types_units_, UnitSection::kTypes);
-  add_units(maps[true], info_dwo_units_, UnitSection::kInfo);
-  add_units(maps[true], types_dwo_units_, UnitSection::kTypes);
+  }
 }
 
 DwarfDieRef DwarfBinary::FindSignature(uint64_t signature, bool is_dwo) const {

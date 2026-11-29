@@ -177,6 +177,9 @@ class ModuleSymbols : public fxl::RefCountedThreadSafe<ModuleSymbols> {
     return {};
   }
 
+  // Resolves a name index entry with the symbol factory of the file that owns its DIE.
+  virtual LazySymbol DebugNamesEntryToSymbol(const DebugNamesEntry& entry) const { return {}; }
+
   // Returns the 64-bit value from the .debug_addr section.
   //
   // The addr_base is an attribute on the compilation unit. This is the byte offset of the address

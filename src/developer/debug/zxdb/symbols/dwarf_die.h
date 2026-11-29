@@ -41,6 +41,10 @@ class DwarfDie {
   explicit operator bool() const { return is_valid(); }
   bool operator==(const DwarfDie& other) const;
 
+  const DwarfBinary& binary() const {
+    FX_DCHECK(is_valid());
+    return *table_->binary;
+  }
   bool belongs_to(const DwarfBinary& binary) const { return table_ && table_->binary == &binary; }
   UnitIndex unit_index() const {
     FX_DCHECK(is_valid());
