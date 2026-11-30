@@ -4,234 +4,116 @@
 
 #include "src/developer/debug/zxdb/client/elf_memory_region.h"
 
-#include <zstd.h>
+#include <fcntl.h>
 
-#include <vector>
+#include <algorithm>
 
-#include "lib/syslog/cpp/macros.h"
-#include "src/developer/debug/shared/largest_less_or_equal.h"
+#include "src/developer/debug/zxdb/client/file_memory_region.h"
 #include "src/developer/debug/zxdb/common/checked_math.h"
-#include "src/developer/debug/zxdb/common/err.h"
-#include "src/lib/fxl/strings/string_printf.h"
-#include "src/lib/unwinder/error.h"
+#include "src/lib/elflib/elflib.h"
+#include "src/lib/elflib/mapped_file.h"
 
 namespace zxdb {
 
-namespace {
-unwinder::Error ReadFromData(const std::vector<uint8_t>& data, uint64_t offset, uint64_t size,
-                             void* dst) {
-  auto read_end = CheckedAdd(offset, size);
-  if (!read_end || *read_end > data.size()) {
-    return unwinder::Error("Read out of bounds.");
+ElfMemoryRegion::ElfMemoryRegion(uint64_t load_address, const std::string& path)
+    : load_address_(load_address) {
+  auto fd = std::make_shared<fbl::unique_fd>(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+  if (!fd->is_valid())
+    return;
+  // Parse the same inode that later preads will use, even if the path is replaced.
+  auto mapping = elflib::MappedFile::Open(fd->get());
+  if (mapping.is_error())
+    return;
+  auto elf = elflib::ElfLib::Create(mapping.value());
+  if (!elf)
+    return;
+  fd_ = std::move(fd);
+  file_size_ = mapping.value()->bytes().size();
+  segment_headers_ = elf->GetSegmentHeaders();
+  const auto& ehdr = *elf->GetEhdr();
+  const auto& sections = elf->GetSectionHeaders();
+  AddressRanges::RangeVector raw;
+  auto add_raw = [&](uint64_t offset, uint64_t size) {
+    if (auto end = CheckedAdd(offset, size); end && size)
+      raw.emplace_back(offset, *end);
+  };
+  add_raw(0, ehdr.e_ehsize);
+  add_raw(ehdr.e_phoff, segment_headers_.size() * ehdr.e_phentsize);
+  add_raw(ehdr.e_shoff, sections.size() * ehdr.e_shentsize);
+  for (const auto& segment : segment_headers_)
+    add_raw(segment.p_offset, segment.p_filesz);
+  for (size_t i = 0; i < sections.size(); ++i) {
+    const auto& hdr = sections[i];
+    if (hdr.sh_type == SHT_NULL || hdr.sh_type == SHT_NOBITS)
+      continue;
+    if (!(hdr.sh_flags & SHF_COMPRESSED)) {
+      add_raw(hdr.sh_offset, hdr.sh_size);
+      continue;
+    }
+    auto end = CheckedAdd(hdr.sh_offset, hdr.sh_size);
+    if (!end)
+      continue;
+    auto& section = compressed_.emplace_back();
+    section.name = elf->GetSectionName(i);
+    section.file_range = AddressRange(hdr.sh_offset, *end);
+    // .eh_frame can encode addresses relative to the linked position of each field.
+    auto begin =
+        CheckedAdd(load_address, section.name == ".eh_frame" ? hdr.sh_addr : hdr.sh_offset);
+    section.begin = begin.value_or(0);
+    auto data = elf->ReadCompressedSection(hdr);
+    if (begin && data.is_ok() && CheckedAdd(*begin, data->size()))
+      section.bytes = std::move(data).value();
   }
-
-  memcpy(dst, data.data() + offset, size);
-  return unwinder::Success();
+  raw_ranges_ = AddressRanges(AddressRanges::kNonCanonical, std::move(raw));
 }
-}  // namespace
 
-unwinder::Error ElfMemoryRegion::ReadFromOffset(uint64_t offset, uint64_t size, void* dst) {
-  if (!file_) {
-    return unwinder::Error("File not open!");
-  }
-
-  if (fseek(file_.get(), static_cast<int64_t>(offset), SEEK_SET) == -1) {
-    return unwinder::Error(fxl::StringPrintf("fseek failed: %s", strerror(errno)));
-  }
-
-  if (fread(dst, 1, size, file_.get()) != size) {
-    return unwinder::Error("short read!");
-  }
-
-  return unwinder::Success();
+std::optional<unwinder::Memory::Section> ElfMemoryRegion::GetDecompressedSection(
+    std::string_view name) {
+  auto it = std::ranges::find(compressed_, name, &CompressedSection::name);
+  if (it == compressed_.end())
+    return std::nullopt;
+  return Section{&*it, it->begin, it->begin + it->bytes.size()};
 }
 
-Err ElfMemoryRegion::DecompressSection(const Elf64_Shdr& hdr) {
-  auto section_data = elflib_->GetSectionData(&hdr);
+unwinder::Error ElfMemoryRegion::CompressedSection::ReadBytes(uint64_t addr, uint64_t size,
+                                                              void* dst) {
+  if (addr < begin)
+    return unwinder::Error("Read before section.");
+  return ReadFromOffset(addr - begin, size, dst);
+}
 
-  if (section_data.size == 0 || section_data.ptr == nullptr) {
-    return Err("Section data not found");
-  }
-
-  bool is_32bit = elflib_->GetEhdr()->e_ident[EI_CLASS] == ELFCLASS32;
-
-  Elf64_Chdr compressed_section_header;
-  if (is_32bit) {
-    // Upcast from a 32 bit header to a 64 bit.
-    Elf32_Chdr compressed_header32;
-    memcpy(&compressed_header32, section_data.ptr, sizeof(compressed_header32));
-
-    compressed_section_header.ch_type = compressed_header32.ch_type;
-    compressed_section_header.ch_size = compressed_header32.ch_size;
-    compressed_section_header.ch_addralign = compressed_header32.ch_addralign;
-  } else {
-    memcpy(&compressed_section_header, section_data.ptr, sizeof(compressed_section_header));
-  }
-
-  if (compressed_section_header.ch_type != ELFCOMPRESS_ZSTD) {
-    return Err("Only zstd compression is supported for this file. Got %d.",
-               compressed_section_header.ch_type);
-  }
-
-  std::vector<uint8_t> data;
-  data.resize(compressed_section_header.ch_size);
-  auto dec = ZSTD_decompress(data.data(), data.size(),
-                             section_data.ptr + sizeof(compressed_section_header),
-                             section_data.size - sizeof(compressed_section_header));
-
-  if (ZSTD_isError(dec)) {
-    return Err("%s", ZSTD_getErrorName(dec));
-  }
-
-  decompressed_sections_[hdr.sh_offset] = std::move(data);
-
-  return Err();
+unwinder::Error ElfMemoryRegion::CompressedSection::ReadFromOffset(uint64_t offset, uint64_t size,
+                                                                   void* dst) const {
+  if (offset > bytes.size() || size > bytes.size() - offset)
+    return unwinder::Error("Read outside decompressed section.");
+  if (size)
+    memcpy(dst, bytes.data() + offset, size);
+  return unwinder::Success();
 }
 
 unwinder::Error ElfMemoryRegion::ReadBytes(uint64_t addr, uint64_t size, void* dst) {
-  if (addr < load_address_ || !CheckedAdd(addr, size)) {
-    return unwinder::Error("out of boundary");
-  }
-
-  size_t offset = addr - load_address_;
-
-  // Reading anything from the ELF header or any of the section headers is never compressed.
-  if (offset < sizeof(Elf64_Ehdr) || offset >= elflib_->GetEhdr()->e_shoff) {
-    // Just reading from the non-compressed headers.
-    return ReadFromOffset(offset, size, dst);
-  }
-
-  // Read from any program segments, which are not compressed.
-  for (auto& phdr : elflib_->GetSegmentHeaders()) {
-    if (phdr.p_offset <= offset && phdr.p_offset + phdr.p_filesz > offset) {
-      return ReadFromOffset(offset, size, dst);
+  if (!fd_ || addr < load_address_ || !CheckedAdd(addr, size))
+    return unwinder::Error("Invalid file address.");
+  uint64_t offset = addr - load_address_;
+  if (!raw_ranges_.InRange(offset)) {
+    // File-offset reads can continue into the next compressed section's disk range.
+    // A named section view disambiguates overlapping ranges for the unwinder.
+    if (last_section_) {
+      const auto& last = compressed_[*last_section_];
+      if (offset >= last.file_range.begin() && offset - last.file_range.begin() < last.bytes.size())
+        return last.ReadFromOffset(offset - last.file_range.begin(), size, dst);
     }
-  }
-
-  // We need some non-allocated section data. We need to first check if we already have some
-  // decompressed data that spans this range, since the real "span" of a compressed section will be
-  // larger than if we just looked at the section header data.
-  //
-  // For example, consider we have a compressed section that reports like the following:
-  // Section Headers:
-  //   [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
-  //   [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
-  //   [ 1] .note.gnu.build-id NOTE           0000000000000238 000238 000024 00   A  0   0  4
-  //   [ 2] .dynsym           DYNSYM          0000000000000260 000260 000210 18   A  5   1  8
-  //   [ 3] .gnu.hash         GNU_HASH        0000000000000470 000470 00008c 00   A  2   0  8
-  //   [ 4] .dynamic          DYNAMIC         0000000000000500 000500 0000e0 10   A  5   0  8
-  //   [ 5] .dynstr           STRTAB          00000000000005e0 0005e0 0001e5 00   A  0   0  1
-  //   [ 6] .rel.plt          REL             00000000000007c8 0007c8 000030 10  AI  2  12  8
-  //   [ 7] .rodata           PROGBITS        0000000000000800 000800 000065 00 AMS  0   0 16
-  //   [ 8] .eh_frame_hdr     PROGBITS        0000000000000868 000868 0000f4 00   A  0   0  4
-  //   [ 9] .eh_frame         PROGBITS        0000000000000960 000960 0002c4 00   A  0   0  8
-  //   [10] .text             PROGBITS        0000000000001000 001000 000516 00  AX  0   0 32
-  //   [11] .plt              PROGBITS        0000000000001520 001520 000040 00  AX  0   0 16
-  //   [12] .got.plt          PROGBITS        0000000000002000 002000 000030 00  WA  0   0  8
-  //   [13] .relro_padding    NOBITS          0000000000002030 002030 000fd0 00  WA  0   0  1
-  //   [14] .debug_abbrev     PROGBITS        0000000000000000 002030 000273 00   C  0   0  1
-  //   [15] .debug_info       PROGBITS        0000000000000000 0022a3 0004d3 00   C  0   0  1
-  //   [16] .debug_rnglists   PROGBITS        0000000000000000 002776 000089 00   C  0   0  1
-  //   ...
-  //
-  // The size reported by readelf is the size of the _compressed_ section, and the first several
-  // bytes of the compressed data section correspond to a compression header, which tells us the
-  // compression scheme and expected size of the decompressed data.
-  //
-  // Suppose a user of this class requests a read from offset 0x2780 into this file. If we just
-  // look at the section offsets and sizes from the header information, we'll end up reading from
-  // the .debug_rnglists section, even though that could _also_ be spanning the decompressed range
-  // of the .debug_info section as well. In this case this class will return the decompressed data
-  // spanning the requested span.
-  //
-  // There is additional ambiguity, suppose a user requests to read an address within the compressed
-  // .debug_abbrev section, which is appropriately decompressed. The new decompressed size of that
-  // section will overlap with the also compressed .debug_info section. If a user requests a read at
-  // offset 0x22a3 now, do we return data from the decompressed debug_abbrev section or do we
-  // decompress the .debug_info section and return that data?
-  //
-  // For now, the users of this class (//src/lib/unwinder namely) are typically just looking for
-  // .debug_frame and/or .eh_frame, which avoids this issue, so it's not required to solve right
-  // now. If in the future this class is needed for additional use cases spanning multiple
-  // compressed sections this will need to be solved.
-
-  auto found = debug::LargestLessOrEqual(
-      decompressed_sections_.begin(), decompressed_sections_.end(), offset,
-      [](const decltype(decompressed_sections_)::value_type& v, uint64_t a) { return v.first < a; },
-      [](const decltype(decompressed_sections_)::value_type& v, uint64_t a) {
-        return v.first == a;
-      });
-
-  const Elf64_Shdr* section_header = nullptr;
-  auto headers = elflib_->GetSectionHeaders();
-
-  for (const auto& shdr : headers) {
-    if (shdr.sh_type & SHT_NOBITS) {
-      // Skip NOBITS sections.
-      continue;
-    }
-
-    if (shdr.sh_offset <= offset && shdr.sh_offset + shdr.sh_size > offset) {
-      if ((shdr.sh_flags & SHF_COMPRESSED) != 0) {
-        // The data we need is in a compressed section.
-        section_header = &shdr;
-        break;
+    for (size_t i = 0; i < compressed_.size(); ++i) {
+      const auto& section = compressed_[i];
+      if (section.file_range.InRange(offset)) {
+        last_section_ = i;
+        return section.ReadFromOffset(offset - section.file_range.begin(), size, dst);
       }
-
-      // A non-compressed section here will always be the best choice, read from it directly.
-      return ReadFromOffset(offset, size, dst);
     }
   }
-
-  if (found != decompressed_sections_.end()) {
-    // Check to see if the offset of the closest section found above matches the offset of the
-    // section we found from the decompressed data.
-    if (section_header != nullptr && found->first != section_header->sh_offset) {
-      // These refer to two different sections. The decompressed data will be larger than the
-      // section size reported in the corresponding section header. If the requested read falls
-      // within the decompressed data then we will read from that. We already know that the
-      // decompressed section offset is less than the offset passed to us from the user from
-      // LargestLessOrEqual above so we don't need to check that here.
-      auto section_end = CheckedAdd(found->first, found->second.size());
-      auto read_end = CheckedAdd(offset, size);
-      if (section_end && read_end && *read_end <= *section_end) {
-        return ReadFromData(found->second, offset - found->first, size, dst);
-      }
-      // else fall through to decompress the section corresponding to |section_header|.
-    } else {
-      // The cached section and the section_header match, so we can simply do the read.
-      return ReadFromData(found->second, offset - found->first, size, dst);
-    }
-  }
-
-  // If we don't have a section header that claims to contain the address/offset the user requested,
-  // then we're done.
-  if (section_header == nullptr) {
-    return unwinder::Error("Section not found.");
-  }
-
-  // Need to decompress and load this section, then perform the read from the decompressed bytes.
-  if (auto err = DecompressSection(*section_header); err.has_error()) {
-    return ErrToUnwinderError(err);
-  }
-
-  // Try again, we should now have the decompressed data.
-  found = debug::LargestLessOrEqual(
-      decompressed_sections_.begin(), decompressed_sections_.end(), offset,
-      [](const decltype(decompressed_sections_)::value_type& v, uint64_t a) { return v.first < a; },
-      [](const decltype(decompressed_sections_)::value_type& v, uint64_t a) {
-        return v.first == a;
-      });
-
-  if (found == decompressed_sections_.end()) {
-    return unwinder::Error("Section not found.");
-  }
-
-  // Users who expect to be reading from an ELF file directly (i.e. without regard to compressed
-  // sections) will pass us an absolute offset into the file, which will include the section offset.
-  // We no longer need that since we have the raw section data and want to return the data at the
-  // section relative offset, which is common in various DWARF data encoding schemes.
-  return ReadFromData(found->second, offset - found->first, size, dst);
+  if (offset > file_size_ || size > file_size_ - offset)
+    return unwinder::Error("Read outside file.");
+  return ReadFileRange(fd_->get(), offset, size, dst);
 }
 
 }  // namespace zxdb

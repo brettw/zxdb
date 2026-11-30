@@ -194,8 +194,8 @@ Callers and implementations must preserve these invariants:
   name and package index parsers read section bytes from `DwarfSections`.
   `DwarfBinary` populates the views from little-endian ELF32 and ELF64.
   The binary keeps the read-only file mapping and decompressed buffers alive
-  through `elflib`. The loader logs and skips unreadable sections.
-  It supports zlib and zstd with `SHF_COMPRESSED`, as
+  through `elflib`. Other readers of the same file share the mapping. The loader
+  logs and skips unreadable sections. It supports zlib and zstd with `SHF_COMPRESSED`, as
   LLDB's `ObjectFileELF` does. Legacy GNU `.zdebug_*` names participate in
   duplicate detection only.
   `UnitContext` reads root DIE metadata for string offsets, indexed addresses,

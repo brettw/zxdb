@@ -4,14 +4,20 @@
 
 #include "src/lib/elflib/elflib.h"
 
+#include <sys/stat.h>
 #include <zlib.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <thread>
 
 #include <gtest/gtest.h>
 
 #include "src/lib/elflib/elflib_test_support.h"
+#include "src/lib/elflib/mapped_file.h"
+#include "src/lib/files/file.h"
 #include "src/lib/files/scoped_temp_dir.h"
 
 namespace elflib {
@@ -140,6 +146,86 @@ TEST(ElfLib, ReadSectionCompressionErrors) {
   auto bad_size = reader->ReadSection(2);
   ASSERT_TRUE(bad_size.is_error());
   EXPECT_STREQ("decompressed size differs from the section header size", bad_size.error_value());
+}
+
+TEST(MappedFile, ShareUntilLastReaderCloses) {
+  files::ScopedTempDir dir;
+  std::string path;
+  ASSERT_TRUE(dir.NewTempFileWithData(test::MakeElf({{".sample", kPayload}}), &path));
+  auto alias = std::filesystem::path(dir.path()) / "alias";
+  std::filesystem::create_hard_link(path, alias);
+
+  std::weak_ptr<const MappedFile> previous;
+  {
+    std::unique_ptr<ElfLib> reader;
+    std::thread worker([&] { reader = ElfLib::Create(path); });
+    auto file = MappedFile::Open(alias);
+    worker.join();
+    ASSERT_TRUE(reader);
+    ASSERT_TRUE(file.is_ok());
+    ASSERT_EQ(file.value(), reader->mapped_file());
+    previous = file.value();
+    file.value().reset();
+
+    auto section = reader->ReadSection(1);
+    ASSERT_TRUE(section.is_ok());
+    EXPECT_EQ(section.value().data(), reader->mapped_file()->bytes().data() + sizeof(Elf64_Ehdr));
+    EXPECT_TRUE(std::ranges::equal(kPayload, section.value()));
+  }
+  EXPECT_TRUE(previous.expired());
+  auto reopened = MappedFile::Open(path);
+  ASSERT_TRUE(reopened.is_ok());
+  EXPECT_TRUE(previous.owner_before(reopened.value()) || reopened.value().owner_before(previous));
+}
+
+TEST(MappedFile, RewriteInPlace) {
+  files::ScopedTempDir dir;
+  std::string path;
+  ASSERT_TRUE(dir.NewTempFileWithData("A", &path));
+  struct stat before;
+  ASSERT_EQ(0, stat(path.c_str(), &before));
+  auto old = MappedFile::Open(path);
+  ASSERT_TRUE(old.is_ok());
+
+  auto mtime = std::filesystem::last_write_time(path) + std::chrono::seconds(1);
+  ASSERT_TRUE(files::WriteFile(path, "AB"));
+  std::filesystem::last_write_time(path, mtime);
+  struct stat after;
+  ASSERT_EQ(0, stat(path.c_str(), &after));
+  ASSERT_EQ(before.st_dev, after.st_dev);
+  ASSERT_EQ(before.st_ino, after.st_ino);
+
+  auto current = MappedFile::Open(path);
+  ASSERT_TRUE(current.is_ok());
+  EXPECT_NE(old.value()->bytes().data(), current.value()->bytes().data());
+  ASSERT_EQ(2u, current.value()->bytes().size());
+  EXPECT_EQ('B', current.value()->bytes().back());
+  ASSERT_EQ(1u, old.value()->bytes().size());
+  EXPECT_EQ('A', old.value()->bytes().front());
+
+  // Keep the inode and modification time so only the file size distinguishes the mapping.
+  std::filesystem::resize_file(path, 1);
+  std::filesystem::last_write_time(path, mtime);
+  auto shorter = MappedFile::Open(path);
+  ASSERT_TRUE(shorter.is_ok());
+  EXPECT_NE(current.value(), shorter.value());
+  ASSERT_EQ(1u, shorter.value()->bytes().size());
+  EXPECT_EQ('A', shorter.value()->bytes().front());
+}
+
+TEST(MappedFile, ReplacementAtSamePath) {
+  files::ScopedTempDir dir;
+  std::string path, replacement;
+  ASSERT_TRUE(dir.NewTempFileWithData("A", &path));
+  ASSERT_TRUE(dir.NewTempFileWithData("B", &replacement));
+  auto old = MappedFile::Open(path);
+  ASSERT_TRUE(old.is_ok());
+  std::filesystem::rename(replacement, path);
+  auto current = MappedFile::Open(path);
+  ASSERT_TRUE(current.is_ok());
+  EXPECT_NE(old.value(), current.value());
+  EXPECT_EQ('A', old.value()->bytes().front());
+  EXPECT_EQ('B', current.value()->bytes().front());
 }
 
 TEST(ElfLib, MappedLoaderRejectsNonNativeByteOrder) {

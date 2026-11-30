@@ -5,9 +5,11 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_CLIENT_ELF_MEMORY_REGION_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_CLIENT_ELF_MEMORY_REGION_H_
 
-#include "gtest/gtest_prod.h"
-#include "src/developer/debug/zxdb/common/err.h"
-#include "src/lib/elflib/elflib.h"
+#include <elf.h>
+
+#include <fbl/unique_fd.h>
+
+#include "src/developer/debug/zxdb/common/address_ranges.h"
 #include "src/lib/unwinder/memory.h"
 
 namespace zxdb {
@@ -15,37 +17,31 @@ namespace zxdb {
 // Memory region backed by an ELF file on disk, which may contain compressed debug sections.
 class ElfMemoryRegion : public unwinder::Memory {
  public:
-  ElfMemoryRegion(uint64_t load_address, const std::string& path)
-      : load_address_(load_address),
-        file_(fopen(path.c_str(), "rb"), fclose),
-        elflib_(
-            elflib::ElfLib::Create(file_.get(), elflib::ElfLib::Ownership::kDontTakeOwnership)) {}
+  ElfMemoryRegion(uint64_t load_address, const std::string& path);
 
-  // unwinder::Memory implementation.
+  const std::vector<Elf64_Phdr>& segment_headers() const { return segment_headers_; }
+  const std::shared_ptr<const fbl::unique_fd>& fd() const { return fd_; }
+
   unwinder::Error ReadBytes(uint64_t addr, uint64_t size, void* dst) override;
+  std::optional<Section> GetDecompressedSection(std::string_view name) override;
 
  private:
-  // For access to |decompressed_sections_|.
-  FRIEND_TEST(ElfMemoryRegion, CompressedAccess);
-
-  // Performs a simple read at the given file offset. This is to read all of the non-compressed
-  // metadata in an ELF file.
-  unwinder::Error ReadFromOffset(uint64_t offset, uint64_t size, void* dst);
-
-  // Decompresses the section data corresponding to the given header and index and stores the
-  // decompressed data in |decompressed_sections_|.
-  Err DecompressSection(const Elf64_Shdr& hdr);
+  struct CompressedSection : unwinder::Memory {
+    std::string name;
+    AddressRange file_range;
+    uint64_t begin;
+    std::vector<uint8_t> bytes;
+    unwinder::Error ReadBytes(uint64_t addr, uint64_t size, void* dst) override;
+    unwinder::Error ReadFromOffset(uint64_t offset, uint64_t size, void* dst) const;
+  };
 
   uint64_t load_address_;
-
-  // Decompressed debug_info sections, indexed by offsets in the elf file, not load offsets.
-  std::map<uint64_t, std::vector<uint8_t>> decompressed_sections_;
-
-  std::unique_ptr<FILE, decltype(&fclose)> file_;
-
-  // The unwinder reads by file offset. Use elflib to locate sections and read their raw bytes
-  // so compressed sections can be decompressed and cached at their file offsets.
-  std::unique_ptr<elflib::ElfLib> elflib_ = nullptr;
+  std::shared_ptr<const fbl::unique_fd> fd_;
+  uint64_t file_size_ = 0;
+  std::vector<Elf64_Phdr> segment_headers_;
+  AddressRanges raw_ranges_;
+  std::vector<CompressedSection> compressed_;
+  std::optional<size_t> last_section_;
 };
 
 }  // namespace zxdb

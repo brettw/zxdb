@@ -63,7 +63,9 @@ class CfiModule {
   explicit CfiModule(const LoadedElfModule& loaded_elf_module)
       : loaded_elf_module_(loaded_elf_module),
         binary_elf_(loaded_elf_module.binary_memory()),
-        debug_info_elf_(loaded_elf_module.debug_info_memory()) {}
+        debug_info_elf_(loaded_elf_module.debug_info_memory()
+                            ? loaded_elf_module.debug_info_memory()
+                            : binary_elf_) {}
 
   // DWARF Common Information Entry.
   struct DwarfCie {
@@ -116,14 +118,12 @@ class CfiModule {
   [[nodiscard]] Error DecodeCie(UnwindTableSectionType type, Memory* elf, uint64_t cie_ptr,
                                 DwarfCie& cie) const;
 
-  // Inputs. Use const to prevent accidental modification.
+  // The selected frame section can have its own decompressed memory.
   const LoadedElfModule& loaded_elf_module_;
   Memory* const binary_elf_;
-  Memory* const debug_info_elf_;
+  Memory* debug_info_elf_;
 
-  // Marks the beginning of the eh_frame section within some segment of the loaded program. Requires
-  // section info to not be stripped from the binary.
-  uint64_t eh_frame_begin_ = 0;
+  std::optional<Memory::Section> eh_frame_;
 
   // .eh_frame_hdr binary search table info.
   uint64_t eh_frame_hdr_ptr_ = 0;

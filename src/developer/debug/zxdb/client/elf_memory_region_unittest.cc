@@ -15,6 +15,7 @@
 
 #include "src/developer/debug/zxdb/common/host_util.h"
 #include "src/lib/elflib/elflib.h"
+#include "src/lib/unwinder/cfi_module.h"
 
 namespace zxdb {
 
@@ -68,70 +69,97 @@ TEST(ElfMemoryRegion, RandomAccess) {
   EXPECT_EQ(memcmp(ehdr, &ehdr_read, sizeof(ehdr_read)), 0);
 }
 
-}  // namespace
+TEST(ElfMemoryRegion, RawFileBounds) {
+  constexpr uint64_t kBase = 0x1000;
+  ElfMemoryRegion region(kBase, GetTestElfFile());
+  uint64_t end = kBase + std::filesystem::file_size(GetTestElfFile());
 
-TEST(ElfMemoryRegion, CompressedAccess) {
-  constexpr uint64_t kLoadAddress = 0xdeadbeef;
-
-  auto elflib = elflib::ElfLib::Create(GetTestElfFile());
-  ElfMemoryRegion elf_memory_region(kLoadAddress, GetTestElfFile());
-
-  std::optional<Elf64_Shdr> debug_info_section_header = std::nullopt;
-  auto data = elflib->GetSectionData(".shstrtab");
-  for (const auto& shdr : elflib->GetSectionHeaders()) {
-    constexpr char kDebugInfoSectionName[] = ".debug_info";
-
-    const char* section_name = reinterpret_cast<const char*>(&data.ptr[shdr.sh_name]);
-    if (strncmp(section_name, kDebugInfoSectionName, strlen(kDebugInfoSectionName)) == 0) {
-      debug_info_section_header = shdr;
-      break;
-    }
-  }
-
-  ASSERT_NE(debug_info_section_header, std::nullopt);
-
-  // The debug_info section should be compressed.
-  ASSERT_NE(debug_info_section_header->sh_flags & SHF_COMPRESSED, 0u);
-
-  auto debug_info_offset = debug_info_section_header->sh_offset;
-
-  // Requesting a read at the offset into the file should trigger the debug_info section to be
-  // decompressed by the ElfMemoryRegion reader.
-  constexpr size_t kBufferSize = 128;
-  uint8_t buf[kBufferSize];  // Contents don't matter.
-  auto err = elf_memory_region.ReadBytes(kLoadAddress + debug_info_offset, kBufferSize, buf);
-  ASSERT_TRUE(err.ok()) << err.msg();
-
-  // There should be exactly one decompressed section (.debug_info).
-  EXPECT_EQ(elf_memory_region.decompressed_sections_.size(), 1u);
-
-  // The whole section should be decompressed and loaded into the objects cache, the decompressed
-  // section should be larger than what the ELF file section size is, since that's the compressed
-  // size.
-  EXPECT_GT(elf_memory_region.decompressed_sections_.begin()->second.size(),
-            debug_info_section_header->sh_size);
-
-  // The compressed section header will report the exact decompressed size.
-  Elf64_Chdr compressed_header;
-  auto debug_info_memory = elflib->GetSectionData(".debug_info");
-  memcpy(&compressed_header, debug_info_memory.ptr, sizeof(compressed_header));
-
-  EXPECT_EQ(compressed_header.ch_size,
-            elf_memory_region.decompressed_sections_.begin()->second.size());
-
-  // The purpose of this test isn't to validate the debug_info, that can be evaluated elsewhere, but
-  // we should at least make sure that the first few bytes of the decompressed data is not the same
-  // as the compressed header.
-  EXPECT_NE(
-      memcmp(reinterpret_cast<Elf64_Chdr*>(buf), &compressed_header, sizeof(compressed_header)), 0);
-
-  // Because the decompressed section is larger than the section size reported by the section
-  // header, we need to make sure that we can read from the end of the decompressed section, which
-  // would appear like it belongs to the next section if it is simply compared against the section
-  // size as reported by the header.
+  uint8_t byte = 0;
+  ElfMemoryRegion missing(kBase, "");
+  EXPECT_TRUE(missing.Read(kBase, byte).has_err());
+  ASSERT_TRUE(region.Read(kBase + EI_CLASS, byte).ok());
+  EXPECT_EQ(ELFCLASS64, byte);
+  EXPECT_TRUE(region.Read(end - 1, byte).ok());
+  EXPECT_TRUE(region.ReadBytes(end, 0, &byte).ok());
+  uint8_t canary[] = {0xaa, 0xbb};
+  EXPECT_TRUE(region.Read(end, byte).has_err());
+  EXPECT_TRUE(region.Read(end - 1, canary).has_err());
+  EXPECT_TRUE(region.Read(end + 1, byte).has_err());
+  EXPECT_EQ(0xaa, canary[0]);
+  EXPECT_EQ(0xbb, canary[1]);
 }
 
-namespace {
+TEST(ElfMemoryRegion, CompressedAccess) {
+  const auto zstd = GetTestElfFile();
+  for (const auto& path : {zstd, zstd.parent_path() / "elf_sections/symbols.debug"}) {
+    SCOPED_TRACE(path.string());
+    auto reader = elflib::ElfLib::Create(path);
+    ASSERT_TRUE(reader);
+    auto section = reader->FindSection(".debug_info");
+    ASSERT_TRUE(section);
+    const auto& header = reader->GetSectionHeaders()[*section];
+    ASSERT_NE(0u, header.sh_flags & SHF_COMPRESSED);
+    const uint64_t start = header.sh_offset;
+    ElfMemoryRegion region(0, path);
+
+    // readelf -wi shows a DWARF 5 compile unit with 8-byte addresses in both fixtures.
+    // These fields follow the four-byte unit length.
+    uint8_t fields[4];
+    ASSERT_TRUE(region.Read(start + 4, fields).ok());
+    EXPECT_EQ(0, memcmp(fields, "\x05\x00\x01\x08", sizeof(fields)));
+
+    // The expanded .debug_info overlaps the on-disk start of .debug_abbrev in both fixtures.
+    auto abbrev = reader->FindSection(".debug_abbrev");
+    ASSERT_TRUE(abbrev);
+    uint64_t overlap = reader->GetSectionHeaders()[*abbrev].sh_offset;
+    auto info = reader->ReadSection(*section);
+    ASSERT_TRUE(info.is_ok());
+    ASSERT_GE(overlap, start + header.sh_size);
+    ASSERT_LE(overlap - start + sizeof(fields), info.value().size());
+    ASSERT_TRUE(region.Read(overlap, fields).ok());
+    EXPECT_EQ(0, memcmp(fields, info.value().data() + (overlap - start), sizeof(fields)));
+  }
+}
+
+TEST(ElfMemoryRegion, UnwindLastCompressedFrame) {
+  constexpr uint64_t kBase = 0x10000;
+  for (const char* name :
+       {"unwind-zlib.so", "unwind-zstd.so", "unwind-eh-zlib.so", "unwind-eh-zstd.so"}) {
+    SCOPED_TRACE(name);
+    auto path = GetTestElfFile().parent_path() / "elf_sections" / name;
+    auto elf = elflib::ElfLib::Create(path);
+    ASSERT_TRUE(elf);
+    bool eh = std::string_view(name).starts_with("unwind-eh-");
+    auto section = elf->FindSection(eh ? ".eh_frame" : ".debug_frame");
+    ASSERT_TRUE(section);
+    const auto& header = elf->GetSectionHeaders()[*section];
+    ASSERT_NE(0u, header.sh_flags & SHF_COMPRESSED);
+    // readelf -wf gives the section-relative offset of the final FDE.
+    ASSERT_LT(header.sh_size, eh ? 0x960u : 0xc78u);
+    auto function = elf->GetSymbol("last_function");
+    ASSERT_TRUE(function);
+
+    ElfMemoryRegion region(kBase, path);
+    // The companion binary has the same code addresses and no .debug_frame.
+    ElfMemoryRegion binary(kBase, path.parent_path() / "unwind-eh.so");
+    unwinder::LoadedElfModule module({kBase, eh ? &region : &binary, eh ? nullptr : &region,
+                                      unwinder::Module::AddressMode::kFile});
+    ASSERT_TRUE(module.Load().is_ok());
+    auto cfi = unwinder::CfiModule::FromLoadedElfModule(module);
+    ASSERT_TRUE(cfi.is_ok()) << cfi.error_value().msg();
+
+    uint64_t return_address = 0x12345678;
+    unwinder::LocalMemory stack;
+    unwinder::Registers current(unwinder::Registers::Arch::kX64), next(current.arch());
+    ASSERT_TRUE(current.SetPC(kBase + function->st_value).ok());
+    ASSERT_TRUE(current.SetSP(reinterpret_cast<uintptr_t>(&return_address)).ok());
+    auto step = cfi.value()->Step(&stack, current, next);
+    ASSERT_TRUE(step.is_ok()) << step.error_value().msg();
+    uint64_t pc = 0;
+    ASSERT_TRUE(next.GetPC(pc).ok());
+    EXPECT_EQ(return_address, pc);
+  }
+}
 
 TEST(ElfMemoryRegion, ReadBytesDecompressedSectionWithOverflowingSizeReturnsError) {
   constexpr uint64_t kLoadAddress = 0xdeadbeef;
@@ -142,7 +170,7 @@ TEST(ElfMemoryRegion, ReadBytesDecompressedSectionWithOverflowingSizeReturnsErro
   auto info = GetCompressedSectionInfo(elflib.get(), ".debug_info");
   ASSERT_TRUE(info.has_value());
 
-  // Trigger decompression of the compressed section before testing cached reads.
+  // Start reading at the section offset before reading its interior.
   constexpr size_t kBufferSize = 128;
   uint8_t buf[kBufferSize];
   auto err = elf_memory_region.ReadBytes(kLoadAddress + info->file_offset, kBufferSize, buf);
@@ -196,7 +224,7 @@ TEST(ElfMemoryRegion, ReadBytesAtDecompressedSectionEndBoundarySucceeds) {
   auto info = GetCompressedSectionInfo(elflib.get(), ".debug_info");
   ASSERT_TRUE(info.has_value());
 
-  // Trigger decompression of the compressed section before testing boundary reads.
+  // Start reading at the section offset before checking its bounds.
   uint8_t warmup_buf[16];
   auto err =
       elf_memory_region.ReadBytes(kLoadAddress + info->file_offset, sizeof(warmup_buf), warmup_buf);
@@ -228,7 +256,7 @@ TEST(ElfMemoryRegion, ReadBytesPastDecompressedSectionEndBoundaryReturnsError) {
   auto info = GetCompressedSectionInfo(elflib.get(), ".debug_info");
   ASSERT_TRUE(info.has_value());
 
-  // Trigger decompression of the compressed section before testing boundary reads.
+  // Start reading at the section offset before checking its bounds.
   uint8_t warmup_buf[16];
   auto err =
       elf_memory_region.ReadBytes(kLoadAddress + info->file_offset, sizeof(warmup_buf), warmup_buf);
@@ -271,7 +299,7 @@ TEST(ElfMemoryRegion, ReadBytesDecompressedSectionWithMaxUint64SizeReturnsError)
   auto info = GetCompressedSectionInfo(elflib.get(), ".debug_info");
   ASSERT_TRUE(info.has_value());
 
-  // Trigger decompression of the compressed section before testing cached reads.
+  // Start reading at the section offset before reading its interior.
   constexpr size_t kBufferSize = 128;
   uint8_t buf[kBufferSize];
   auto err = elf_memory_region.ReadBytes(kLoadAddress + info->file_offset, kBufferSize, buf);
@@ -298,7 +326,7 @@ TEST(ElfMemoryRegion, ReadBytesDecompressedSectionNearMaxUint64BoundaryReturnsEr
   auto info = GetCompressedSectionInfo(elflib.get(), ".debug_info");
   ASSERT_TRUE(info.has_value());
 
-  // Trigger decompression of the compressed section before testing cached reads.
+  // Start reading at the section offset before reading its interior.
   constexpr size_t kBufferSize = 128;
   uint8_t buf[kBufferSize];
   auto err = elf_memory_region.ReadBytes(kLoadAddress + info->file_offset, kBufferSize, buf);

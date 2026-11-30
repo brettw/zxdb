@@ -385,16 +385,12 @@ void BuildIDIndex::IndexSourcePath(const std::string& path) {
 bool BuildIDIndex::IndexSourceFile(const std::string& file_path, const std::string& build_dir,
                                    bool preserve) {
   DEBUG_LOG(BuildIDIndex) << "Indexing source file " << file_path << ".";
-  auto file = fopen(file_path.c_str(), "r");
-  if (!file) {
-    DEBUG_LOG(BuildIDIndex) << "Couldn't open " << file_path << ": " << strerror(errno);
+  auto mapped = elflib::ElfLib::CreateMapped(file_path);
+  if (mapped.is_error()) {
+    DEBUG_LOG(BuildIDIndex) << "Couldn't read " << file_path << ": " << mapped.error_value();
     return false;
   }
-  auto elf = elflib::ElfLib::Create(file, elflib::ElfLib::Ownership::kTakeOwnership);
-  if (!elf) {
-    DEBUG_LOG(BuildIDIndex) << "Couldn't parse ELF file from " << file_path;
-    return false;
-  }
+  auto& elf = mapped.value();
 
   std::string build_id = elf->GetGNUBuildID();
   if (build_id.empty()) {

@@ -11,11 +11,9 @@ namespace unwinder {
 Module::AddressSize Module::ProbeElfModuleClass() const {
   uint8_t elf_ident[EI_NIDENT];
 
-  if (!binary_memory) {
+  if (!binary_memory || binary_memory->ReadBytes(load_address, EI_NIDENT, elf_ident).has_err()) {
     return Module::AddressSize::kUnknown;
   }
-
-  binary_memory->ReadBytes(load_address, EI_NIDENT, elf_ident);
 
   switch (elf_ident[EI_CLASS]) {
     case ELFCLASS32:

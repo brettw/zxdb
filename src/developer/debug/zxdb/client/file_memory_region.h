@@ -5,20 +5,33 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_CLIENT_FILE_MEMORY_REGION_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_CLIENT_FILE_MEMORY_REGION_H_
 
+#include <elf.h>
+
+#include <fbl/unique_fd.h>
+
 #include "src/lib/unwinder/memory.h"
 
 namespace zxdb {
 
-// Memory region backed by a file, e.g., .text and .rodata of a module.
+unwinder::Error ReadFileRange(int fd, uint64_t offset, uint64_t size, void* dst);
+
+// The file-backed prefix and zero-filled tail of one load segment.
 class FileMemoryRegion : public unwinder::Memory {
  public:
-  FileMemoryRegion(uint64_t load_address, const std::string& path)
-      : load_address_(load_address), file_(fopen(path.c_str(), "rb"), fclose) {}
+  FileMemoryRegion(std::shared_ptr<const fbl::unique_fd> fd, uint64_t start, const Elf64_Phdr& phdr)
+      : fd_(std::move(fd)),
+        start_(start),
+        file_offset_(phdr.p_offset),
+        file_size_(phdr.p_filesz),
+        memory_size_(phdr.p_memsz) {}
   unwinder::Error ReadBytes(uint64_t addr, uint64_t size, void* dst) override;
 
  private:
-  uint64_t load_address_;
-  std::unique_ptr<FILE, decltype(&fclose)> file_;
+  std::shared_ptr<const fbl::unique_fd> fd_;
+  uint64_t start_;
+  uint64_t file_offset_;
+  uint64_t file_size_;
+  uint64_t memory_size_;
 };
 
 }  // namespace zxdb

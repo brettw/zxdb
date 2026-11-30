@@ -75,7 +75,7 @@ add_library(zxdb_client STATIC
   until_thread_controller.cc
 )
 target_link_libraries(zxdb_client
-  PUBLIC zxdb_format zxdb_expr zxdb_symbols analytics uuid zstd
+  PUBLIC zxdb_format zxdb_expr zxdb_symbols analytics uuid
   PRIVATE llvm_host
 )
 target_sources(zxdb_client PRIVATE minidump_memory.cc minidump_remote_api.cc)

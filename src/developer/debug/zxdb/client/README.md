@@ -246,6 +246,10 @@ Callers and implementations must preserve these invariants:
 - Reads local Crashpad minidumps (`MinidumpRemoteAPI`), reads local symbols and
   source files (`SourceFileProviderImpl`), and downloads debug symbols
   (`DownloadManager`, `SymbolServer`).
+- Minidump module readers keep the original file descriptor. Reads from a
+  read-only load segment start at its ELF file offset and return zeros after
+  its file-backed bytes. A short file read reports an error. The unwinder
+  reads compressed frame sections from buffers expanded when the module opens.
 - Posts asynchronous tasks to `debug::MessageLoop` and notifies `Session`,
   `System`, `Target`, `Process`, `Thread`, `Breakpoint`, `Download`,
   `Component`, and `SettingStore` observers.

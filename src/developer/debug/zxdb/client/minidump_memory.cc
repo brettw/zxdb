@@ -8,7 +8,7 @@
 
 #include "src/developer/debug/zxdb/client/elf_memory_region.h"
 #include "src/developer/debug/zxdb/client/file_memory_region.h"
-#include "src/lib/elflib/elflib.h"
+#include "src/developer/debug/zxdb/common/checked_math.h"
 #include "src/lib/fxl/strings/string_printf.h"
 #include "src/lib/unwinder/module.h"
 
@@ -47,42 +47,36 @@ MinidumpMemory::MinidumpMemory(const crashpad::ProcessSnapshotMinidump& minidump
   for (const auto& minidump_mod : minidump.Modules()) {
     uint64_t base = minidump_mod->Address();
     auto entry = build_id_index.EntryForBuildID(MinidumpGetBuildId(*minidump_mod));
-    std::optional<ElfMemoryRegion> debug_info;
-    std::optional<ElfMemoryRegion> binary;
-
-    if (!entry.debug_info.empty()) {
-      debug_info = ElfMemoryRegion(base, entry.debug_info);
-    }
-
+    Entry unwind;
     if (!entry.binary.empty()) {
-      binary = ElfMemoryRegion(base, entry.binary);
-    }
-
-    debug_modules_.emplace(base,
-                           Entry{.binary = std::move(binary), .debug_info = std::move(debug_info)});
-
-    if (entry.binary.empty()) {
-      continue;
-    }
-
-    auto elf = elflib::ElfLib::Create(entry.binary);
-    if (!elf) {
-      continue;
-    }
-    auto module = std::make_shared<FileMemoryRegion>(base, entry.binary);
-    for (const auto& segment : elf->GetSegmentHeaders()) {
-      // Only PT_LOAD segments are actually mapped. The rest are informational.
-      if (segment.p_type != PT_LOAD) {
-        continue;
+      auto binary = std::make_shared<ElfMemoryRegion>(base, entry.binary);
+      if (binary->fd())
+        unwind.binary = binary;
+      for (const auto& segment : binary->segment_headers()) {
+        // Only PT_LOAD segments are actually mapped. The rest are informational.
+        if (segment.p_type != PT_LOAD) {
+          continue;
+        }
+        if (segment.p_flags & PF_W) {
+          // Writable segment. Data in the ELF file might not match what was present at the time of
+          // the crash.
+          continue;
+        }
+        auto start = CheckedAdd(base, segment.p_vaddr);
+        if (!start || !segment.p_memsz || segment.p_filesz > segment.p_memsz)
+          continue;
+        if (auto end = CheckedAdd(*start, segment.p_memsz)) {
+          regions_.emplace_back(*start, *end,
+                                std::make_shared<FileMemoryRegion>(binary->fd(), *start, segment));
+        }
       }
-      if (segment.p_flags & PF_W) {
-        // Writable segment. Data in the ELF file might not match what was present at the time of
-        // the crash.
-        continue;
-      }
-      regions_.emplace_back(base + segment.p_vaddr, base + segment.p_vaddr + segment.p_memsz,
-                            module);
     }
+    if (!entry.debug_info.empty()) {
+      unwind.debug_info = entry.debug_info == entry.binary
+                              ? unwind.binary
+                              : std::make_shared<ElfMemoryRegion>(base, entry.debug_info);
+    }
+    debug_modules_.emplace(base, std::move(unwind));
   }
   std::sort(regions_.begin(), regions_.end());
 
@@ -154,18 +148,8 @@ std::vector<unwinder::Module> MinidumpMemory::GetUnwinderModules() {
   std::vector<unwinder::Module> res;
   res.reserve(debug_modules_.size());
   for (auto& [addr, entry] : debug_modules_) {
-    unwinder::Memory* binary_memory = nullptr;
-    unwinder::Memory* debug_info_memory = nullptr;
-
-    if (entry.binary) {
-      binary_memory = &entry.binary.value();
-    }
-
-    if (entry.debug_info) {
-      debug_info_memory = &entry.debug_info.value();
-    }
-
-    res.emplace_back(addr, binary_memory, debug_info_memory, unwinder::Module::AddressMode::kFile);
+    res.emplace_back(addr, entry.binary.get(), entry.debug_info.get(),
+                     unwinder::Module::AddressMode::kFile);
   }
   return res;
 }

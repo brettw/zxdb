@@ -24,6 +24,19 @@ namespace unwinder {
 
 namespace {
 
+std::optional<Memory::Section> FindDecompressedSection(const LoadedElfModule& module,
+                                                       std::string_view name) {
+  if (module.mode() == Module::AddressMode::kFile) {
+    for (Memory* memory : {module.debug_info_memory(), module.binary_memory()}) {
+      if (memory) {
+        if (auto section = memory->GetDecompressedSection(name))
+          return section;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 // The CIE ID that distinguishes a CIE from an FDE. In the eh_frame section (version 1), the CIE ID
 // is always zero. In the debug_frame section (version 4), the value is either a 4 byte or 8 byte
 // value, depending on whether the section is encoded as 32 bit or 64 bit DWARF. Regardless of the
@@ -170,6 +183,9 @@ Error CfiModule::LoadEhFrame(const Elf64_Ehdr& ehdr) {
   // This section may not always be present - it's purely an optimization when we get to use it.
   // When not present, we have to resort to linearly scanning the FDE list.
   // ==============================================================================================
+  eh_frame_ = FindDecompressedSection(loaded_elf_module_, ".eh_frame");
+  if (eh_frame_)
+    return eh_frame_->begin < eh_frame_->end ? Success() : Error("Empty eh_frame section.");
   eh_frame_hdr_ptr_ = 0;
   auto phdr = loaded_elf_module_.GetSegmentByType(PT_GNU_EH_FRAME);
   if (phdr.is_error()) {
@@ -243,6 +259,13 @@ Error CfiModule::LoadDebugFrame(const Elf64_Ehdr& ehdr) {
   // Section headers and .debug_frame section are not loaded.
   if (loaded_elf_module_.mode() == Module::AddressMode::kProcess) {
     return Error("debug_frame section not present when AddressMode == kProcess");
+  }
+
+  if (auto section = FindDecompressedSection(loaded_elf_module_, ".debug_frame")) {
+    debug_info_elf_ = section->memory;
+    debug_frame_ptr_ = section->begin;
+    debug_frame_end_ = section->end;
+    return BuildDebugFrameMap();
   }
 
   // if ehdr.e_shstrndx is 0, it means there's no section info, i.e., the binary is stripped.
@@ -319,7 +342,9 @@ fit::result<Error, std::unique_ptr<CfiParser>> CfiModule::PrepareToStep(const Re
   // reasons. Callers must provide an appropriate binary for the debug_frame section to be found,
   // namely from either an unstripped binary or a separated debug info file corresponding to the
   // program being unwound.
+  Memory* instructions = debug_info_elf_;
   if (auto debug_frame_err = SearchDebugFrame(pc, cie, fde); debug_frame_err.has_err()) {
+    instructions = eh_frame_ ? eh_frame_->memory : binary_elf_;
     if (auto eh_frame_err = SearchEhFrame(pc, cie, fde); eh_frame_err.has_err()) {
       return fit::error(Error(debug_frame_err.msg() + "; " + eh_frame_err.msg()));
     }
@@ -330,7 +355,7 @@ fit::result<Error, std::unique_ptr<CfiParser>> CfiModule::PrepareToStep(const Re
                                   cie.code_alignment_factor, cie.data_alignment_factor);
 
   // Parse instructions in CIE first.
-  if (auto err = cfi_parser->ParseInstructions(binary_elf_, cie.instructions_begin,
+  if (auto err = cfi_parser->ParseInstructions(instructions, cie.instructions_begin,
                                                cie.instructions_end, -1);
       err.has_err()) {
     return fit::error(err);
@@ -339,7 +364,7 @@ fit::result<Error, std::unique_ptr<CfiParser>> CfiModule::PrepareToStep(const Re
   cfi_parser->Snapshot();
 
   // Parse instructions in FDE until pc.
-  if (auto err = cfi_parser->ParseInstructions(binary_elf_, fde.instructions_begin,
+  if (auto err = cfi_parser->ParseInstructions(instructions, fde.instructions_begin,
                                                fde.instructions_end, pc - fde.pc_begin);
       err.has_err()) {
     return fit::error(err);
@@ -383,24 +408,21 @@ Error CfiModule::BinarySearchEhFrame(uint64_t pc, DwarfCie& cie, DwarfFde& fde) 
 }
 
 Error CfiModule::LinearSearchEhFrame(uint64_t pc, DwarfCie& cie, DwarfFde& fde) const {
-  // A length of 0 indicates the terminator FDE.
-  uint64_t addr = eh_frame_begin_;
-
-  while (true) {
-    if (auto err = DecodeFde(UnwindTableSectionType::kEhFrame, binary_elf_, addr, cie, fde);
-        err.has_err()) {
+  for (uint64_t addr = eh_frame_->begin, next; addr < eh_frame_->end; addr = next) {
+    uint64_t body = addr, cie_id;
+    if (auto err = DecodeCieFdeHdrAndAdvance(eh_frame_->memory, kEhFrame, body, next, cie_id);
+        err.has_err())
       return err;
-    }
-
-    if (fde.instructions_end == 0) {
-      // Got the terminator FDE without finding an FDE containing pc, now we give up.
-      return Error("Failed to find an FDE containing pc!");
-    } else if (pc >= fde.pc_begin && pc < fde.pc_end) {
-      break;
-    }
+    if (next < body || next > eh_frame_->end)
+      return Error("Invalid eh_frame entry length.");
+    if (CheckCieId(kEhFrame, cie_id))
+      continue;
+    if (auto err = DecodeFde(kEhFrame, eh_frame_->memory, addr, cie, fde); err.has_err())
+      return err;
+    if (pc >= fde.pc_begin && pc < fde.pc_end)
+      return Success();
   }
-
-  return Success();
+  return Error("Failed to find an FDE containing pc!");
 }
 
 Error CfiModule::SearchEhFrame(uint64_t pc, DwarfCie& cie, DwarfFde& fde) const {
@@ -410,12 +432,8 @@ Error CfiModule::SearchEhFrame(uint64_t pc, DwarfCie& cie, DwarfFde& fde) const 
     if (auto err = BinarySearchEhFrame(pc, cie, fde); err.has_err()) {
       return err;
     }
-  } else if (eh_frame_begin_ != 0) {
-    auto err = LinearSearchEhFrame(pc, cie, fde);
-    if (err.ok()) {
-      return Success();
-    }
-
+  } else if (eh_frame_) {
+    return LinearSearchEhFrame(pc, cie, fde);
   } else {
     return Error("Do not have eh_frame_hdr or eh_frame pointers");
   }
@@ -463,6 +481,8 @@ Error CfiModule::BuildDebugFrameMap() {
         err.has_err()) {
       return err;
     }
+    if (next_p < p || next_p > debug_frame_end_)
+      return Error("Invalid debug_frame entry length.");
     if (CheckCieId(UnwindTableSectionType::kDebugFrame, cie_id)) {
       if (fde_address_encoding) {
         // Assume address encoding is the same for all CIEs. Skip all other CIEs to accelerate.
@@ -478,8 +498,8 @@ Error CfiModule::BuildDebugFrameMap() {
     } else {  // is FDE
       // We only need pc_begin, so don't go through |DecodeFde|.
       uint64_t pc_begin;
-      if (auto err = binary_elf_->ReadEncoded(p, pc_begin, fde_address_encoding,
-                                              loaded_elf_module_.load_address());
+      if (auto err = debug_info_elf_->ReadEncoded(p, pc_begin, fde_address_encoding,
+                                                  loaded_elf_module_.load_address());
           err.has_err()) {
         return err;
       }
@@ -608,8 +628,10 @@ Error CfiModule::DecodeCie(UnwindTableSectionType type, Memory* elf, uint64_t ci
           if (auto err = elf->ReadAndAdvance(cie_ptr, enc); err.has_err()) {
             return err;
           }
+          // Only consume the encoding. An indirect personality pointer can target another section.
           uint64_t personality;
-          if (auto err = elf->ReadEncodedAndAdvance(cie_ptr, personality, enc, 0); err.has_err()) {
+          if (auto err = elf->ReadEncodedAndAdvance(cie_ptr, personality, enc & 0x7f, 0);
+              err.has_err()) {
             return err;
           }
           break;

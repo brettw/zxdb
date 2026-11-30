@@ -9,3 +9,8 @@ Only files needed by the standalone host build are imported. See `LICENSE`.
 ## Standalone changes
 
 Changed source-root fit includes to `<lib/fit/function.h>` in `memory.h`, `unwind.h`, and `unwinder_base.h`. Replaced range formatting in `Registers::Describe()` with an equivalent join because libstdc++ 14 does not provide the required range formatter.
+
+File-backed memory can supply a named decompressed section. CFI lookup uses that
+section's memory and expanded size for frame entries and instructions. A
+compressed `.eh_frame` uses a bounded linear search at its linked address so
+PC-relative fields resolve correctly. ELF class probing handles short reads.

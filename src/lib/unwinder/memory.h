@@ -13,6 +13,8 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "src/lib/unwinder/error.h"
@@ -24,6 +26,18 @@ class Memory {
  public:
   virtual ~Memory() = default;
   virtual Error ReadBytes(uint64_t addr, uint64_t size, void* dst) = 0;
+
+  struct Section {
+    Memory* memory;
+    uint64_t begin;
+    uint64_t end;  // Exclusive.
+  };
+
+  // A file reader can supply a separate address space for an expanded ELF section.
+  // Its bytes can overlap unrelated data at the same offsets in the file.
+  virtual std::optional<Section> GetDecompressedSection(std::string_view name) {
+    return std::nullopt;
+  }
 
   template <class Type>
   [[nodiscard]] Error Read(uint64_t addr, Type& res) {

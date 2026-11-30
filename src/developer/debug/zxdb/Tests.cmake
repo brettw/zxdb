@@ -326,6 +326,49 @@ add_custom_target(zxdb_symbol_elf_fixtures
   DEPENDS "${symbol_elf_fixture_dir}/symbols.so" "${symbol_elf_fixture_dir}/symbols.debug")
 add_dependencies(zxdb_tests zxdb_symbol_elf_fixtures)
 
+# Keep the executable segment's address distinct from its file offset.
+set(unwind_source "${CMAKE_CURRENT_SOURCE_DIR}/client/unwind_fixture.s")
+set(unwind_fixture "${symbol_elf_fixture_dir}/unwind.so")
+add_custom_command(
+  OUTPUT "${unwind_fixture}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${symbol_elf_fixture_dir}"
+  COMMAND "${CMAKE_CXX_COMPILER}" -shared -nostdlib -Wl,-Ttext=0x8000
+    -o "${unwind_fixture}" "${unwind_source}"
+  DEPENDS "${unwind_source}"
+  VERBATIM)
+# objcopy compresses non-allocated debug sections. Keep .eh_frame at its linked
+# address for PC-relative fields and restore its name after compression.
+set(eh_fixture "${symbol_elf_fixture_dir}/unwind-eh.so")
+set(eh_script "${symbol_elf_fixture_dir}/unwind-eh.ld")
+file(GENERATE OUTPUT "${eh_script}" CONTENT
+  "SECTIONS { .debug_eh_frame 0x9000 (INFO) : { *(.eh_frame) } } INSERT AFTER .fini;\n")
+add_custom_command(
+  OUTPUT "${eh_fixture}"
+  COMMAND "${CMAKE_CXX_COMPILER}" -shared -nostdlib -Wa,-defsym,eh_frame_fixture=1
+    -Wl,-Ttext=0x8000 "-Wl,-T,${eh_script}" -o "${eh_fixture}" "${unwind_source}"
+  DEPENDS "${unwind_source}" "${eh_script}"
+  VERBATIM)
+foreach(compression zlib zstd)
+  set(output "${symbol_elf_fixture_dir}/unwind-${compression}.so")
+  add_custom_command(
+    OUTPUT "${output}"
+    COMMAND "${CMAKE_OBJCOPY}" --compress-debug-sections=${compression} "${unwind_fixture}" "${output}"
+    DEPENDS "${unwind_fixture}"
+    VERBATIM)
+  set(eh_output "${symbol_elf_fixture_dir}/unwind-eh-${compression}.so")
+  add_custom_command(
+    OUTPUT "${eh_output}"
+    BYPRODUCTS "${eh_output}.debug"
+    COMMAND "${CMAKE_OBJCOPY}" --compress-debug-sections=${compression}
+      "${eh_fixture}" "${eh_output}.debug"
+    COMMAND "${CMAKE_OBJCOPY}" --rename-section .debug_eh_frame=.eh_frame
+      "${eh_output}.debug" "${eh_output}"
+    DEPENDS "${eh_fixture}"
+    VERBATIM)
+  add_custom_target(zxdb_unwind_${compression}_fixture DEPENDS "${output}" "${eh_output}")
+  add_dependencies(zxdb_tests zxdb_unwind_${compression}_fixture)
+endforeach()
+
 # A fixed GNU build ID gives Ninja a known output path for the .build-id fixture.
 set(module_fixture_dir "${PROJECT_BINARY_DIR}/test_data/zxdb/module_lookup")
 add_library(zxdb_module_fixture SHARED symbols/test_data/cpp/line_lookup_symbol_test.cc)

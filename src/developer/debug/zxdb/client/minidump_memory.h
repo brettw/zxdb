@@ -57,14 +57,13 @@ class MinidumpMemory {
   std::vector<unwinder::Module> GetUnwinderModules();
 
  private:
-  // regions_ include the stacks and the modules. Using shared_ptr here because multiple regions
-  // could be provided with the same module.
+  // Stacks and read-only module segments in process address order.
   std::vector<std::tuple<uint64_t, uint64_t, std::shared_ptr<Region>>> regions_;
 
   // debug_modules_ are used to provide the unwinder modules for the unwinder.
   struct Entry {
-    std::optional<ElfMemoryRegion> binary;
-    std::optional<ElfMemoryRegion> debug_info;
+    std::shared_ptr<ElfMemoryRegion> binary;
+    std::shared_ptr<ElfMemoryRegion> debug_info;
   };
   std::map<uint64_t, Entry> debug_modules_;
 };

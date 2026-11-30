@@ -4,22 +4,18 @@
 
 #include "src/lib/elflib/elflib.h"
 
-#include <fcntl.h>
-#include <lib/fit/defer.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <zlib.h>
 #include <zstd.h>
 
 #include <algorithm>
 #include <bit>
-#include <cerrno>
 #include <cstring>
 #include <iterator>
 #include <limits>
 #include <span>
 #include <type_traits>
+
+#include "src/lib/elflib/mapped_file.h"
 
 namespace elflib {
 namespace {
@@ -342,13 +338,7 @@ std::unique_ptr<ElfLib> ElfLib::Create(FILE* fp, ElfLib::Ownership owned) {
 
 class ElfLib::DataAccessor : public MemoryAccessor {
  public:
-  DataAccessor(const uint8_t* data, size_t size, bool mapped = false)
-      : data_(data), size_(size), mapped_(mapped) {}
-
-  ~DataAccessor() override {
-    if (mapped_)
-      munmap(const_cast<uint8_t*>(data_), size_);
-  }
+  DataAccessor(const uint8_t* data, size_t size) : data_(data), size_(size) {}
 
   const uint8_t* GetMemory(uint64_t offset, size_t size) override {
     if (offset > size_ || size > size_ - offset)
@@ -359,7 +349,6 @@ class ElfLib::DataAccessor : public MemoryAccessor {
  private:
   const uint8_t* data_;
   size_t size_;
-  bool mapped_;
 };
 
 std::unique_ptr<ElfLib> ElfLib::Create(const uint8_t* mem, size_t size) {
@@ -367,28 +356,22 @@ std::unique_ptr<ElfLib> ElfLib::Create(const uint8_t* mem, size_t size) {
 }
 
 fit::result<std::string, std::unique_ptr<ElfLib>> ElfLib::CreateMapped(const std::string& path) {
-  int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0)
-    return fit::error(std::string(std::strerror(errno)));
-  auto close_fd = fit::defer([fd] { close(fd); });
-
-  struct stat st;
-  if (fstat(fd, &st) < 0)
-    return fit::error(std::string(std::strerror(errno)));
-  if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !std::in_range<size_t>(st.st_size))
-    return fit::error(std::string("expected a nonempty ELF file"));
-  size_t size = static_cast<size_t>(st.st_size);
-  void* mapping = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-  if (mapping == MAP_FAILED)
-    return fit::error(std::string(std::strerror(errno)));
-  close_fd.call();
-
-  auto elf =
-      Create(std::make_unique<DataAccessor>(static_cast<const uint8_t*>(mapping), size, true), 0,
-             AddressMode::kFile);
+  auto file = MappedFile::Open(path);
+  if (file.is_error())
+    return file.take_error();
+  auto elf = Create(std::move(file).value());
   if (!elf)
     return fit::error(std::string("invalid or unsupported ELF file"));
   return fit::ok(std::move(elf));
+}
+
+std::unique_ptr<ElfLib> ElfLib::Create(std::shared_ptr<const MappedFile> file) {
+  if (!file)
+    return nullptr;
+  auto elf = Create(file->bytes().data(), file->bytes().size());
+  if (elf)
+    elf->mapped_file_ = std::move(file);
+  return elf;
 }
 
 std::unique_ptr<ElfLib> ElfLib::Create(std::function<bool(uint64_t, std::vector<uint8_t>*)> fetch,
@@ -423,7 +406,7 @@ std::unique_ptr<ElfLib> ElfLib::Create(std::function<bool(uint64_t, std::vector<
 }
 
 std::unique_ptr<ElfLib> ElfLib::Create(const std::string& path) {
-  return Create(fopen(path.c_str(), "r"), ElfLib::Ownership::kTakeOwnership);
+  return CreateMapped(path).value_or(nullptr);
 }
 
 bool ElfLib::SetDebugData(std::unique_ptr<ElfLib> debug) {
@@ -829,26 +812,33 @@ fit::result<const char*, std::span<const uint8_t>> ElfLib::ReadSection(size_t se
   if (header->sh_type == SHT_NULL || header->sh_type == SHT_NOBITS)
     return fit::ok(std::span<const uint8_t>());
 
-  bool compressed = header->sh_flags & SHF_COMPRESSED;
-  if (compressed) {
+  if (header->sh_flags & SHF_COMPRESSED) {
     auto cached = decompressed_sections_.find(section);
-    if (cached != decompressed_sections_.end())
-      return fit::ok(std::span<const uint8_t>(cached->second));
-  } else if (header->sh_size == 0) {
-    return fit::ok(std::span<const uint8_t>());
+    if (cached == decompressed_sections_.end()) {
+      auto data = ReadCompressedSection(*header);
+      if (data.is_error())
+        return data.take_error();
+      cached = decompressed_sections_.emplace(section, std::move(data).value()).first;
+    }
+    return fit::ok(std::span<const uint8_t>(cached->second));
   }
+  if (header->sh_size == 0)
+    return fit::ok(std::span<const uint8_t>());
   auto raw = GetSectionData(header);
   if (!raw.ptr)
     return fit::error("ELF section data is out of bounds");
+  return fit::ok(std::span<const uint8_t>(raw.ptr, raw.size));
+}
+
+fit::result<const char*, std::vector<uint8_t>> ElfLib::ReadCompressedSection(
+    const Elf64_Shdr& header) {
+  if (!(header.sh_flags & SHF_COMPRESSED))
+    return fit::error("ELF section is not compressed");
+  auto raw = GetSectionData(&header);
+  if (!raw.ptr)
+    return fit::error("ELF section data is out of bounds");
   std::span<const uint8_t> bytes(raw.ptr, raw.size);
-  if (!compressed)
-    return fit::ok(bytes);
-  auto decompressed =
-      Is64Bit() ? DecompressSection<Elf64_Chdr>(bytes) : DecompressSection<Elf32_Chdr>(bytes);
-  if (decompressed.is_error())
-    return decompressed.take_error();
-  auto it = decompressed_sections_.emplace(section, std::move(decompressed).value()).first;
-  return fit::ok(std::span<const uint8_t>(it->second));
+  return Is64Bit() ? DecompressSection<Elf64_Chdr>(bytes) : DecompressSection<Elf32_Chdr>(bytes);
 }
 
 template <typename ElfDyn>

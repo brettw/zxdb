@@ -28,6 +28,8 @@
 
 namespace elflib {
 
+class MappedFile;
+
 class ElfLib {
  public:
   friend class PltEntryBufferX86;
@@ -81,6 +83,9 @@ class ElfLib {
   // Reads section contents, decompressing SHF_COMPRESSED sections as needed. The returned view
   // remains valid for the lifetime of the ElfLib. SHT_NOBITS and SHT_NULL sections have no bytes.
   fit::result<const char*, std::span<const uint8_t>> ReadSection(size_t section);
+
+  // Expands a SHF_COMPRESSED section into a buffer owned by the caller.
+  fit::result<const char*, std::vector<uint8_t>> ReadCompressedSection(const Elf64_Shdr& header);
 
   // Get a list of all section headers.
   const std::vector<Elf64_Shdr>& GetSectionHeaders();
@@ -160,12 +165,17 @@ class ElfLib {
   // true, the given handle will be closed when the ElfLib object is destroyed.
   static std::unique_ptr<ElfLib> Create(FILE* fp, Ownership owned);
 
-  // Create a new ElfLib object for reading a file. ElfLib will attempt to open
-  // the file and retain a handle to it until the object is destroyed.
+  // Like CreateMapped(), returning null on error.
   static std::unique_ptr<ElfLib> Create(const std::string& path);
 
-  // Open a native-endian ELF file with a read-only mapping owned by ElfLib.
+  // Open a native-endian ELF file with a shared read-only mapping.
   static fit::result<std::string, std::unique_ptr<ElfLib>> CreateMapped(const std::string& path);
+
+  // Each reader owns its parsed headers and decompressed sections.
+  static std::unique_ptr<ElfLib> Create(std::shared_ptr<const MappedFile> file);
+
+  // Present for readers created from a shared file mapping.
+  const std::shared_ptr<const MappedFile>& mapped_file() const { return mapped_file_; }
 
   // Create a new ElfLib object for accessing an ELF file mapped into memory.
   // This is expected to be a file, not an address space, and will be addressed
@@ -279,6 +289,7 @@ class ElfLib {
   const uint64_t load_address_;
   bool did_load_dynamic_symbols_ = false;
 
+  std::shared_ptr<const MappedFile> mapped_file_;
   std::unique_ptr<MemoryAccessor> memory_;
   Elf64_Ehdr header_;
   std::optional<bool> dynamic_plt_use_rela_;
