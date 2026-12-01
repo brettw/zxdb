@@ -8,6 +8,7 @@
 #include <iosfwd>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "src/developer/debug/zxdb/symbols/dwarf_die_ref.h"
@@ -55,6 +56,12 @@ class IndexNode {
     SymbolRef() = default;
     SymbolRef(Kind kind, int32_t dwo_index, DwarfDieRef die_ref)
         : kind_(kind), dwo_index_(dwo_index), die_ref_(die_ref) {}
+
+    auto operator<=>(const SymbolRef& other) const {
+      return std::tie(dwo_index_, die_ref_, kind_) <=>
+             std::tie(other.dwo_index_, other.die_ref_, other.kind_);
+    }
+    bool operator==(const SymbolRef&) const = default;
 
     Kind kind() const { return kind_; }
     bool is_declaration() const { return kind_ == kDwarfDeclaration; }
@@ -130,7 +137,7 @@ class IndexNode {
   Map children_[static_cast<int>(Kind::kEndPhysical)];
 
   // Contains the references to the definitions (if possible) or the declarations (if not) of the
-  // type, function, or variable. This will not have any entries for namespaces.
+  // type, function, or variable, in SymbolRef order. This will not have any entries for namespaces.
   //
   // TODO(brettw) consider an optimization because in most cases there will be exactly one DIE.
   std::vector<SymbolRef> dies_;

@@ -89,6 +89,7 @@ void IndexIndividualDwos(ModuleIndexerResult& result, DwarfBinary& main,
   if (missing.empty())
     return;
 
+  // The package, when present, owns slot zero. Number the remaining files by skeleton unit.
   size_t first = result.dwos.size();
   result.dwos.resize(first + missing.size());
   std::mutex merge_mutex;
@@ -120,10 +121,7 @@ void IndexIndividualDwos(ModuleIndexerResult& result, DwarfBinary& main,
         dwo->SetSkeletonUnit(type, {&main, ref->unit_index});
 
       std::lock_guard lock(merge_mutex);
-      result.index->root().MergeFrom(index.root());
-      result.index->function_names().MergeFrom(index.function_names());
-      auto& mains = result.index->main_functions();
-      mains.insert(mains.end(), index.main_functions().begin(), index.main_functions().end());
+      result.index->MergeFrom(index);
       result.details_units.emplace(ref->unit_index, unit);
       result.dwos[file_index] = std::move(dwo);
     });
@@ -140,6 +138,7 @@ ModuleIndexerResult IndexModule(fxl::WeakPtr<ModuleSymbols> module, DwarfBinary&
     IndexPackage(result, binary, module);
     IndexIndividualDwos(result, binary, module, build_dir, parser);
   }
+  result.index->Finalize();
   binary.ClearDwarfCaches();
   return result;
 }

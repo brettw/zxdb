@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <iterator>
 #include <string_view>
 #include <variant>
 
@@ -666,6 +667,24 @@ void Index::CreateIndex(DwarfBinary& binary, int32_t dwo_index, bool force_slow_
   IndexFileNames();
 }
 
+void Index::MergeFrom(Index& from) {
+  root_.MergeFrom(from.root_);
+  function_names_.MergeFrom(from.function_names_);
+  main_functions_.insert(main_functions_.end(), from.main_functions_.begin(),
+                         from.main_functions_.end());
+  size_t middle = dwo_refs_.size();
+  std::ranges::move(from.dwo_refs_, std::back_inserter(dwo_refs_));
+  if (middle && middle < dwo_refs_.size() &&
+      dwo_refs_[middle].unit_index < dwo_refs_[middle - 1].unit_index)
+    std::ranges::inplace_merge(dwo_refs_, dwo_refs_.begin() + middle, {},
+                               &SkeletonUnit::unit_index);
+}
+
+void Index::Finalize() {
+  function_names_.SortDwarfRefs();
+  std::ranges::sort(main_functions_);
+}
+
 void Index::DumpFileIndex(std::ostream& out) const {
   for (const auto& [filename, file_index_entry] : file_name_index_) {
     const auto& [filepath, compilation_units] = *file_index_entry;
@@ -726,10 +745,14 @@ void Index::IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool forc
     // The companion supplies the symbols, even when the skeleton has children.
     const auto& skeleton = *context.value();
     if (auto name = skeleton.dwo_name()) {
-      dwo_refs_.push_back({.unit_index = unit.GetUnitIndex(),
-                           .dwo_id = skeleton.dwo_id(),
-                           .dwo_name = std::string(*name),
-                           .comp_dir = std::string(skeleton.compilation_dir().value_or(""))});
+      auto index = unit.GetUnitIndex();
+      auto pos = dwo_refs_.end();
+      if (!dwo_refs_.empty() && index < dwo_refs_.back().unit_index)
+        pos = std::ranges::upper_bound(dwo_refs_, index, {}, &SkeletonUnit::unit_index);
+      dwo_refs_.insert(pos, {.unit_index = index,
+                             .dwo_id = skeleton.dwo_id(),
+                             .dwo_name = std::string(*name),
+                             .comp_dir = std::string(skeleton.compilation_dir().value_or(""))});
     }
   } else {
     // Normal compilation unit.

@@ -16,6 +16,7 @@
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
+#include "src/developer/debug/zxdb/symbols/index_test_support.h"
 #include "src/developer/debug/zxdb/symbols/line_table.h"
 #include "src/developer/debug/zxdb/symbols/module_symbols_impl.h"
 #include "src/developer/debug/zxdb/symbols/source_file_indexer.h"
@@ -24,6 +25,71 @@
 #include "src/lib/fxl/strings/split_string.h"
 
 namespace zxdb {
+
+TEST(Index, MergeOrder) {
+  using Ref = IndexNode::SymbolRef;
+  using Kind = IndexNode::Kind;
+  const std::string dir = TestSymbolModule::GetTestDataDir() + "fission/";
+  TestSymbolModule setup(dir + "fission", "fission");
+  ASSERT_TRUE(setup.Init(dir, false).ok());
+  auto& binary = *setup.symbols()->binary();
+
+  // Both partials contribute to the same names. The explicit references below put the main
+  // binary before DWO 0 even though its section and offset sort later.
+  auto add_unit = [&](Index& index, uint32_t unit) {
+    auto skeleton = binary.GetUnitAtIndex({false, unit});
+    ASSERT_TRUE(skeleton);
+    index.IndexCompileUnit(*skeleton, Ref::kMainBinary);
+    Ref def = unit == 0 ? Ref(Ref::kDwarf, Ref::kMainBinary, DwarfDieRef::Type(8))
+                        : Ref(Ref::kDwarf, 0, DwarfDieRef::Main(0));
+    Ref decl(Ref::kDwarfDeclaration, def.dwo_index(), def.die_ref());
+    auto* ns = index.root().AddChild(Kind::kNamespace, "ns");
+    ns->AddChild(Kind::kFunction, "f", decl);
+    ns->AddChild(Kind::kFunction, "f", def);
+    ns->AddChild(Kind::kVar, "v", def);
+    ns->AddChild(Kind::kType, "Defined", def);
+    ns->AddChild(Kind::kType, "Forward", decl);
+    ns->AddChild(Kind::kType, "Promoted", unit == 0 ? decl : def);
+    index.function_names().Add(Identifier("alias"), def);
+    if (unit == 0)
+      index.function_names().Add(
+          Identifier(IdentifierQualification::kGlobal, IdentifierComponent("alias")), def);
+    index.main_functions().push_back(def);
+  };
+  auto merged = [&](uint32_t first, uint32_t second) {
+    Index dest, source;
+    add_unit(dest, first);
+    add_unit(source, second);
+    dest.MergeFrom(source);
+    dest.Finalize();
+    return DumpIndex(dest);
+  };
+
+  // readelf -wiN fission gives the two skeleton IDs, names, and compilation directories.
+  // All other rows come from the references inserted above.
+  const auto forward = merged(0, 1);
+  EXPECT_EQ(forward, merged(1, 0));
+  Index one_partial;
+  add_unit(one_partial, 1);
+  add_unit(one_partial, 0);
+  one_partial.Finalize();
+  EXPECT_EQ(forward, DumpIndex(one_partial));
+  EXPECT_EQ(R"(namespace "ns"
+  type "Defined" def -1 offset 0x8 (.debug_types)
+  type "Forward" decl -1 offset 0x8 (.debug_types)
+  type "Promoted" def 0 offset 0x0
+  function "f" def -1 offset 0x8 (.debug_types) decl -1 offset 0x8 (.debug_types) def 0 offset 0x0 decl 0 offset 0x0
+  variable "v" def -1 offset 0x8 (.debug_types) def 0 offset 0x0
+name ::"alias" def -1 offset 0x8 (.debug_types)
+name "alias" def -1 offset 0x8 (.debug_types)
+name "alias" def 0 offset 0x0
+main def -1 offset 0x8 (.debug_types)
+main def 0 offset 0x0
+skeleton normal 0 0x7a1816062089c04b "." "other.dwo"
+skeleton normal 1 0x5a682263ee902bd0 "." "main.dwo"
+)",
+            forward);
+}
 
 // Generates the symbol index of our simple test app. This may get updated if we change things
 // but the important thing is that when this happens to check that the new index makes sense and

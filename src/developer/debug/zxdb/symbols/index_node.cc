@@ -6,6 +6,7 @@
 
 #include <lib/syslog/cpp/macros.h>
 
+#include <algorithm>
 #include <sstream>
 
 #include "src/developer/debug/zxdb/symbols/dwarf_die_ref.h"
@@ -58,19 +59,22 @@ void IndexNode::AddDie(const SymbolRef& ref) {
       // Don't bother saving namespaces.
       return;
     case Kind::kType:
-      // A type can only have one entry. If it's a forward declaration, we'll promote it to a
-      // definition. But otherwise won't append.
+      // Prefer a definition, then the smallest reference within the same category.
       if (!dies_.empty()) {
-        if (!dies_[0].is_declaration())
-          return;  // Existing one is already a definition, never need another.
-        else if (ref.is_declaration())
-          return;       // Both existing one and new one are definitions, don't need to upgrade.
-        dies_.clear();  // Update existing one by removing, will be appended below.
+        auto& best = dies_.front();
+        if (std::pair(ref.is_declaration(), ref) < std::pair(best.is_declaration(), best))
+          best = ref;
+        return;
       }
       break;
     case Kind::kFunction:
     case Kind::kVar:
-      break;  // Always store these kinds.
+      // Most units visit references in order, so they can append.
+      if (!dies_.empty() && ref < dies_.back()) {
+        dies_.insert(std::ranges::upper_bound(dies_, ref), ref);
+        return;
+      }
+      break;
   }
 
   dies_.push_back(ref);
@@ -89,8 +93,15 @@ IndexNode::Map& IndexNode::MapForKind(Kind kind) {
 }
 
 void IndexNode::MergeFrom(IndexNode& from) {
-  // Append the DIEs directly on this node.
-  dies_.insert(dies_.end(), from.dies_.begin(), from.dies_.end());
+  if (kind_ == Kind::kType) {
+    for (const auto& ref : from.dies_)
+      AddDie(ref);
+  } else if (!from.dies_.empty()) {
+    size_t middle = dies_.size();
+    dies_.insert(dies_.end(), from.dies_.begin(), from.dies_.end());
+    if (middle && from.dies_.front() < dies_[middle - 1])
+      std::ranges::inplace_merge(dies_, dies_.begin() + middle);
+  }
 
   // Merge each sub-type.
   MergeFromKind(Kind::kNamespace, from);

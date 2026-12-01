@@ -696,21 +696,26 @@ TEST(ModuleSymbols, IndexFission) {
   setup.symbols()->index_->root().Dump(out, setup.symbols()->GetSymbolFactory(), 0);
 
   const char kExpected[] = R"(  Types:
-    char: 0x3d, 0x3d
-    int: 0x32, 0x32
-    long int: 0x39, 0x39
-    long unsigned int: 0x1a, 0x1a
-    short int: 0x2e, 0x2e
-    short unsigned int: 0x26, 0x26
-    signed char: 0x2a, 0x2a
-    unsigned char: 0x22, 0x22
-    unsigned int: 0x1e, 0x1e
+    char: 0x3d
+    int: 0x32
+    long int: 0x39
+    long unsigned int: 0x1a
+    short int: 0x2e
+    short unsigned int: 0x26
+    signed char: 0x2a
+    unsigned char: 0x22
+    unsigned int: 0x1e
   Functions:
     CallOther: 0x41
     UnusedFunction: 0x50
     main: 0x47
 )";
   EXPECT_EQ(kExpected, out.str());
+
+  // readelf -wiN shows int at 0x32 in both DWOs. The first skeleton names other.dwo.
+  using Ref = IndexNode::SymbolRef;
+  EXPECT_EQ((std::vector{Ref(Ref::kDwarf, 0, DwarfDieRef::Main(0x32))}),
+            setup.symbols()->GetIndex().FindExact(Identifier("int")));
 
   // Resolve one of the functions in a .dwo to make sure we can look it up.
   SymbolContext symbol_context(0x10000000);

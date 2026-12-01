@@ -27,7 +27,7 @@ class Index {
       : function_names_(root_, function_name_parser) {}
   ~Index() = default;
 
-  // Returns the information on the .dwo files that are referenced by this binary.
+  // Returns the skeletons that reference .dwo files, in unit order.
   const std::vector<SkeletonUnit>& dwo_refs() const { return dwo_refs_; }
 
   // Creates an index for one binary file. If there are skeleton units (references to separate .dwo
@@ -39,6 +39,12 @@ class Index {
   // for cross unit references). Tests can set the force_slow_path flag to cause everything to be
   // indexed with the slow path for validation purposes.
   void CreateIndex(DwarfBinary& binary, int32_t dwo_index, bool force_slow_path = false);
+
+  // Consumes a partial unit index. The main binary supplies the file index separately.
+  void MergeFrom(Index& from);
+
+  // Orders the completed DWARF index before the module adds ELF function names.
+  void Finalize();
 
   // Dumps the file index to the stream for debugging.
   void DumpFileIndex(std::ostream& out) const;

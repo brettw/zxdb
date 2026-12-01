@@ -228,6 +228,13 @@ Callers and implementations must preserve these invariants:
   An individual file must match the skeleton's ID, or contain a sole split
   compile unit if the skeleton has no ID. On failure, address lookup uses
   the skeleton alone.
+- Each type node in the full-DIE index retains the smallest definition, or
+  the smallest declaration if it has no definition. This applies across
+  split files as well as within a unit. Function and variable nodes retain
+  every reference. After all merges, references sort by file index (main
+  binary first), DWARF section, byte offset, and reference kind. The
+  package takes the first split file slot when used. Individual DWOs get
+  their slots in the unit order recorded by the main binary scan.
 - Each individual DWO worker owns its binary during indexing. It installs
   the skeleton links after indexing, then transfers the binary to the module.
   The main binary outlives all split binaries that borrow its sections.

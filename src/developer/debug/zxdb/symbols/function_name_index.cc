@@ -4,9 +4,13 @@
 
 #include "src/developer/debug/zxdb/symbols/function_name_index.h"
 
+#include <lib/syslog/cpp/macros.h>
+
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <memory>
+#include <ranges>
 
 #include "llvm/Demangle/Demangle.h"
 #include "src/developer/debug/zxdb/symbols/elf_symbol_record.h"
@@ -136,6 +140,28 @@ void FunctionNameIndex::Add(Identifier name, Ref ref) {
     return;
   std::string leaf = name.components().back().name();
   entries_.emplace(std::move(leaf), Entry{std::move(name), ref});
+}
+
+void FunctionNameIndex::SortDwarfRefs() {
+  // ELF records are added lazily after finalization.
+  FX_DCHECK(std::ranges::all_of(entries_, [](const auto& entry) {
+    return std::holds_alternative<IndexNode::SymbolRef>(entry.second.ref);
+  }));
+  auto same_leaf = [](const auto& a, const auto& b) { return a.first == b.first; };
+  std::vector<Entry> sorted;
+  for (auto group : entries_ | std::views::chunk_by(same_leaf)) {
+    if (std::next(group.begin()) == group.end())
+      continue;
+    auto entries = group | std::views::values;
+    sorted.clear();
+    std::ranges::move(entries, std::back_inserter(sorted));
+    std::ranges::sort(sorted, [](const Entry& a, const Entry& b) {
+      const auto& left = std::get<IndexNode::SymbolRef>(a.ref);
+      const auto& right = std::get<IndexNode::SymbolRef>(b.ref);
+      return std::tie(left, a.name) < std::tie(right, b.name);
+    });
+    std::ranges::move(sorted, entries.begin());
+  }
 }
 
 void FunctionNameIndex::Visit(const Identifier& query, bool prefix,

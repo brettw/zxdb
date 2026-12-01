@@ -16,6 +16,7 @@
 
 namespace zxdb {
 
+class Index;
 struct ElfSymbolRecord;
 
 // Alternate spellings for functions whose scope is present in the name itself.
@@ -33,12 +34,17 @@ class FunctionNameIndex {
   // index later, so other never has any.
   void MergeFrom(FunctionNameIndex& other) { entries_.merge(other.entries_); }
 
+  // Called before ModuleSymbolsImpl adds ELF functions on the first name lookup.
+  void SortDwarfRefs();
+
   // A relative query can omit enclosing scopes. Prefix matching applies to the leaf only.
   // Return false from the visitor to stop.
   void Visit(const Identifier& query, bool prefix,
              fit::function<bool(const Identifier&, const Ref&)> visitor) const;
 
  private:
+  friend std::string DumpIndex(const Index& index);  // Test support.
+
   // Adds demangler spellings and leaves the source spelling in id.
   void AddRustAliases(Identifier& id, Ref ref);
 

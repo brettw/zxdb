@@ -63,6 +63,17 @@ TEST(IndexNode, DeDupeType) {
   EXPECT_EQ(kType1Ref, node.dies()[0].die_ref());
 }
 
+TEST(IndexNode, TypeInsertionOrder) {
+  // Within one file .debug_info precedes .debug_types, then the lowest offset wins.
+  // Insert the candidates in descending order to exercise replacement for both kinds.
+  IndexNode node(Kind::kType);
+  for (auto kind : {SymbolRef::kDwarfDeclaration, SymbolRef::kDwarf}) {
+    for (auto die : {DwarfDieRef::Type(0), DwarfDieRef::Main(9), DwarfDieRef::Main(2)})
+      node.AddDie(SymbolRef(kind, 0, die));
+    EXPECT_EQ((std::vector{SymbolRef(kind, 0, DwarfDieRef::Main(2))}), node.dies());
+  }
+}
+
 TEST(IndexNode, DeDupeNamespace) {
   IndexNode root(Kind::kRoot);
 
@@ -154,7 +165,7 @@ TEST(IndexNode, MergeFrom) {
   const char kExpected[] = R"(  Namespaces:
     ns
       Types:
-        MyClass: 0x200, 0x1200
+        MyClass: 0x200
           Functions:
             Func: 0x300, 0x1300
             Func2: 0x1400

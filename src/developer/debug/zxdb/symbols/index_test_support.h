@@ -11,6 +11,9 @@
 
 namespace zxdb {
 
+// Dumps the DWARF index in stored order, before lazy ELF name indexing.
+std::string DumpIndex(const Index& index);
+
 // Creates a symbol in the index and the mock module symbols.
 struct TestIndexedSymbol {
   // Index of the next SymbolRef to generated. This ensures the generated IDs are unique.
