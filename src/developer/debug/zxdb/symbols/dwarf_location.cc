@@ -139,7 +139,7 @@ VariableLocation DecodeVariableLocation(const DwarfBinary& binary, const DwarfDi
     return VariableLocation(DwarfExpr(std::vector<uint8_t>(block.begin(), block.end()), source));
   }
 
-  auto context = binary.GetUnitContext(die);
+  const auto& context = binary.GetUnitContext(die);
   if (!context)
     return {};
   if (die.unit_header().version < 5)

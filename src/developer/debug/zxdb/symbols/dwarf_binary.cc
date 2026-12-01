@@ -39,6 +39,11 @@ auto CheckCacheAccess(std::atomic_flag& active) {
 }
 #endif
 
+const UnitContextResult& UnknownUnitContext() {
+  static const auto& error = *new UnitContextResult(Err("Unknown DWARF unit."));
+  return error;
+}
+
 uint64_t ComputeMappedLength(elflib::ElfLib& elf) {
   uint64_t max = 0;
   for (const Elf64_Phdr& header : elf.GetSegmentHeaders()) {
@@ -375,6 +380,7 @@ void DwarfBinary::InitUnitLists() {
   types_dwo_units_ = parse_units(sections_.types_dwo, UnitSection::kTypes, ".debug_types.dwo");
   for (bool is_dwo : {false, true}) {
     uint32_t count = is_dwo ? GetDWOUnitCount() : GetNormalUnitCount();
+    unit_contexts_.slots_[is_dwo] = std::vector<UnitContextCache::Slot>(count);
     die_tables_[is_dwo].resize(count);
     function_address_maps_[is_dwo].resize(count);
     line_tables_[is_dwo].resize(count);
@@ -537,6 +543,7 @@ void DwarfBinary::SetSkeletonUnit(UnitIndex split, UnitContextSource skeleton) {
   if (external_skeletons_.empty())
     external_skeletons_.resize(GetDWOUnitCount());
   external_skeletons_[split.index] = skeleton;
+  unit_contexts_.slots_[true][split.index].Reset();
 }
 
 UnitContextSource DwarfBinary::GetSkeletonUnit(UnitIndex split) const {
@@ -700,21 +707,17 @@ const DebugNamesReader* DwarfBinary::GetDebugNames() const {
   return debug_names_ && debug_names_->index_count() != 0 ? &*debug_names_ : nullptr;
 }
 
-UnitContextResult DwarfBinary::GetUnitContext(UnitIndex index, UnitContextSource skeleton) const {
-#ifndef NDEBUG
-  // Same-binary skeleton lookups stay inside UnitContextCache. A different binary has its own
-  // guard. Release the guard on return so a DWO index worker can hand the binary to the module.
-  auto access = CheckCacheAccess(unit_context_cache_active_);
-#endif
-  auto unit = GetUnitHeader(index);
-  if (!unit)
-    return Err("Unknown DWARF unit.");
-  if (index.is_dwo) {
-    if (!skeleton.binary)
-      skeleton = GetSkeletonUnit(index);
-    return unit_contexts_.GetSplit(*this, index, unit->header, unit->section, skeleton);
-  }
-  return unit_contexts_.GetNormal(sections_, unit->header, unit->section);
+const UnitContextResult& DwarfBinary::GetUnitContext(UnitIndex index) const {
+  const auto& slots = unit_contexts_.slots_[index.is_dwo];
+  if (index.index >= slots.size())
+    return UnknownUnitContext();
+  if (const auto* result = slots[index.index].result.load(std::memory_order_acquire))
+    return *result;
+  return unit_contexts_.Create(*this, index);
+}
+
+const UnitContextResult& DwarfBinary::GetUnitContext(const DwarfDie& die) const {
+  return die.belongs_to(*this) ? GetUnitContext(die.unit_index()) : UnknownUnitContext();
 }
 
 std::optional<LineProgramSource> DwarfBinary::GetLineProgramSource(UnitIndex index) const {
@@ -797,7 +800,6 @@ LazySymbol DwarfBinary::FunctionForRelativeAddress(UnitIndex index,
 void DwarfBinary::ClearDwarfCaches() {
 #ifndef NDEBUG
   auto unit_access = CheckCacheAccess(unit_caches_active_);
-  auto context_access = CheckCacheAccess(unit_context_cache_active_);
 #endif
   for (bool is_dwo : {false, true}) {
     for (auto& map : function_address_maps_[is_dwo])

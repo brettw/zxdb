@@ -35,7 +35,7 @@ std::optional<uint64_t> DwarfUnit::GetOffset() const {
 
 std::string DwarfUnit::GetCompilationDir() const {
   if (auto* binary = GetBinary()) {
-    if (auto context = binary->GetUnitContext(index_))
+    if (const auto& context = binary->GetUnitContext(index_))
       return std::string(context.value()->compilation_dir().value_or(std::string_view()));
   }
   return {};

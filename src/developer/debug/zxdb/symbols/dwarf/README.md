@@ -191,8 +191,9 @@ directly from in-memory fixtures.
   share the context across threads while the section bytes stay alive.
 - The caller can supply an abbreviation table from its cache. The context
   uses the table during parsing. After parsing, the context only depends on
-  the section bytes. The binary can clear its caches while a caller holds
-  the parsed context.
+  the section bytes. Any thread can call `DwarfBinary::GetUnitContext()` to
+  borrow the cached result. Copy its shared pointer to retain the context
+  across a cache clear or a change to the unit's skeleton link.
 
 ## Side Effects
 

@@ -130,7 +130,7 @@ std::optional<uint64_t> DwarfDieDecoder::DecodeAddress(const AttributeValue& val
   std::optional<uint64_t> address;
   if (value.form.form == DwarfForm::kAddr) {
     address = std::get<uint64_t>(value.form.value);
-  } else if (auto context = binary_.GetUnitContext(value.die())) {
+  } else if (const auto& context = binary_.GetUnitContext(value.die())) {
     address = context.value()->ResolveAddress(value.form);
   }
   if (address == kTombstone)
@@ -152,7 +152,7 @@ std::optional<const char*> DwarfDieDecoder::DecodeString(const DwarfBinary& bina
   if (form.form == DwarfForm::kString)
     return std::get<std::string_view>(form.value).data();
 
-  if (auto context = binary.GetUnitContext(die)) {
+  if (const auto& context = binary.GetUnitContext(die)) {
     if (auto string = context.value()->ResolveString(form))
       return string->data();
   }
@@ -232,7 +232,7 @@ AddressRanges DwarfDieDecoder::GetCodeRanges() const {
   if (!offset)
     return {};
 
-  auto context = binary_.GetUnitContext(value->die());
+  const auto& context = binary_.GetUnitContext(value->die());
   if (context.has_error())
     return {};
 

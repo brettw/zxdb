@@ -20,7 +20,6 @@ class UnitContext;
 struct UnitContextSource {
   const DwarfBinary* binary = nullptr;
   UnitIndex index;
-  bool operator==(const UnitContextSource&) const = default;
 };
 
 using UnitContextResult = ErrOr<std::shared_ptr<const UnitContext>>;

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <barrier>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -945,11 +946,7 @@ TEST(DwarfBinary, ElfSymbolsDynamicPrecedence) {
 class UnitContextCacheTest : public testing::Test {
  protected:
   static size_t UnitEntries(const DwarfBinary& binary, UnitIndex index) {
-    auto entry = binary.GetUnitHeader(index);
-    if (!entry)
-      return 0;
-    return index.is_dwo ? binary.unit_contexts_.split_units_.count(&entry->header)
-                        : binary.unit_contexts_.normal_units_.count(&entry->header);
+    return binary.unit_contexts_.slots_[index.is_dwo][index.index].result.load() != nullptr;
   }
 
   static size_t AbbrevEntries(const DwarfBinary& binary) {
@@ -958,6 +955,42 @@ class UnitContextCacheTest : public testing::Test {
 
   static void ClearUnitContexts(DwarfBinary& binary) { binary.unit_contexts_.Clear(); }
 };
+
+TEST_F(UnitContextCacheTest, ConcurrentFirstLookups) {
+  // The DWARF 4 fixture encodes IDs in the roots and writes these addresses in the skeletons.
+  // Reverse their order so resolving a split unit requires its matching ID.
+  DwarfPackageFixture fixture(4);
+  fixture.AddSkeleton(fixture.kIds[1], 0x2000);
+  fixture.AddSkeleton(fixture.kIds[0], 0x1000);
+  DwarfBinary binary(fixture.sections());
+  const std::array<UnitIndex, 4> units{{{true, 0}, {true, 1}, {false, 0}, {false, 1}}};
+  constexpr std::array<uint64_t, 4> addresses{0x1000, 0x2000, 0x2000, 0x1000};
+
+  std::array<std::array<const UnitContext*, 4>, 8> observed{};
+  std::barrier start(observed.size());
+  std::vector<std::thread> readers;
+  for (size_t thread = 0; thread < observed.size(); ++thread) {
+    readers.emplace_back([&, thread] {
+      start.arrive_and_wait();
+      for (size_t i = 0; i < units.size(); ++i) {
+        size_t unit = (thread + i) % units.size();
+        const auto& context = binary.GetUnitContext(units[unit]);
+        ASSERT_TRUE(context) << context.err().msg();
+        EXPECT_EQ(addresses[unit], context.value()->ReadAddress(0));
+        observed[thread][unit] = context.value().get();
+      }
+    });
+  }
+  for (auto& reader : readers)
+    reader.join();
+
+  for (size_t unit = 0; unit < units.size(); ++unit) {
+    const auto& context = binary.GetUnitContext(units[unit]);
+    ASSERT_TRUE(context);
+    for (const auto& row : observed)
+      EXPECT_EQ(context.value().get(), row[unit]);
+  }
+}
 
 TEST_F(UnitContextCacheTest, ReusesContextAcrossAttributesAndClears) {
   TestSymbolModule setup(TestSymbolModule::kCheckedIn);
@@ -1007,6 +1040,8 @@ TEST_F(UnitContextCacheTest, DistinctUnitsShareAbbreviations) {
   EXPECT_NE(first.value(), second.value());
   EXPECT_EQ(0u, first.value()->stmt_list());
   EXPECT_EQ(0x20u, second.value()->stmt_list());
+  EXPECT_TRUE(binary.GetUnitContext(UnitIndex(false, 2)).has_error());
+  EXPECT_TRUE(binary.GetUnitContext(UnitIndex(true, 0)).has_error());
   EXPECT_EQ(1u, AbbrevEntries(binary));
 
   // Binaries with identical section bytes still own independent caches.
@@ -1173,23 +1208,25 @@ TEST_F(UnitContextCacheTest, SplitUnitUsesSkeletonCache) {
   EXPECT_EQ(std::nullopt, unlinked.value()->base_address());
   EXPECT_EQ(std::nullopt, unlinked.value()->ReadAddress(0));
 
-  UnitContextSource source{&main_binary, skeleton};
-  auto linked = split_binary.GetUnitContext(split, source);
+  // The fission main.dwo refers to address entry zero in the skeleton for main (0x1165).
+  split_binary.SetSkeletonUnit(split, {&main_binary, skeleton});
+  EXPECT_EQ(0u, UnitEntries(split_binary, split));
+  auto linked = split_binary.GetUnitContext(split);
   ASSERT_TRUE(linked);
   EXPECT_NE(unlinked.value(), linked.value());
-  EXPECT_EQ(2u, UnitEntries(split_binary, split));
+  EXPECT_EQ(1u, UnitEntries(split_binary, split));
   EXPECT_EQ(0x1165u, linked.value()->base_address());
   EXPECT_EQ(0x1165u, linked.value()->ReadAddress(0));
   EXPECT_EQ(".", linked.value()->compilation_dir());
   ASSERT_EQ(1u, UnitEntries(main_binary, skeleton));
   auto skeleton_context = main_binary.GetUnitContext(skeleton);
   ASSERT_TRUE(skeleton_context);
-  auto repeated = split_binary.GetUnitContext(split, source);
+  auto repeated = split_binary.GetUnitContext(split);
   ASSERT_TRUE(repeated);
   EXPECT_EQ(linked.value(), repeated.value());
 
   split_binary.ClearDwarfCaches();
-  auto rebuilt = split_binary.GetUnitContext(split, source);
+  auto rebuilt = split_binary.GetUnitContext(split);
   ASSERT_TRUE(rebuilt);
   EXPECT_NE(linked.value(), rebuilt.value());
   EXPECT_EQ(0x1165u, rebuilt.value()->ReadAddress(0));
@@ -1218,14 +1255,13 @@ TEST_F(UnitContextCacheTest, CachesMalformedUnitError) {
   ASSERT_TRUE(unit);
   auto index = unit->GetUnitIndex();
 
-  auto initial = binary.GetUnitContext(index);
+  const auto& initial = binary.GetUnitContext(index);
   ASSERT_TRUE(initial.has_error());
   EXPECT_EQ("DWARF unit DIE for unit at offset 0x0: invalid root abbreviation code",
             initial.err().msg());
   ASSERT_EQ(1u, UnitEntries(binary, index));
-  auto repeated = binary.GetUnitContext(index);
-  ASSERT_TRUE(repeated.has_error());
-  EXPECT_EQ(initial.err(), repeated.err());
+  const auto& repeated = binary.GetUnitContext(index);
+  EXPECT_EQ(&initial, &repeated);
   EXPECT_EQ("", unit->GetCompilationDir());
 
   auto next_unit = binary.GetUnitAtIndex(UnitIndex(false, 1));

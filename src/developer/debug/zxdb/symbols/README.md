@@ -69,8 +69,10 @@ Public headers expose these symbol classes, factories, and evaluators:
   A DIE handle keeps its table alive through cache eviction and after
   a root-only load is replaced by a full load. Keep the binary alive while
   reading encoded attributes. Use `DwarfDie::ref()` to store the section and
-  offset for later lookup. Resolve names and decode attributes on the binary's
-  owning thread because those operations can use the unit context cache.
+  offset for later lookup. Index workers can resolve a DIE's name while the
+  module loads. Otherwise resolve names on the binary's owning thread,
+  because a parse error in another unit is reported to the log after
+  loading.
   Name lookup follows the specification, abstract origin, and type signature
   in that order. A Clang inline instance can reach its name through an
   abstract origin that points to a separate specification.
@@ -205,9 +207,10 @@ Callers and implementations must preserve these invariants:
   line contribution and passes the absolute offset in `.debug_line.dwo`
   to the line parser. DWARF 4 split location lists in `.debug_loc.dwo` are
   unsupported.
-- Each binary caches immutable unit contexts by native unit header. An
-  explicit skeleton supplied by the caller also participates in the cache key.
-  For split and normal sections in the same binary, the default lookup matches
+- Any thread can call `DwarfBinary::GetUnitContext()`. Each normal or split
+  unit has one slot for its immutable context or parse error. The first
+  reader publishes the result. Later readers borrow it without locking.
+  A split unit uses its installed skeleton link. Without a link it looks up
   the DWO ID in a DWARF 5 header or the GNU DWO ID in a DWARF 4 root DIE.
   Automatic linking requires one matching skeleton. LLVM 19 can use the sole
   normal info unit as an address provider for an unmatched split unit.
@@ -215,7 +218,7 @@ Callers and implementations must preserve these invariants:
 - The binary shares parsed abbreviation tables by section kind, offset, and
   contribution end. The unit context and DIE table use the same abbreviations.
   Each DIE table holds the abbreviations it needs through cache eviction.
-- Use `DwarfUnit`, unit contexts, line and file tables, and function address
+- Use `DwarfUnit`, line and file tables, and function address
   maps on the binary's owning thread. The module thread indexes the package.
   Each matched split compile unit records its own skeleton as the address
   table provider. Package type units have their own contributions and can
@@ -307,8 +310,10 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
 - `DwarfBinary::ClearDwarfCaches()` clears decoded line tables, file tables,
   function address maps, unit contexts, DIE tables, abbreviations, and type
   signature maps. Existing unit values can rebuild cache entries on demand.
-  Previously returned contexts and DIE handles keep their snapshots while the
-  section bytes stay alive.
+  The owner clears caches or calls `SetSkeletonUnit()` while no other thread
+  reads the binary. Clearing invalidates all borrowed context results.
+  Setting a skeleton invalidates the result for that split unit. A copied
+  shared pointer or DIE handle keeps its snapshot while the sections stay alive.
 - `Index::CreateIndex()` starts worker threads for the source file index when
   the binary has 256 KB or more of line tables: one, plus one for each 2 MB,
   up to six.

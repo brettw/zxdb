@@ -72,7 +72,9 @@ class DwarfDie {
   DwarfTag tag() const;
   uint64_t offset() const;  // Requires a valid DIE.
 
-  // Names borrow section bytes. Call on the binary's owning thread to resolve string forms.
+  // Names borrow section bytes from the binary. Index workers can resolve names while the module
+  // loads. Otherwise call on the binary's owning thread: a name can come from another unit, and
+  // a parse error in that unit is reported to the log once loading has finished.
   const char* short_name() const;
   const char* linkage_name() const;
 

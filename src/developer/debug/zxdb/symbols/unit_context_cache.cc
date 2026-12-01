@@ -16,11 +16,19 @@ UnitContextResult ShareContext(ErrOr<UnitContext> context) {
   return std::make_shared<const UnitContext>(context.take_value());
 }
 
+const UnitContext* GetSkeletonContext(UnitContextSource skeleton) {
+  if (!skeleton.binary || skeleton.index.is_dwo)
+    return nullptr;
+  const auto& context = skeleton.binary->GetUnitContext(skeleton.index);
+  return context ? context.value().get() : nullptr;
+}
+
 }  // namespace
 
 void UnitContextCache::Clear() {
-  normal_units_ = decltype(normal_units_)();
-  split_units_ = decltype(split_units_)();
+  for (auto& units : slots_)
+    for (auto& slot : units)
+      slot.Reset();
   skeletons_.reset();
   std::lock_guard lock(abbrev_mutex_);
   abbrevs_.clear();
@@ -47,32 +55,28 @@ std::shared_ptr<const ErrOr<AbbrevTable>> UnitContextCache::GetAbbrevs(
       .first->second;
 }
 
-UnitContextResult UnitContextCache::GetNormal(const DwarfSections& sections,
-                                              const UnitHeader& header, UnitSection kind) {
-  auto found = normal_units_.find(&header);
-  if (found != normal_units_.end())
-    return found->second;
-  auto abbrevs = GetAbbrevs(false, sections.abbrev, header.abbrev_offset);
-  auto result = ShareContext(UnitContext::Parse(sections, header, kind, {}, abbrevs.get()));
-  return normal_units_.emplace(&header, std::move(result)).first->second;
+const UnitContextResult& UnitContextCache::Create(const DwarfBinary& binary, UnitIndex index) {
+  std::lock_guard lock(creation_mutex_[index.is_dwo]);
+  auto& slot = slots_[index.is_dwo][index.index];
+  if (const auto* result = slot.result.load(std::memory_order_relaxed))
+    return *result;
+
+  const auto unit = binary.GetUnitHeader(index).value();
+  const auto* result = new UnitContextResult(
+      index.is_dwo ? ParseSplit(binary, index, unit.header, unit.section)
+                   : ParseNormal(binary.GetSections(), unit.header, unit.section));
+  slot.result.store(result, std::memory_order_release);
+  return *result;
 }
 
-UnitContextResult UnitContextCache::GetSplit(const DwarfBinary& binary, UnitIndex index,
-                                             const UnitHeader& header, UnitSection kind,
-                                             UnitContextSource skeleton) {
-  auto [begin, end] = split_units_.equal_range(&header);
-  for (auto it = begin; it != end; ++it) {
-    if (it->second.skeleton == skeleton)
-      return it->second.result;
-  }
-
-  auto result = ParseSplit(binary, index, header, kind, skeleton);
-  return split_units_.emplace(&header, SplitEntry{skeleton, std::move(result)})->second.result;
+UnitContextResult UnitContextCache::ParseNormal(const DwarfSections& sections,
+                                                const UnitHeader& header, UnitSection kind) {
+  auto abbrevs = GetAbbrevs(false, sections.abbrev, header.abbrev_offset);
+  return ShareContext(UnitContext::Parse(sections, header, kind, {}, abbrevs.get()));
 }
 
 UnitContextResult UnitContextCache::ParseSplit(const DwarfBinary& binary, UnitIndex index,
-                                               const UnitHeader& header, UnitSection kind,
-                                               UnitContextSource skeleton) {
+                                               const UnitHeader& header, UnitSection kind) {
   const auto& sections = binary.GetSections();
   AbbrevSection abbrev{sections.abbrev_dwo, header.abbrev_offset};
   UnitContext::Options options{.is_dwo = true};
@@ -91,9 +95,9 @@ UnitContextResult UnitContextCache::ParseSplit(const DwarfBinary& binary, UnitIn
     return UnitContext::Parse(sections, header, kind, options, abbrevs.get());
   };
 
+  const auto skeleton = binary.GetSkeletonUnit(index);
   if (skeleton.binary || binary.info_units_.size() == 0 || header.is_type_unit()) {
-    auto address = GetSkeletonContext(binary, skeleton);
-    return ShareContext(parse(address.get()));
+    return ShareContext(parse(GetSkeletonContext(skeleton)));
   }
 
   auto id = header.dwo_id;
@@ -103,10 +107,10 @@ UnitContextResult UnitContextCache::ParseSplit(const DwarfBinary& binary, UnitIn
     id = *unlinked ? unlinked->value().dwo_id() : std::nullopt;
   }
   auto match = id ? FindSkeleton(binary, *id) : std::nullopt;
-  auto address = match ? GetSkeletonContext(binary, {&binary, *match}) : nullptr;
+  auto address = match ? GetSkeletonContext({&binary, *match}) : nullptr;
   if (!address && unlinked)
     return ShareContext(std::move(*unlinked));
-  return ShareContext(parse(address.get()));
+  return ShareContext(parse(address));
 }
 
 std::optional<UnitIndex> UnitContextCache::FindSkeleton(const DwarfBinary& binary,
@@ -119,7 +123,7 @@ std::optional<UnitIndex> UnitContextCache::FindSkeleton(const DwarfBinary& binar
       if (header.unit_type == kUnitTypeSkeleton) {
         id = header.dwo_id;
       } else if (header.version < 5 && header.unit_type == kUnitTypeCompile) {
-        auto context = GetNormal(binary.GetSections(), header, UnitSection::kInfo);
+        const auto& context = binary.GetUnitContext(UnitIndex(false, i));
         if (context)
           id = context.value()->dwo_id();
       }
@@ -135,19 +139,6 @@ std::optional<UnitIndex> UnitContextCache::FindSkeleton(const DwarfBinary& binar
   // info unit even when its ID differs.
   auto found = skeletons_->find(dwo_id);
   return found == skeletons_->end() ? std::nullopt : found->second;
-}
-
-std::shared_ptr<const UnitContext> UnitContextCache::GetSkeletonContext(
-    const DwarfBinary& binary, UnitContextSource skeleton) {
-  if (!skeleton.binary || skeleton.index.is_dwo)
-    return {};
-  if (skeleton.binary != &binary)
-    return skeleton.binary->GetUnitContext(skeleton.index).take_value_or_empty();
-
-  // This binary already holds its owner-thread cache guard.
-  auto unit = binary.GetUnitHeader(skeleton.index);
-  return unit ? GetNormal(binary.GetSections(), unit->header, unit->section).take_value_or_empty()
-              : nullptr;
 }
 
 }  // namespace zxdb

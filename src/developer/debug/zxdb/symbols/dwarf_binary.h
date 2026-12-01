@@ -50,7 +50,7 @@ class SymbolLoadDiagnostics;
 // main binary to its split DWARF files and their skeleton units.
 //
 // Call on the binary's owning thread except where noted.
-// The owner builds the unit context, line table, and function address map caches on demand.
+// The owner builds the line table and function address map caches on demand.
 // Immutable section views and DIE snapshots can be read from other threads while the binary
 // stays alive.
 class DwarfBinary final {
@@ -116,14 +116,11 @@ class DwarfBinary final {
   // this DwarfBinary exists. A view is empty when its section is absent.
   const DwarfSections& GetSections() const;
 
-  // Returns cached metadata for a unit of this binary.
-  UnitContextResult GetUnitContext(UnitIndex index, UnitContextSource skeleton = {}) const;
+  // Any thread. Borrows the result until ClearDwarfCaches() or SetSkeletonUnit() for this unit.
+  const UnitContextResult& GetUnitContext(UnitIndex index) const;
 
-  // Returns cached metadata for the DIE's unit. A DIE from another binary yields an error.
-  UnitContextResult GetUnitContext(const DwarfDie& die, UnitContextSource skeleton = {}) const {
-    return die.belongs_to(*this) ? GetUnitContext(die.unit_index(), skeleton)
-                                 : UnitContextResult(Err("Unknown DWARF unit."));
-  }
+  // Any thread. As above, with an error for a DIE from another binary.
+  const UnitContextResult& GetUnitContext(const DwarfDie& die) const;
 
   // Returns the section views and offset for the unit's line program, if present.
   std::optional<LineProgramSource> GetLineProgramSource(UnitIndex index) const;
@@ -157,8 +154,9 @@ class DwarfBinary final {
   };
   SplitUnits ReadSplitUnits() const;
 
-  // Link a split unit to the main binary before decoding its symbols. The main binary
-  // must outlive this binary. Once linked, context lookups use the skeleton's address table.
+  // Owning thread, with no concurrent readers. Link a split unit to the main binary before decoding
+  // its symbols. The main binary must outlive this binary. Once linked, context lookups use the
+  // skeleton's address table.
   void SetSkeletonUnit(UnitIndex split, UnitContextSource skeleton);
   UnitContextSource GetSkeletonUnit(UnitIndex split) const;
 
@@ -201,9 +199,10 @@ class DwarfBinary final {
   // IsStrippedSequenceStart().
   uint64_t GetFirstCodeAddress() const { return first_code_address_; }
 
-  // Releases cached DIE tables, line and file tables, function address maps,
-  // unit contexts, abbreviation tables, and type signature maps. Later requests rebuild them on
-  // demand. Existing DIE handles keep their snapshots. Borrowed line table references expire.
+  // Owning thread, while no thread reads this binary or a split binary linked to it. Releases
+  // cached DIE tables, line and file tables, function address maps, unit contexts, abbreviation
+  // tables, and type signature maps. Later requests rebuild them on demand. Existing DIE handles
+  // keep their snapshots. Borrowed line table and unit context references expire.
   void ClearDwarfCaches();
 
  private:
@@ -291,8 +290,6 @@ class DwarfBinary final {
   // The abbreviation cache is shared with DIE table parsing.
   mutable UnitContextCache unit_contexts_;
 #ifndef NDEBUG
-  mutable std::atomic_flag unit_context_cache_active_;
-  // These caches can request unit contexts while building an entry.
   mutable std::atomic_flag unit_caches_active_;
 #endif
 
