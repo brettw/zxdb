@@ -4,11 +4,13 @@
 
 #include <sys/resource.h>
 
+#include <chrono>
 #include <cinttypes>
 #include <ctime>
 #include <filesystem>
 #include <iostream>
 
+#include "src/developer/debug/zxdb/expr/template_type_extractor.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/function.h"
 #include "src/developer/debug/zxdb/symbols/module_indexer.h"
@@ -63,19 +65,26 @@ Err Decode(DwarfBinary& binary, bool is_dwo, Counts& counts) {
   return Err();
 }
 
-double CpuMilliseconds() { return 1000.0 * std::clock() / CLOCKS_PER_SEC; }
+struct Timestamp {
+  double cpu_ms = 1000.0 * std::clock() / CLOCKS_PER_SEC;
+  std::chrono::steady_clock::time_point wall = std::chrono::steady_clock::now();
+
+  double WallMillisecondsSince(const Timestamp& start) const {
+    return std::chrono::duration<double, std::milli>(wall - start.wall).count();
+  }
+};
 
 Err Measure(const std::filesystem::path& input) {
   auto build_dir = input.parent_path().string();
-  double start = CpuMilliseconds();
+  const Timestamp start;
   TestSymbolModule setup(input.string(), "");
   if (Err err = setup.Init(build_dir, false); err.has_error())
     return err;
-  double loaded = CpuMilliseconds();
+  const Timestamp loaded;
   auto* module = setup.symbols();
   auto& binary = *module->binary();
-  auto indexed = IndexModule(module->GetWeakPtr(), binary, build_dir, nullptr);
-  double indexed_at = CpuMilliseconds();
+  auto indexed = IndexModule(module->GetWeakPtr(), binary, build_dir, ParseQualifiedFunctionName);
+  const Timestamp indexed_at;
 
   Counts counts;
   if (Err err = Decode(binary, false, counts); err.has_error())
@@ -86,16 +95,21 @@ Err Measure(const std::filesystem::path& input) {
     if (Err err = Decode(*dwo, true, counts); err.has_error())
       return err;
   }
-  double decoded = CpuMilliseconds();
+  const Timestamp decoded;
   counts.Mix(counts.functions);
   counts.Mix(counts.ranges);
   rusage usage;
   if (getrusage(RUSAGE_SELF, &usage) != 0)
     return Err("Could not read peak RSS.");
-  std::cout << "load_ms=" << loaded - start << " index_ms=" << indexed_at - loaded
-            << " decode_ms=" << decoded - indexed_at << " peak_mib=" << usage.ru_maxrss / 1024.0
-            << " dwos=" << indexed.details_units.size() << " functions=" << counts.functions
-            << " ranges=" << counts.ranges << " checksum=" << counts.checksum << '\n';
+  std::cout << "load_ms=" << loaded.cpu_ms - start.cpu_ms
+            << " load_wall_ms=" << loaded.WallMillisecondsSince(start)
+            << " index_ms=" << indexed_at.cpu_ms - loaded.cpu_ms
+            << " index_wall_ms=" << indexed_at.WallMillisecondsSince(loaded)
+            << " decode_ms=" << decoded.cpu_ms - indexed_at.cpu_ms
+            << " decode_wall_ms=" << decoded.WallMillisecondsSince(indexed_at)
+            << " peak_mib=" << usage.ru_maxrss / 1024.0 << " dwos=" << indexed.details_units.size()
+            << " functions=" << counts.functions << " ranges=" << counts.ranges
+            << " checksum=" << counts.checksum << '\n';
   return Err();
 }
 

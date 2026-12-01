@@ -8,7 +8,7 @@ from statistics import median
 import subprocess
 
 parser = argparse.ArgumentParser(description="Compare Release builds on the same DWARF input.")
-parser.add_argument("--cpu", required=True, type=int, help="logical CPU for taskset")
+parser.add_argument("--cpus", required=True, help="taskset CPU list, e.g. 7, 4-7 or 0,2")
 parser.add_argument("--runs", type=int, default=6, help="timed runs per build (default: 6)")
 parser.add_argument("--compare-input", type=Path, help="alternate two inputs on one build")
 parser.add_argument("input", type=Path)
@@ -17,7 +17,8 @@ args = parser.parse_args()
 if args.runs < 1:
     parser.error("--runs must be positive")
 
-metrics = ("load_ms", "index_ms", "decode_ms", "peak_mib")
+metrics = ("load_ms", "load_wall_ms", "index_ms", "index_wall_ms", "decode_ms", "decode_wall_ms",
+           "peak_mib")
 cases = [(build, args.input) for build in args.builds]
 if args.compare_input:
     if len(args.builds) != 1:
@@ -28,10 +29,12 @@ expected = None
 for run in range(args.runs + 1):
     for (build, path), rows in zip(cases, samples):
         benchmark = build.resolve() / "zxdb_symbol_benchmark"
-        command = ["taskset", "-c", str(args.cpu), benchmark, path]
+        command = ["taskset", "-c", args.cpus, benchmark, path]
         output = subprocess.check_output(command, text=True)
         fields = dict(field.split("=") for field in output.split())
-        values = [float(fields.pop(key)) for key in metrics]
+        # Older benchmark builds have only process CPU timings.
+        values = [float(fields.pop(key, "nan") if key.endswith("_wall_ms") else fields.pop(key))
+                  for key in metrics]
         if expected is None:
             expected = fields
         elif fields != expected:

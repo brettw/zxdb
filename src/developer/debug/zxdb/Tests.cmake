@@ -288,7 +288,7 @@ if(ZXDB_INDEX_BENCHMARK_BINARY)
   target_compile_definitions(zxdb_tests PRIVATE
     ZXDB_INDEX_BENCHMARK_BINARY="${ZXDB_INDEX_BENCHMARK_BINARY}")
   add_executable(zxdb_symbol_benchmark symbols/symbol_benchmark.cc symbols/test_symbol_module.cc)
-  target_link_libraries(zxdb_symbol_benchmark PRIVATE zxdb_symbols)
+  target_link_libraries(zxdb_symbol_benchmark PRIVATE zxdb_expr)
   target_compile_definitions(zxdb_symbol_benchmark PRIVATE
     ZXDB_INDEX_BENCHMARK_BINARY="${ZXDB_INDEX_BENCHMARK_BINARY}")
   set_target_properties(zxdb_symbol_benchmark PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")

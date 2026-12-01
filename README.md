@@ -145,20 +145,23 @@ measurement. The benchmark also excludes module teardown and later symbol querie
 
 The same CMake option enables `zxdb_symbol_benchmark [binary]`. It times
 symbol loading, `IndexModule()`, and factory decoding of every function and
-inline DIE, including those in separate DWOs. With no argument it uses
+inline DIE, including those in separate DWOs. Indexing uses the production
+function name parser. With no input path the benchmark uses
 `ZXDB_INDEX_BENCHMARK_BINARY`. Generate the split fixture once and pass the
 same input to both Release builds.
 
 ```sh
 cmake --build build-release --target zxdb_symbol_benchmark -j 4
 python3 scripts/make_symbol_benchmark_fixture.py build-release/split-fixture
-python3 scripts/compare_symbol_benchmarks.py --cpu 7 --runs 6 \
+python3 scripts/compare_symbol_benchmarks.py --cpus 7 --runs 6 \
   build-release/split-fixture/large-split.so build-release /path/to/other-release
 ```
 
-Choose an available logical CPU. The driver warms each build once, alternates
-fresh processes, checks decoded counts and checksums, and prints median process
-CPU milliseconds per stage and peak RSS in MiB.
+Use `--cpus` with a taskset list such as `7` or `4-7`. The driver
+warms each build once, alternates fresh processes, checks decoded counts and
+checksums, and prints median wall and process CPU milliseconds per stage and
+median peak RSS in MiB. The wall columns show `nan` for older builds that
+report only CPU time.
 
 ## Formatting
 
