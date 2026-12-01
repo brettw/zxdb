@@ -31,6 +31,7 @@
 #include "src/developer/debug/zxdb/symbols/line_program_test_util.h"
 #include "src/developer/debug/zxdb/symbols/module_indexer.h"
 #include "src/developer/debug/zxdb/symbols/module_symbols_impl.h"
+#include "src/developer/debug/zxdb/symbols/symbol_load_diagnostics.h"
 #include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
 #include "src/developer/debug/zxdb/symbols/variable.h"
 #include "src/lib/elflib/elflib.h"
@@ -180,9 +181,10 @@ TEST(DwarfBinary, DieErrorsDuringIndexingAndLookup) {
 
   TestSymbolModule indexed(path, "");
   ASSERT_TRUE(indexed.Init("", true).ok());
-  EXPECT_EQ((std::vector<std::string>{path + ": DWARF DIE at offset 0xb in unit at 0x0: "
-                                             "unknown abbreviation code"}),
-            indexed.symbols()->GetStatus().load_problems.messages);
+  const std::vector<std::string> expected{path +
+                                          ": DWARF DIE at offset 0xb in unit at 0x0: "
+                                          "unknown abbreviation code"};
+  EXPECT_EQ(expected, indexed.symbols()->GetStatus().load_problems.messages);
 
   TestSymbolModule lazy(path, "");
   ASSERT_TRUE(lazy.Init("", false).ok());
@@ -190,6 +192,18 @@ TEST(DwarfBinary, DieErrorsDuringIndexingAndLookup) {
   ASSERT_TRUE(unit);
   EXPECT_FALSE(unit->GetUnitDie());
   EXPECT_EQ(0u, lazy.symbols()->GetStatus().load_problems.count());
+
+  auto diagnostics = std::make_shared<SymbolLoadDiagnostics>();
+  DwarfBinary binary(path, "", "");
+  ASSERT_TRUE(binary.Load({}, DwarfSymbolFactory::kMainBinary, diagnostics).ok());
+  unit = binary.GetUnitAtIndex(UnitIndex(false, 0));
+  ASSERT_TRUE(unit);
+  EXPECT_FALSE(unit->GetUnitDie());
+  EXPECT_EQ(expected, diagnostics->TakeProblems().messages);
+  // The failed full table is cached, so neither request parses or reports the bad root again.
+  EXPECT_FALSE(unit->GetUnitDie(DwarfDie::Load::kRootOnly));
+  EXPECT_FALSE(unit->GetUnitDie());
+  EXPECT_EQ(0u, diagnostics->TakeProblems().count());
 }
 
 TEST(DwarfBinary, ZstdCompressedSections) {
@@ -669,24 +683,32 @@ class DwarfPackageFixture {
 
 class DwarfPackageTest : public testing::TestWithParam<uint16_t> {};
 
-TEST_P(DwarfPackageTest, ReadsPackageAbbreviationsOnWorkerThread) {
+TEST_P(DwarfPackageTest, ConcurrentDieTableLoads) {
   DwarfPackageFixture fixture(GetParam());
   DwarfBinary binary(fixture.sections());
   std::array<DwarfDie, 2> roots;
-  std::jthread reader([&] {
-    for (size_t i = 0; i < roots.size(); ++i)
+  std::barrier start(roots.size() + 1);
+  std::vector<std::thread> readers;
+  for (size_t i = 0; i < roots.size(); ++i) {
+    readers.emplace_back([&, i] {
+      start.arrive_and_wait();
       roots[i] = binary.GetDieAtOffset(fixture.root_ref(i), true);
-  });
+    });
+  }
   // Unit context lookups on the owning thread share the abbreviation cache with raw DIE lookups.
+  start.arrive_and_wait();
   for (size_t i = 0; i < fixture.kIds.size(); ++i) {
     auto context = binary.GetUnitContext(UnitIndex(true, i));
     EXPECT_TRUE(context) << context.err().msg();
   }
-  reader.join();
+  for (auto& reader : readers)
+    reader.join();
 
-  // Each fixture root uses a distinct abbreviation code and encodes its file name.
+  // Each package contribution encodes one childless root with its own abbreviation and file name.
   for (size_t i = 0; i < roots.size(); ++i) {
     ASSERT_TRUE(roots[i]);
+    EXPECT_EQ(1u, roots[i].unit_die_count());
+    EXPECT_EQ(UnitIndex(true, i), roots[i].unit_index());
     EXPECT_STREQ(fixture.kNames[i], roots[i].short_name());
   }
 }

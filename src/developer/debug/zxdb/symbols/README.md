@@ -245,11 +245,16 @@ Callers and implementations must preserve these invariants:
   collector during loading and indexing. After workers join, the module keeps
   the first 20 distinct messages and the count of omitted problems in its
   symbol status. Later lookups do not change that status.
-- Raw DIE and signature lookups can run from other threads. They use immutable
-  unit lists and package abbreviation bounds computed at load time. One lock
-  protects DIE table builds, eviction, and the signature maps. A table build
-  can acquire the abbreviation cache lock while holding the DIE cache lock.
-  Readers can share snapshots while the binary keeps the section bytes alive.
+- Any thread can look up a raw DIE by section offset or type signature on
+  `DwarfBinary`. Unit lists and package bounds are fixed at load time.
+  Threads parse DIE tables concurrently. The cache lock protects slot lookup,
+  installation, per-unit eviction, and the signature maps. If two loads race,
+  each uses the installed table if it satisfies the request. A full table
+  satisfies both load levels. Eviction releases the cached pointer. Readers
+  keep their snapshots, and an in-flight load can install a new table.
+  Keep the binary alive while reading section bytes. Workers that can encounter
+  parse errors need the load diagnostics collector. Without it, the caller
+  reports errors directly to the log backend.
 - The address-to-unit map uses `.debug_aranges` first. It uses root DIE ranges
   for units without a parsed set and clips overlaps at the start of the later
   range. The map and the symbol factory omit ranges that start at address

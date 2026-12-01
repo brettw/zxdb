@@ -603,10 +603,15 @@ std::shared_ptr<const DwarfDie::UnitTable> DwarfBinary::GetDieTable(UnitIndex in
   if (index.index >= entries.size())
     return nullptr;
 
-  std::unique_lock lock(die_cache_mutex_);
-  auto& table = entries[index.index];
-  if (table && (load == DwarfDie::Load::kRootOnly || table->load == DwarfDie::Load::kAllDies))
-    return table;
+  auto& slot = entries[index.index];
+  auto satisfies_request = [&] {
+    return slot && (load == DwarfDie::Load::kRootOnly || slot->load == DwarfDie::Load::kAllDies);
+  };
+  {
+    std::lock_guard lock(die_cache_mutex_);
+    if (satisfies_request())
+      return slot;
+  }
 
   const auto unit = GetUnitHeader(index);
   std::optional<UnitContextCache::AbbrevSection> abbrev_section = UnitContextCache::AbbrevSection{
@@ -627,8 +632,12 @@ std::shared_ptr<const DwarfDie::UnitTable> DwarfBinary::GetDieTable(UnitIndex in
   auto parsed = DieTable::Parse(bytes, unit->header, sections_.endian, std::move(abbrevs), load);
   auto snapshot = std::make_shared<const DwarfDie::UnitTable>(
       this, index, unit->section, std::move(parsed), sections_.endian, load);
-  table = snapshot;
-  lock.unlock();
+  {
+    std::lock_guard lock(die_cache_mutex_);
+    if (satisfies_request())
+      return slot;
+    slot = snapshot;
+  }
   if (snapshot->error().has_error())
     ReportProblem(snapshot->error().msg());
   return snapshot;

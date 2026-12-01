@@ -4,6 +4,8 @@
 
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
 
+#include <array>
+#include <barrier>
 #include <latch>
 #include <optional>
 #include <thread>
@@ -353,6 +355,56 @@ TEST(DwarfDie, NameFromTypeSignature) {
   EXPECT_STREQ("specification_linkage", all_links.linkage_name());
 }
 
+TEST(DwarfDie, ConcurrentFullTableLoads) {
+  DieTree tree;
+  const auto ref = DwarfDieRef::Main(tree.root_offset);
+  std::array<DwarfDie, 8> roots;
+  std::barrier start(roots.size());
+  std::vector<std::thread> readers;
+  for (auto& root : roots) {
+    readers.emplace_back([&] {
+      start.arrive_and_wait();
+      root = tree.binary().GetDieAtOffset(ref, false);
+    });
+  }
+  for (auto& reader : readers)
+    reader.join();
+
+  // DieTree encodes four DIEs and two child-list terminators.
+  const auto cached = tree.root();
+  ASSERT_TRUE(cached);
+  for (const auto& root : roots) {
+    ASSERT_TRUE(root);
+    EXPECT_EQ(6u, root.unit_die_count());
+    // Each table owns its header. Equal DIE offsets alone don't identify a shared table.
+    EXPECT_EQ(&cached.unit_header(), &root.unit_header());
+  }
+}
+
+TEST(DwarfDie, ConcurrentRootAndFullTableLoads) {
+  DieTree tree;
+  const auto ref = DwarfDieRef::Main(tree.root_offset);
+  std::barrier start(2);
+  DwarfDie root;
+  std::thread reader([&] {
+    start.arrive_and_wait();
+    root = tree.binary().GetUnitDieForRef(ref, false);
+  });
+  start.arrive_and_wait();
+  const auto full = tree.binary().GetDieAtOffset(ref, false);
+  reader.join();
+
+  // The root request can see just the root or all six entries in DieTree.
+  ASSERT_TRUE(full);
+  EXPECT_EQ(6u, full.unit_die_count());
+  ASSERT_TRUE(root);
+  if (root.unit_die_count() != 1u)
+    EXPECT_EQ(&full.unit_header(), &root.unit_header());
+  const auto cached = tree.root(DwarfDie::Load::kRootOnly);
+  ASSERT_TRUE(cached);
+  EXPECT_EQ(&full.unit_header(), &cached.unit_header());
+}
+
 TEST(DwarfDie, CacheEvictionPreservesSnapshots) {
   DieTree tree;
   const auto unit = tree.unit();
@@ -369,8 +421,11 @@ TEST(DwarfDie, CacheEvictionPreservesSnapshots) {
   ASSERT_TRUE(full.first_child());
   EXPECT_EQ(root_only, full);
   EXPECT_FALSE(root_only.first_child());
-  EXPECT_EQ(full, tree.root(DwarfDie::Load::kRootOnly));
-  EXPECT_EQ(full.unit_die_count(), tree.root(DwarfDie::Load::kRootOnly).unit_die_count());
+  {
+    auto cached = tree.root(DwarfDie::Load::kRootOnly);
+    ASSERT_TRUE(cached);
+    EXPECT_EQ(&full.unit_header(), &cached.unit_header());
+  }
   EXPECT_FALSE(unit->GetDieAtIndex(full.unit_die_count()));
   EXPECT_FALSE(unit->GetDieAtIndex(uint64_t{1} << 32));
   EXPECT_FALSE(unit->GetDieAtOffset(DwarfDieRef::Type(tree.function_offset)));
@@ -386,7 +441,10 @@ TEST(DwarfDie, CacheEvictionPreservesSnapshots) {
     ASSERT_TRUE(die);
     EXPECT_EQ(DwarfTag::kSubprogram, die.tag());
     EXPECT_EQ(root_ref, die.parent().ref());
-    EXPECT_EQ(die, tree.binary().GetDieAtOffset(die.ref(), die.unit_is_dwo()));
+    auto rebuilt = tree.binary().GetDieAtOffset(die.ref(), die.unit_is_dwo());
+    ASSERT_TRUE(rebuilt);
+    EXPECT_EQ(die, rebuilt);
+    EXPECT_NE(&die.unit_header(), &rebuilt.unit_header());
   });
   holding_table.wait();
 

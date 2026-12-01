@@ -92,7 +92,11 @@ directly from in-memory fixtures.
   payloads and omits zero-width forms.
 - The DIE table owns the entries, shares the abbreviation table, and borrows
   the section bytes. Readers can share the table across threads while the
-  section bytes stay alive. The table uses 64-bit section offsets and
+  section bytes stay alive. Threads can parse the same or different units
+  concurrently. `DwarfBinary` installs a parsed table only if its cache
+  slot is empty or a full load upgrades a root-only table. Evicting a
+  unit's table leaves existing readers' snapshots valid.
+  The table uses 64-bit section offsets and
   32-bit indices. Index zero identifies the root. Large entry arrays grow in
   increments of half their capacity to limit spare capacity and reduce the
   size of the allocations they require during parsing.

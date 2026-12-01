@@ -51,8 +51,10 @@ class SymbolLoadDiagnostics;
 //
 // Call on the binary's owning thread except where noted.
 // The owner builds the line table and function address map caches on demand.
-// Immutable section views and DIE snapshots can be read from other threads while the binary
-// stays alive.
+// Any thread can read immutable section views and DIE snapshots while the binary stays alive.
+// Raw DIE lookups can build tables concurrently with each other and with per-unit eviction.
+// Keep the load diagnostics collector alive when workers can encounter parse errors. Without it,
+// ReportProblem() calls the log backend on the calling thread.
 class DwarfBinary final {
  public:
   // The fields from an ELF symbol table entry that the symbol index uses.
@@ -112,7 +114,7 @@ class DwarfBinary final {
   // This permits loading symbols from the program itself, such as PLT entries.
   bool HasBinary() const;
 
-  // Returns views of this binary's DWARF sections. The views stay valid while
+  // Any thread. Returns views of this binary's DWARF sections. The views stay valid while
   // this DwarfBinary exists. A view is empty when its section is absent.
   const DwarfSections& GetSections() const;
 
@@ -228,6 +230,7 @@ class DwarfBinary final {
                                                          DwarfDie::Load load) const;
   DwarfDie GetDieAtIndex(UnitIndex index, uint64_t die_index, DwarfDie::Load load) const;
   DwarfDie GetDieAtOffset(UnitIndex index, uint64_t die_offset) const;
+  // Any thread. Evicts the current snapshot. An in-flight lookup can install a new one.
   void ClearDieCache(UnitIndex index) const;
 
   std::shared_ptr<const LineFileTable> GetLineFileTable(UnitIndex unit, uint64_t file_index) const;
@@ -278,8 +281,7 @@ class DwarfBinary final {
   std::vector<PackageUnitResult> package_units_;
   std::vector<UnitContextSource> external_skeletons_;
 
-  // Serializes table builds and eviction across units, and protects the signature maps. A
-  // table build can take the abbreviation cache lock while holding this lock.
+  // Protects the DIE table slots and signature maps. DIE tables are parsed outside this lock.
   mutable std::mutex die_cache_mutex_;
   mutable std::array<std::vector<std::shared_ptr<const DwarfDie::UnitTable>>, 2> die_tables_;
 
