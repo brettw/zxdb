@@ -508,6 +508,12 @@ DwarfDieRef DwarfBinary::GetUnitRef(UnitIndex index, std::optional<uint64_t> off
   return unit->section == UnitSection::kInfo ? DwarfDieRef::Main(value) : DwarfDieRef::Type(value);
 }
 
+std::optional<uint64_t> DwarfBinary::GetUnitSize(UnitIndex index) const {
+  if (auto unit = GetUnitHeader(index))
+    return unit->header.next_unit_offset() - unit->header.offset;
+  return std::nullopt;
+}
+
 std::optional<DwarfUnit> DwarfBinary::GetUnitAtIndex(UnitIndex index) {
   if (index.index >= (index.is_dwo ? GetDWOUnitCount() : GetNormalUnitCount()))
     return std::nullopt;
@@ -620,13 +626,18 @@ std::shared_ptr<const DwarfDie::UnitTable> DwarfBinary::GetDieTable(UnitIndex in
     return nullptr;
 
   auto& slot = entries[index.index];
-  auto satisfies_request = [&] {
-    return slot && (load == DwarfDie::Load::kRootOnly || slot->load == DwarfDie::Load::kAllDies);
-  };
   {
-    std::lock_guard lock(die_cache_mutex_);
-    if (satisfies_request())
-      return slot;
+    std::unique_lock lock(die_cache_mutex_);
+    for (;;) {
+      if (slot.table &&
+          (load == DwarfDie::Load::kRootOnly || slot.table->load == DwarfDie::Load::kAllDies))
+        return slot.table;
+      if (!slot.building)
+        break;
+      die_table_ready_.wait(lock);
+    }
+    slot.building = true;
+    ++die_table_parse_count_;
   }
 
   const auto unit = GetUnitHeader(index);
@@ -650,10 +661,10 @@ std::shared_ptr<const DwarfDie::UnitTable> DwarfBinary::GetDieTable(UnitIndex in
       this, index, unit->section, std::move(parsed), sections_.endian, load);
   {
     std::lock_guard lock(die_cache_mutex_);
-    if (satisfies_request())
-      return slot;
-    slot = snapshot;
+    slot.table = snapshot;
+    slot.building = false;
   }
+  die_table_ready_.notify_all();
   if (snapshot->error().has_error())
     ReportProblem(snapshot->error().msg());
   return snapshot;
@@ -676,7 +687,8 @@ DwarfDie DwarfBinary::GetDieAtOffset(UnitIndex index, uint64_t die_offset) const
 
 void DwarfBinary::ClearDieCache(UnitIndex index) const {
   std::lock_guard lock(die_cache_mutex_);
-  die_tables_[index.is_dwo][index.index].reset();
+  // An in-flight build can still publish its snapshot after this eviction.
+  die_tables_[index.is_dwo][index.index].table.reset();
 }
 
 DwarfDie DwarfBinary::GetDieAtOffset(DwarfDieRef die_ref, bool is_dwo) const {
@@ -829,8 +841,8 @@ void DwarfBinary::ClearDwarfCaches() {
   // A cross-unit reference can reload a previously indexed unit. Release those tables too.
   std::lock_guard lock(die_cache_mutex_);
   for (auto& entries : die_tables_) {
-    for (auto& entry : entries)
-      entry.reset();
+    for (auto& slot : entries)
+      slot.table.reset();
   }
   signature_to_die_.reset();
   unit_contexts_.Clear();

@@ -8,8 +8,8 @@
 
 #include <algorithm>
 #include <cinttypes>
-#include <thread>
 
+#include "src/developer/debug/zxdb/common/host_util.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/line_file_table.h"
 #include "src/developer/debug/zxdb/symbols/line_program.h"
@@ -39,8 +39,7 @@ size_t GetDefaultTaskCount(const std::vector<LineTableJob>& jobs) {
     total += job.size;
   if (total < kMinBytesForTasks)
     return 0;
-  size_t hardware = std::max<size_t>(std::thread::hardware_concurrency(), 1);
-  return std::min<size_t>({1 + total / kBytesPerExtraTask, kMaxTasks, hardware});
+  return std::min<size_t>({1 + total / kBytesPerExtraTask, kMaxTasks, GetAvailableCpuCount()});
 }
 
 // Returns the size of the line table at the offset from its unit length, or 0 if it is invalid.

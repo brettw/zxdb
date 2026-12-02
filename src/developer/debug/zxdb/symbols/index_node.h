@@ -5,8 +5,10 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_INDEX_NODE_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_INDEX_NODE_H_
 
+#include <array>
 #include <iosfwd>
 #include <map>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -90,17 +92,17 @@ class IndexNode {
   IndexNode* AddChild(Kind kind, std::string_view name, const SymbolRef& ref);
   void AddDie(const SymbolRef& ref);
 
-  const Map& namespaces() const { return children_[static_cast<int>(Kind::kNamespace)]; }
-  Map& namespaces() { return children_[static_cast<int>(Kind::kNamespace)]; }
+  const Map& namespaces() const { return MapForKind(Kind::kNamespace); }
+  Map& namespaces() { return MapForKind(Kind::kNamespace); }
 
-  const Map& types() const { return children_[static_cast<int>(Kind::kType)]; }
-  Map& types() { return children_[static_cast<int>(Kind::kType)]; }
+  const Map& types() const { return MapForKind(Kind::kType); }
+  Map& types() { return MapForKind(Kind::kType); }
 
-  const Map& functions() const { return children_[static_cast<int>(Kind::kFunction)]; }
-  Map& functions() { return children_[static_cast<int>(Kind::kFunction)]; }
+  const Map& functions() const { return MapForKind(Kind::kFunction); }
+  Map& functions() { return MapForKind(Kind::kFunction); }
 
-  const Map& vars() const { return children_[static_cast<int>(Kind::kVar)]; }
-  Map& vars() { return children_[static_cast<int>(Kind::kVar)]; }
+  const Map& vars() const { return MapForKind(Kind::kVar); }
+  Map& vars() { return MapForKind(Kind::kVar); }
 
   // Returns the map for the given child kind. This will assert for >= kEndPhysical ("kNone" and
   // "kRoot") which aren't child kinds.
@@ -132,9 +134,9 @@ class IndexNode {
 
   Kind kind_;
 
-  // TODO(brettw) evaluate whether we can save a lot of memory using optionally-null unique_ptrs
-  // here since in most cases all but one of these maps will be empty.
-  Map children_[static_cast<int>(Kind::kEndPhysical)];
+  // Most nodes are leaves. Allocate the four maps together on the first insertion so a
+  // reference to one map stays valid when another kind gets children.
+  std::unique_ptr<std::array<Map, static_cast<size_t>(Kind::kEndPhysical)>> children_;
 
   // Contains the references to the definitions (if possible) or the declarations (if not) of the
   // type, function, or variable, in SymbolRef order. This will not have any entries for namespaces.

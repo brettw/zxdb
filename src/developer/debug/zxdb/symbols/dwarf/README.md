@@ -92,9 +92,9 @@ directly from in-memory fixtures.
   payloads and omits zero-width forms.
 - The DIE table owns the entries, shares the abbreviation table, and borrows
   the section bytes. Readers can share the table across threads while the
-  section bytes stay alive. Threads can parse the same or different units
-  concurrently. `DwarfBinary` installs a parsed table only if its cache
-  slot is empty or a full load upgrades a root-only table. Evicting a
+  section bytes stay alive. `DwarfBinary` lets different units parse
+  concurrently. One reader builds each unit's table while readers that
+  need it wait. A full load upgrades a cached root-only table. Evicting a
   unit's table leaves existing readers' snapshots valid. During module
   loading, workers may walk these snapshots, read attributes, resolve names
   and follow references into other units. Each worker has its own scanner

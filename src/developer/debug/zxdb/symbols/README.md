@@ -249,11 +249,12 @@ Callers and implementations must preserve these invariants:
   symbol status. Later lookups do not change that status.
 - Any thread can look up a raw DIE by section offset or type signature on
   `DwarfBinary`. Unit lists and package bounds are fixed at load time.
-  Threads parse DIE tables concurrently. The cache lock protects slot lookup,
-  installation, per-unit eviction, and the signature maps. If two loads race,
-  each uses the installed table if it satisfies the request. A full table
-  satisfies both load levels. Eviction releases the cached pointer. Readers
-  keep their snapshots, and an in-flight load can install a new table.
+  Different units can parse concurrently. Each unit has at most one DIE
+  table build in flight. Readers can use a sufficient cached table during
+  a build. Other readers wait for publication and recheck the load level
+  under the cache lock. A full table satisfies both load levels. Eviction
+  releases the cached pointer. Readers keep their snapshots, and an
+  in-flight load can install a new table.
   Keep the binary alive while reading section bytes. A worker that encounters
   a parse error must have a live load diagnostics collector. Only the module's
   owning thread can report directly to the log backend, including for a DWO
@@ -323,10 +324,14 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
   Setting a skeleton invalidates the result for that split unit. A copied
   shared pointer or DIE handle keeps its snapshot while the sections stay alive.
 - `SystemSymbols` owns the session's indexing pool. `Index::CreateIndex()`
-  posts line table tasks before it indexes the DIEs. Below 256 KiB of line
-  tables it scans inline. Otherwise it posts one task plus one per 2 MiB,
-  up to six and the hardware thread count. Each task has its own path
-  resolver. The calling thread merges the results in job order.
+  indexes units inline below 64 KiB of unit data. It schedules line table
+  work before unit indexing. Below 256 KiB of line tables it scans them
+  inline. Otherwise it posts one line table task plus one per 2 MiB,
+  up to six tasks. Each pass uses at most eight unit workers. Both task
+  counts respect the available CPU count.
+  Each task has its own path resolver. Unit workers claim the largest
+  remaining unit and index it into a private tree. The pass merges these
+  trees pairwise and collects the file index in line table job order.
 - `ElfSymbolRecord::GetUnmangledName()` demangles and caches the name on demand.
   Loading a module builds the raw ELF name and address indices. The first
   function-name lookup or completion indexes the source spellings of defined

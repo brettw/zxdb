@@ -143,10 +143,12 @@ alternate runs of the baseline and changed versions. Name demangling is deferred
 until a symbol's display name is requested, so that cost is outside the loading
 measurement. The benchmark also excludes module teardown and later symbol queries.
 
-The same CMake option enables `zxdb_symbol_benchmark [binary]`. It times
-symbol loading, `IndexModule()`, and factory decoding of every function and
-inline DIE, including those in separate DWOs. Indexing uses the production
-function name parser. With no input path the benchmark uses
+The same CMake option enables `zxdb_symbol_benchmark [--threads N] [binary]`.
+Main-binary indexing uses up to eight unit workers within the available CPU count.
+The optional limit can reduce that number.
+The benchmark times symbol loading, `IndexModule()`, and factory decoding
+of every function and inline DIE, including those in separate DWOs. Indexing
+uses the production function name parser. With no input path the benchmark uses
 `ZXDB_INDEX_BENCHMARK_BINARY`. Generate the split fixture once and pass the
 same input to both Release builds.
 

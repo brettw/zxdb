@@ -27,10 +27,12 @@ class FunctionNameIndex {
   FunctionNameIndex(const IndexNode& root, FunctionNameParser function_name_parser)
       : root_(root), function_name_parser_(function_name_parser) {}
 
+  FunctionNameParser function_name_parser() const { return function_name_parser_; }
+
   void Add(Identifier name, Ref ref);
   void AddLinkageName(const char* name, Ref ref, std::string_view indexed_name = {});
   void AddQualifiedName(const std::string& name, Ref ref);
-  // Merges the DWARF entries of a split unit's index. ELF records are added to the module's own
+  // Merges a unit worker's DWARF entries. ELF records are added to the module's own
   // index later, so other never has any.
   void MergeFrom(FunctionNameIndex& other) { entries_.merge(other.entries_); }
 

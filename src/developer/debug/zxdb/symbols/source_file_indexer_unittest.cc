@@ -4,10 +4,9 @@
 
 #include "src/developer/debug/zxdb/symbols/source_file_indexer.h"
 
-#include <thread>
-
 #include <gtest/gtest.h>
 
+#include "src/developer/debug/zxdb/common/host_util.h"
 #include "src/developer/debug/zxdb/symbols/dwarf/data_reader.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
@@ -339,7 +338,7 @@ TEST(SourceFileIndexer, DefaultTaskCount) {
   EXPECT_EQ(0u, pool.thread_count_for_testing());
 
   // The task count depends on the bytes of line table data. Pretend the tables are large.
-  if (std::thread::hardware_concurrency() >= 2) {
+  if (GetAvailableCpuCount() >= 2) {
     for (LineTableJob& job : jobs)
       job.size = 1024 * 1024;
     SourceFileIndexer large(group, jobs);

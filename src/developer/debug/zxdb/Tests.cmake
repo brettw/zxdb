@@ -71,6 +71,7 @@ add_executable(zxdb_tests
   common/err_or_unittest.cc
   common/file_util_unittest.cc
   common/fuzzy_matcher_unittest.cc
+  common/host_util_unittest.cc
   common/inet_util_unittest.cc
   common/join_callbacks_unittest.cc
   common/leb_unittest.cc

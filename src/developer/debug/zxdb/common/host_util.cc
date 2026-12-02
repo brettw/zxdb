@@ -8,13 +8,28 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-#if defined(__APPLE__)
+#include <algorithm>
+#include <thread>
+
+#if defined(__linux__)
+#include <sched.h>
+#elif defined(__APPLE__)
 #include <crt_externs.h>
 
 #include <mach-o/dyld.h>
 #endif
 
 namespace zxdb {
+
+size_t GetAvailableCpuCount() {
+#if defined(__linux__)
+  // This fails on a machine with more CPUs than cpu_set_t holds (1024). Count them all then.
+  cpu_set_t mask;
+  if (sched_getaffinity(0, sizeof(mask), &mask) == 0)
+    return std::max(CPU_COUNT(&mask), 1);
+#endif
+  return std::max(std::thread::hardware_concurrency(), 1u);
+}
 
 std::string GetSelfPath() {
   std::string result;

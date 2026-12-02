@@ -5,9 +5,15 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_COMMON_HOST_UTIL_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_COMMON_HOST_UTIL_H_
 
+#include <stddef.h>
+
 #include <string>
 
 namespace zxdb {
+
+// Returns the number of CPUs the calling thread may run on, which follows the affinity mask
+// that taskset and cgroup cpusets set. Never returns 0.
+size_t GetAvailableCpuCount();
 
 // Returns the path (dir + file name) of the current executable.
 std::string GetSelfPath();

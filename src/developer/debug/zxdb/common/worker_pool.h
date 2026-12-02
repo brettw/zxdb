@@ -44,6 +44,7 @@ class WorkerPool {
     size_t pending_ = 0;  // Queued and running tasks, protected by the pool mutex.
   };
 
+  size_t max_threads() const { return max_threads_; }
   size_t thread_count_for_testing() const;
 
  private:

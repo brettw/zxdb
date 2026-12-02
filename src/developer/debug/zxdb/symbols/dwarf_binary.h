@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <ctime>
 #include <map>
@@ -158,6 +159,12 @@ class DwarfBinary final {
   // within each section set.
   std::optional<DwarfUnit> GetUnitAtIndex(UnitIndex index);
 
+  // Encoded bytes including the unit header, or nullopt for an unknown unit.
+  std::optional<uint64_t> GetUnitSize(UnitIndex index) const;
+
+  // Read after all DIE table readers join.
+  size_t die_table_parse_count_for_testing() const { return die_table_parse_count_; }
+
   struct SplitUnits {
     // Without an ID, only a file containing exactly one split compile unit matches.
     ErrOr<UnitIndex> FindCompileUnit(std::optional<uint64_t> dwo_id) const;
@@ -294,7 +301,13 @@ class DwarfBinary final {
 
   // Protects the DIE table slots and signature maps. DIE tables are parsed outside this lock.
   mutable std::mutex die_cache_mutex_;
-  mutable std::array<std::vector<std::shared_ptr<const DwarfDie::UnitTable>>, 2> die_tables_;
+  struct DieTableSlot {
+    std::shared_ptr<const DwarfDie::UnitTable> table;
+    bool building = false;
+  };
+  mutable std::condition_variable die_table_ready_;
+  mutable std::array<std::vector<DieTableSlot>, 2> die_tables_;
+  mutable size_t die_table_parse_count_ = 0;
 
   // Separate maps for normal and DWO units preserve the section that owns the reference.
   using SignatureMap = std::map<uint64_t, DwarfDieRef>;

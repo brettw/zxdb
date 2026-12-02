@@ -370,6 +370,7 @@ TEST(DwarfDie, ConcurrentFullTableLoads) {
   for (auto& reader : readers)
     reader.join();
 
+  EXPECT_EQ(1u, tree.binary().die_table_parse_count_for_testing());
   // DieTree encodes four DIEs and two child-list terminators.
   const auto cached = tree.root();
   ASSERT_TRUE(cached);
@@ -398,6 +399,8 @@ TEST(DwarfDie, ConcurrentRootAndFullTableLoads) {
   ASSERT_TRUE(full);
   EXPECT_EQ(6u, full.unit_die_count());
   ASSERT_TRUE(root);
+  EXPECT_EQ(root.unit_die_count() == 1u ? 2u : 1u,
+            tree.binary().die_table_parse_count_for_testing());
   if (root.unit_die_count() != 1u)
     EXPECT_EQ(&full.unit_header(), &root.unit_header());
   const auto cached = tree.root(DwarfDie::Load::kRootOnly);

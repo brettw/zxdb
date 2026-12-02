@@ -6,9 +6,11 @@
 
 #include <algorithm>
 
+#include "src/developer/debug/zxdb/common/host_util.h"
+
 namespace zxdb {
 
-WorkerPool::WorkerPool() : WorkerPool(std::clamp(std::thread::hardware_concurrency(), 1u, 8u)) {}
+WorkerPool::WorkerPool() : WorkerPool(GetAvailableCpuCount()) {}
 
 WorkerPool::~WorkerPool() {
   {

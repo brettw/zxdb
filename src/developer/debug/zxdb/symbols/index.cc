@@ -5,6 +5,7 @@
 #include "src/developer/debug/zxdb/symbols/index.h"
 
 #include <algorithm>
+#include <atomic>
 #include <initializer_list>
 #include <iterator>
 #include <string_view>
@@ -643,29 +644,69 @@ void RecursiveFindExact(const IndexNode* node, const Identifier& input, size_t i
 }  // namespace
 
 void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index,
-                        bool force_slow_path) {
-  // Start the source file work first so it runs on worker threads during DIE indexing.
+                        IndexOptions options) {
+  struct WorkItem {
+    UnitIndex unit;
+    uint64_t bytes;
+  };
+  std::vector<WorkItem> units;
+  uint64_t total_bytes = 0;
+  for (bool split : {false, true}) {
+    uint32_t count = split ? binary.GetDWOUnitCount() : binary.GetNormalUnitCount();
+    for (uint32_t i = 0; i < count; ++i) {
+      UnitIndex unit(split, i);
+      uint64_t bytes = binary.GetUnitSize(unit).value();
+      units.push_back({unit, bytes});
+      total_bytes += bytes;
+    }
+  }
+  std::ranges::sort(units, std::greater{}, &WorkItem::bytes);
+
+  // Beyond eight workers the final merge rounds dominate (87 ms of a 170 ms Debug zxdb index).
+  // The last round runs alone, so more workers mostly add memory and merge work.
+  constexpr size_t kMaxUnitWorkers = 8;
+  size_t worker_count = std::min({units.size(), pool.max_threads(), kMaxUnitWorkers,
+                                  options.max_workers.value_or(kMaxUnitWorkers)});
+  if (worker_count == 0 || total_bytes < options.min_parallel_bytes)
+    worker_count = 1;
+
+  std::atomic<size_t> next = 0;
+  auto run = [&](Index& partial) {
+    for (;;) {
+      size_t i = next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= units.size())
+        return;
+      partial.IndexCompileUnit(*binary.GetUnitAtIndex(units[i].unit), dwo_index,
+                               options.force_slow_path);
+    }
+  };
+  // Each task keeps its partial for every unit it claims.
+  std::vector<std::unique_ptr<Index>> partials;
+  // Destroy the group before the state borrowed by unit and merge tasks.
   WorkerPool::TaskGroup group(pool);
   SourceFileIndexer source_files(group, CollectLineTableJobs(binary));
-
-  size_t unit_count = binary.GetNormalUnitCount();
-  for (size_t i = 0; i < unit_count; i++) {
-    UnitIndex unit_index(false, i);
-    if (auto unit = binary.GetUnitAtIndex(unit_index))
-      IndexCompileUnit(*unit, dwo_index, force_slow_path);
+  for (size_t i = 0; i < worker_count; ++i) {
+    auto& partial =
+        *partials.emplace_back(std::make_unique<Index>(function_names_.function_name_parser()));
+    if (worker_count == 1)
+      run(partial);
+    else
+      group.PostTask([&run, &partial] { run(partial); });
   }
-
-  // Index any DWO units. .dwo files store their units in a separate DWARF section. Normally there
-  // will either be many normal units and no DWO units, or no normal units and exactly one DWO unit.
-  // But this loops over all of both for generality.
-  size_t dwo_unit_count = binary.GetDWOUnitCount();
-  for (size_t i = 0; i < dwo_unit_count; i++) {
-    UnitIndex unit_index(true, i);
-    if (auto unit = binary.GetUnitAtIndex(unit_index))
-      IndexCompileUnit(*unit, dwo_index, force_slow_path);
-  }
-
+  group.Wait();
   source_files.FinishInto(&files_);
+
+  // Each pair has one surviving partial at the same position in the next round.
+  for (size_t stride = 1; stride < worker_count; stride *= 2) {
+    for (size_t i = 0; i + stride < worker_count; i += 2 * stride) {
+      group.PostTask([&, i, stride] {
+        partials[i]->MergeFrom(*partials[i + stride]);
+        partials[i + stride].reset();
+      });
+    }
+    group.Wait();
+  }
+  MergeFrom(*partials.front());
   IndexFileNames();
 }
 

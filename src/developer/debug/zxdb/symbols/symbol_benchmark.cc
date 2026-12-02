@@ -4,6 +4,7 @@
 
 #include <sys/resource.h>
 
+#include <charconv>
 #include <chrono>
 #include <cinttypes>
 #include <ctime>
@@ -75,7 +76,7 @@ struct Timestamp {
   }
 };
 
-Err Measure(const std::filesystem::path& input) {
+Err Measure(const std::filesystem::path& input, IndexOptions options) {
   auto build_dir = input.parent_path().string();
   const Timestamp start;
   TestSymbolModule setup(input.string(), "");
@@ -86,8 +87,8 @@ Err Measure(const std::filesystem::path& input) {
   auto& binary = *module->binary();
   auto diagnostics = binary.CollectLoadDiagnostics();
   WorkerPool pool;
-  auto indexed =
-      IndexModule(pool, module->GetWeakPtr(), binary, build_dir, ParseQualifiedFunctionName);
+  auto indexed = IndexModule(pool, module->GetWeakPtr(), binary, build_dir,
+                             ParseQualifiedFunctionName, options);
   const Timestamp indexed_at;
   diagnostics.reset();
 
@@ -121,11 +122,25 @@ Err Measure(const std::filesystem::path& input) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc > 2) {
-    std::cerr << "Usage: " << argv[0] << " [binary]\n";
+  zxdb::IndexOptions options;
+  int arg = 1;
+  if (argc >= 3 && std::string_view(argv[arg]) == "--threads") {
+    std::string_view value(argv[++arg]);
+    size_t workers;
+    auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), workers);
+    if (error != std::errc() || end != value.data() + value.size() || workers == 0) {
+      std::cerr << "--threads requires a positive integer\n";
+      return 1;
+    }
+    options.max_workers = workers;
+    ++arg;
+  }
+  if (argc - arg > 1 || (arg < argc && std::string_view(argv[arg]).starts_with("--"))) {
+    std::cerr << "Usage: " << argv[0] << " [--threads N] [binary]\n";
     return 1;
   }
-  if (auto err = Measure(argc == 2 ? argv[1] : ZXDB_INDEX_BENCHMARK_BINARY); err.has_error()) {
+  if (auto err = Measure(arg < argc ? argv[arg] : ZXDB_INDEX_BENCHMARK_BINARY, options);
+      err.has_error()) {
     std::cerr << err.msg() << '\n';
     return 1;
   }

@@ -102,7 +102,8 @@ These utilities produce the following disk, network, and thread side effects:
   `std::stringstream`, advancing matcher state across calls.
 - `zxdb::TaggedDataBuilder::TakeData` and `zxdb::ErrOr<T>::take_value` move
   internal data out of the object.
-- `WorkerPool` starts threads on demand up to its size limit. Each group
+- `WorkerPool` starts threads on demand up to its size limit, which defaults
+  to the available CPU count. Each group
   waits for its tasks on destruction. The pool outlives the groups and
   joins its threads on destruction.
 - `zxdb::GetFileModificationTime`, `zxdb::ExpandAndNormalizePath`,

@@ -7,6 +7,7 @@
 #include <lib/syslog/cpp/macros.h>
 
 #include <algorithm>
+#include <iterator>
 #include <sstream>
 
 #include "src/developer/debug/zxdb/symbols/dwarf_die_ref.h"
@@ -83,13 +84,16 @@ void IndexNode::AddDie(const SymbolRef& ref) {
 const IndexNode::Map& IndexNode::MapForKind(Kind kind) const {
   FX_DCHECK(static_cast<int>(kind) >= 0 &&
             static_cast<int>(kind) < static_cast<int>(Kind::kEndPhysical));
-  return children_[static_cast<int>(kind)];
+  static const Map& empty = *new Map;
+  return children_ ? (*children_)[static_cast<int>(kind)] : empty;
 }
 
 IndexNode::Map& IndexNode::MapForKind(Kind kind) {
   FX_DCHECK(static_cast<int>(kind) >= 0 &&
             static_cast<int>(kind) < static_cast<int>(Kind::kEndPhysical));
-  return children_[static_cast<int>(kind)];
+  if (!children_)
+    children_ = std::make_unique<std::array<Map, static_cast<size_t>(Kind::kEndPhysical)>>();
+  return (*children_)[static_cast<int>(kind)];
 }
 
 void IndexNode::MergeFrom(IndexNode& from) {
@@ -101,6 +105,13 @@ void IndexNode::MergeFrom(IndexNode& from) {
     dies_.insert(dies_.end(), from.dies_.begin(), from.dies_.end());
     if (middle && from.dies_.front() < dies_[middle - 1])
       std::ranges::inplace_merge(dies_, dies_.begin() + middle);
+  }
+
+  if (!from.children_)
+    return;
+  if (!children_) {
+    children_.swap(from.children_);
+    return;
   }
 
   // Merge each sub-type.
@@ -162,22 +173,20 @@ void IndexNode::MergeFromKind(Kind kind, IndexNode& from) {
   Map& from_map = from.MapForKind(kind);
   Map& dest_map = MapForKind(kind);
 
-  auto from_iter = from_map.begin();
-  while (from_iter != from_map.end()) {
-    if (auto dest_found = dest_map.find(from_iter->first); dest_found != dest_map.end()) {
-      // Recursively merge.
-      dest_found->second.MergeFrom(from_iter->second);
+  if (dest_map.empty()) {
+    dest_map.swap(from_map);
+    return;
+  }
 
-      ++from_iter;
-    } else {
-      // New item, can just take the IndexNode and reparent to us.
-
-      // Advance to the next item since moving the current one will invalidate the iterator.
-      auto move_iter = from_iter;
-      ++from_iter;
-
-      dest_map.insert(from_map.extract(move_iter));
-    }
+  // Source keys arrive in order. The successor of the previous insertion is a useful hint
+  // when the two maps have consecutive keys. On a duplicate, insert leaves the node in child.
+  auto hint = dest_map.begin();
+  while (!from_map.empty()) {
+    auto child = from_map.extract(from_map.begin());
+    auto dest = dest_map.insert(hint, std::move(child));
+    if (child)
+      dest->second.MergeFrom(child.mapped());
+    hint = std::next(dest);
   }
 }
 

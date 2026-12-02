@@ -152,10 +152,12 @@ Key decisions:
   location and size of each unit on its own thread (`CollectLineTableJobs()`).
   It then starts `SourceFileIndexer`, indexes the DIEs, and merges the file
   results in unit order.
-- **Task count from the amount of data.** For most binaries the work runs
-  during DIE indexing, which takes much longer, so the task count doesn't
-  change the index time. A split-DWARF main binary has only skeleton units,
-  so the index waits for the line tables, and more workers make it faster.
+- **Task count from the amount of data.** `SourceFileIndexer` chooses its
+  task count by line table size independently of the unit workers.
+  For most binaries the work runs during DIE indexing, which takes much
+  longer, so the task count doesn't change the index time. A split-DWARF
+  main binary has only skeleton units, so the index waits for the line
+  tables, and more workers make it faster.
   Below 256 KiB of line tables (about 1 ms of work), the work runs on the
   calling thread. At the threshold it posts one task, plus one for each 2 MiB, up
   to six. See [Measurements](#measurements).
