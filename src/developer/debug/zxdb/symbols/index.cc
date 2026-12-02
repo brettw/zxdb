@@ -642,9 +642,11 @@ void RecursiveFindExact(const IndexNode* node, const Identifier& input, size_t i
 
 }  // namespace
 
-void Index::CreateIndex(DwarfBinary& binary, int32_t dwo_index, bool force_slow_path) {
+void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index,
+                        bool force_slow_path) {
   // Start the source file work first so it runs on worker threads during DIE indexing.
-  SourceFileIndexer source_files(CollectLineTableJobs(binary));
+  WorkerPool::TaskGroup group(pool);
+  SourceFileIndexer source_files(group, CollectLineTableJobs(binary));
 
   size_t unit_count = binary.GetNormalUnitCount();
   for (size_t i = 0; i < unit_count; i++) {

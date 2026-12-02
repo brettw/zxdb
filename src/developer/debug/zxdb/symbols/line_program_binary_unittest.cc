@@ -137,9 +137,11 @@ void CheckSourceFileIndex(DwarfBinary& binary) {
   add_units(false, binary.GetNormalUnitCount());
   add_units(true, binary.GetDWOUnitCount());
 
-  for (size_t threads : {0, 2}) {
-    SCOPED_TRACE(threads);
-    SourceFileIndexer indexer(jobs, {.thread_count = threads});
+  WorkerPool pool(3);
+  for (size_t tasks : {0, 1, 3}) {
+    SCOPED_TRACE(tasks);
+    WorkerPool::TaskGroup group(pool);
+    SourceFileIndexer indexer(group, jobs, {.task_count = tasks});
     SourceFileIndexer::FileIndex files;
     indexer.FinishInto(&files);
     EXPECT_EQ(expected, files);

@@ -10,6 +10,7 @@
 
 #include "lib/fit/function.h"
 #include "src/developer/debug/zxdb/common/err.h"
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/build_id_index.h"
 #include "src/developer/debug/zxdb/symbols/debug_symbol_file_type.h"
 #include "src/developer/debug/zxdb/symbols/identifier.h"
@@ -76,6 +77,7 @@ class SystemSymbols {
   // Saves the given module in the modules_ map and registers for its deletion.
   void SaveModule(const std::string& build_id, CachedModule module);
 
+  WorkerPool indexing_pool_;  // Declared first so it outlives the module cache.
   RequestDownloadFunction request_download_;
   FunctionNameParser function_name_parser_;
 

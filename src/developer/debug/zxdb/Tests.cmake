@@ -75,6 +75,7 @@ add_executable(zxdb_tests
   common/join_callbacks_unittest.cc
   common/leb_unittest.cc
   common/tagged_data_unittest.cc
+  common/worker_pool_unittest.cc
   console/analyze_memory_unittest.cc
   console/command_context_unittest.cc
   console/command_line_options_unittest.cc

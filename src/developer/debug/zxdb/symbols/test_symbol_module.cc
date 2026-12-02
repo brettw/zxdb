@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "src/developer/debug/zxdb/common/host_util.h"
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 
 namespace zxdb {
@@ -131,7 +132,8 @@ Err TestSymbolModule::Init(const std::string& build_dir, bool should_index,
   auto binary = std::make_unique<DwarfBinary>(sym_name_, binary_name_, std::string());
   symbols_ =
       fxl::MakeRefCounted<ModuleSymbolsImpl>(std::move(binary), build_dir, function_name_parser);
-  if (Err err = symbols_->Load(should_index); err.has_error())
+  WorkerPool pool;
+  if (Err err = symbols_->Load(pool, should_index); err.has_error())
     return err;
   return Err();
 }

@@ -123,7 +123,7 @@ Err SystemSymbols::GetModule(const std::string& name, const std::string& build_i
                         : ProgramTableSource::kSymbolFileIfHasProgramBits);
   auto module_impl = fxl::MakeRefCounted<ModuleSymbolsImpl>(std::move(binary), entry.build_dir,
                                                             function_name_parser_);
-  if (Err err = module_impl->Load(create_index_); err.has_error()) {
+  if (Err err = module_impl->Load(indexing_pool_, create_index_); err.has_error()) {
     return err;
   }
 

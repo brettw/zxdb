@@ -12,12 +12,12 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "src/developer/debug/zxdb/common/endian.h"
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/line_program.h"
 #include "src/developer/debug/zxdb/symbols/unit_index.h"
 
@@ -39,7 +39,7 @@ struct LineTableJob {
   // Workers use the owning binary only to report diagnostics. Synthetic jobs can omit it.
   const DwarfBinary* binary = nullptr;
 
-  // Bytes of the line table, used to decide how many threads to start.
+  // Bytes of the line table, used to decide how many tasks to post.
   uint64_t size = 0;
 
   // The lowest address of a code section of the binary. Sequences that start below it are for
@@ -89,13 +89,14 @@ class SourceFileIndexer {
   using FileIndex = std::map<std::string, std::vector<UnitIndex>>;
 
   struct Options {
-    // The number of worker threads. 0 runs the work in FinishInto(). By default, the number
+    // The number of tasks. 0 runs the work in FinishInto(). By default, the number
     // depends on the amount of line table data. See the .cc file.
-    std::optional<size_t> thread_count;
+    std::optional<size_t> task_count;
   };
 
   // Starts the work for the jobs. The section data of the jobs must outlive this object.
-  explicit SourceFileIndexer(std::vector<LineTableJob> jobs, Options options = Options());
+  SourceFileIndexer(WorkerPool::TaskGroup& group, std::vector<LineTableJob> jobs,
+                    Options options = Options());
 
   // Waits for any workers that are still running.
   ~SourceFileIndexer();
@@ -104,8 +105,8 @@ class SourceFileIndexer {
   // Each unit is added at most once for each file, and units are added in job order.
   void FinishInto(FileIndex* files);
 
-  // The number of worker threads. For testing.
-  size_t worker_count() const { return threads_.size(); }
+  // The number of tasks. For testing.
+  size_t task_count() const { return resolvers_.size(); }
 
  private:
   // Resolved file names for one job. The pointers point into a worker resolver in resolvers_ or
@@ -115,16 +116,15 @@ class SourceFileIndexer {
   void RunJobs(LineFilePathResolver& resolver);
   Err RunJob(size_t index, LineFilePathResolver& resolver);
 
+  WorkerPool::TaskGroup& group_;
   bool finished_ = false;
 
   std::vector<LineTableJob> jobs_;
   std::vector<JobResult> results_;  // Indexed like jobs_.
 
   std::atomic<size_t> next_job_ = 0;
-  // One for each worker thread. The vector is sized before the threads start and doesn't change
-  // while they run.
+  // One per task. Sized before posting so the tasks can borrow their resolvers.
   std::vector<LineFilePathResolver> resolvers_;
-  std::vector<std::thread> threads_;
 };
 
 }  // namespace zxdb

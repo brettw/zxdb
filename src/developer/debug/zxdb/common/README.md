@@ -41,8 +41,8 @@ Public headers expose these foundational types and utilities:
   (`scoped_temp_file.h`).
 - `zxdb::FuzzyMatcher`: Subsequence line matcher over text streams
   (`fuzzy_matcher.h`).
-- `WorkerPool`: Multi-threaded task queue (`PostTask`) backed by `std::thread`
-  workers (`worker_pool.h`).
+- `zxdb::WorkerPool::TaskGroup` posts tasks to a pool and waits for their
+  completion. A waiting caller can run queued tasks of its own group.
 - `zxdb::int128_t`, `zxdb::uint128_t`, `zxdb::to_string`, `zxdb::to_hex_string`,
   `zxdb::to_bin_string<T>`: 128-bit integer types and numeric string formatters
   (`int128_t.h`, `string_util.h`).
@@ -102,8 +102,9 @@ These utilities produce the following disk, network, and thread side effects:
   `std::stringstream`, advancing matcher state across calls.
 - `zxdb::TaggedDataBuilder::TakeData` and `zxdb::ErrOr<T>::take_value` move
   internal data out of the object.
-- `WorkerPool` spawns OS worker threads on construction and blocks to join them
-  on destruction.
+- `WorkerPool` starts threads on demand up to its size limit. Each group
+  waits for its tasks on destruction. The pool outlives the groups and
+  joins its threads on destruction.
 - `zxdb::GetFileModificationTime`, `zxdb::ExpandAndNormalizePath`,
   `zxdb::GetSelfPath`, and `zxdb::GetEnviron` query the host filesystem and
   process environment.

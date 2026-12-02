@@ -93,11 +93,12 @@ void IndexIndividualDwos(ModuleIndexerResult& result, DwarfBinary& main,
   size_t first = result.dwos.size();
   result.dwos.resize(first + missing.size());
   std::mutex merge_mutex;
-  // Merges are serialized. Six workers saturated the merge when indexing Chromium symbols.
-  // The pool drains the queue and joins its workers before their inputs go out of scope.
-  WorkerPool pool(std::min<size_t>(6, missing.size()));
+  // Merges are serialized. Six workers saturated the merge when indexing Chromium symbols. The
+  // waiting thread runs tasks too, so five pool threads give six workers.
+  WorkerPool pool(std::min<size_t>(5, missing.size()));
+  WorkerPool::TaskGroup group(pool);
   for (size_t i = 0; i < missing.size(); ++i) {
-    pool.PostTask([&, ref = missing[i], file_index = first + i] {
+    group.PostTask([&, ref = missing[i], file_index = first + i] {
       // An absolute compilation directory or DWO name overrides the build directory.
       auto path = std::filesystem::path(build_dir) / ref->comp_dir / ref->dwo_name;
       auto dwo = main.LoadCompanion(path.string(), module);
@@ -130,12 +131,13 @@ void IndexIndividualDwos(ModuleIndexerResult& result, DwarfBinary& main,
 
 }  // namespace
 
-ModuleIndexerResult IndexModule(fxl::WeakPtr<ModuleSymbols> module, DwarfBinary& binary,
-                                const std::string& build_dir, FunctionNameParser parser) {
+ModuleIndexerResult IndexModule(WorkerPool& pool, fxl::WeakPtr<ModuleSymbols> module,
+                                DwarfBinary& binary, const std::string& build_dir,
+                                FunctionNameParser parser) {
   ModuleIndexerResult result{.index = std::make_unique<Index>(parser)};
   {
     [[maybe_unused]] auto phase = binary.BeginIndexing();
-    result.index->CreateIndex(binary, IndexNode::SymbolRef::kMainBinary);
+    result.index->CreateIndex(pool, binary, IndexNode::SymbolRef::kMainBinary);
     if (!result.index->dwo_refs().empty()) {
       IndexPackage(result, binary, module);
       IndexIndividualDwos(result, binary, module, build_dir, parser);

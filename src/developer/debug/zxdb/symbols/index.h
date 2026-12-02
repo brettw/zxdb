@@ -20,6 +20,7 @@ namespace zxdb {
 
 class DwarfBinary;
 class DwarfUnit;
+class WorkerPool;
 
 class Index {
  public:
@@ -38,7 +39,8 @@ class Index {
   // Normal callers will want to use the fast path (which internally falls back to the slow path
   // for cross unit references). Tests can set the force_slow_path flag to cause everything to be
   // indexed with the slow path for validation purposes.
-  void CreateIndex(DwarfBinary& binary, int32_t dwo_index, bool force_slow_path = false);
+  void CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index,
+                   bool force_slow_path = false);
 
   // Consumes a partial unit index. The main binary supplies the file index separately.
   void MergeFrom(Index& from);

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <thread>
 
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/line_file_table.h"
@@ -17,7 +18,7 @@ namespace zxdb {
 
 namespace {
 
-// For most binaries the work runs during DIE indexing, which takes much longer, so the thread count
+// For most binaries the work runs during DIE indexing, which takes much longer, so the task count
 // doesn't change the index time. A split-DWARF main binary has only skeleton units, so the index
 // waits for this work and more workers make it faster. On the split-DWARF build of zxdb (11 MB of
 // line tables), the work took 42 ms on the calling thread, 24 ms with two workers, and 16 ms with
@@ -25,25 +26,25 @@ namespace {
 //
 // Below this many bytes of line tables (about 1 ms of work), the work runs on the calling thread.
 // Starting threads costs more than the work.
-constexpr uint64_t kMinBytesForThreads = 256 * 1024;
+constexpr uint64_t kMinBytesForTasks = 256 * 1024;
 
 // Each worker after the first is for this many more bytes (about 7 ms of work).
-constexpr uint64_t kBytesPerExtraThread = 2 * 1024 * 1024;
+constexpr uint64_t kBytesPerExtraTask = 2 * 1024 * 1024;
 
-constexpr size_t kMaxThreads = 6;
+constexpr size_t kMaxTasks = 6;
 
-size_t GetDefaultThreadCount(const std::vector<LineTableJob>& jobs) {
+size_t GetDefaultTaskCount(const std::vector<LineTableJob>& jobs) {
   uint64_t total = 0;
   for (const LineTableJob& job : jobs)
     total += job.size;
-  if (total < kMinBytesForThreads)
+  if (total < kMinBytesForTasks)
     return 0;
   size_t hardware = std::max<size_t>(std::thread::hardware_concurrency(), 1);
-  return std::min<size_t>({1 + total / kBytesPerExtraThread, kMaxThreads, hardware});
+  return std::min<size_t>({1 + total / kBytesPerExtraTask, kMaxTasks, hardware});
 }
 
 // Returns the size of the line table at the offset from its unit length, or 0 if it is invalid.
-// This is only for the thread count.
+// This is only for the task count.
 uint64_t GetLineTableSize(std::string_view section, uint64_t offset, Endian endian) {
   ErrOr<LineTableExtent> extent = ReadLineTableExtent(section, offset, endian);
   return extent.ok() ? extent.value().end - offset : 0;
@@ -104,17 +105,19 @@ const std::string* LineFilePathResolver::Resolve(LineFileEntries files, uint64_t
   return iter->second.empty() ? nullptr : &iter->second;
 }
 
-SourceFileIndexer::SourceFileIndexer(std::vector<LineTableJob> jobs, Options options)
-    : jobs_(std::move(jobs)), results_(jobs_.size()) {
-  size_t thread_count = options.thread_count ? *options.thread_count : GetDefaultThreadCount(jobs_);
-  resolvers_.resize(thread_count);
+SourceFileIndexer::SourceFileIndexer(WorkerPool::TaskGroup& group, std::vector<LineTableJob> jobs,
+                                     Options options)
+    : group_(group),
+      jobs_(std::move(jobs)),
+      results_(jobs_.size()),
+      resolvers_(options.task_count ? *options.task_count : GetDefaultTaskCount(jobs_)) {
   for (LineFilePathResolver& resolver : resolvers_)
-    threads_.emplace_back([this, &resolver]() { RunJobs(resolver); });
+    group_.PostTask([this, &resolver] { RunJobs(resolver); });
 }
 
 SourceFileIndexer::~SourceFileIndexer() {
-  for (std::thread& thread : threads_)
-    thread.join();
+  if (!resolvers_.empty())
+    group_.Wait();
 }
 
 void SourceFileIndexer::FinishInto(FileIndex* files) {
@@ -123,13 +126,10 @@ void SourceFileIndexer::FinishInto(FileIndex* files) {
 
   // Resolves the names of the jobs that this thread runs. It lives until the merge below.
   LineFilePathResolver resolver;
-  if (threads_.empty()) {
+  if (resolvers_.empty())
     RunJobs(resolver);
-  } else {
-    for (std::thread& thread : threads_)
-      thread.join();
-    threads_.clear();
-  }
+  else
+    group_.Wait();
 
   for (size_t i = 0; i < jobs_.size(); i++) {
     UnitIndex unit_index = jobs_[i].unit_index;

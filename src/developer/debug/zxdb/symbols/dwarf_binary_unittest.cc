@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/compile_unit.h"
 #include "src/developer/debug/zxdb/symbols/dwarf/data_reader.h"
 #include "src/developer/debug/zxdb/symbols/dwarf/dwarf_section_builder.h"
@@ -1187,7 +1188,8 @@ TEST_F(UnitContextCacheTest, SplitFunctionDecodePopulatesSkeletonCache) {
 
   // The indexer loads the DWO binary on its worker thread before handing it to this thread.
   auto diagnostics = binary.CollectLoadDiagnostics();
-  auto indexed = IndexModule(module->GetWeakPtr(), binary, dir, nullptr);
+  WorkerPool pool;
+  auto indexed = IndexModule(pool, module->GetWeakPtr(), binary, dir, nullptr);
   auto dwo = indexed.details_units.find(UnitIndex(false, 1));
   ASSERT_NE(indexed.details_units.end(), dwo);
   auto unit = binary.GetUnitAtIndex(UnitIndex(false, 1));

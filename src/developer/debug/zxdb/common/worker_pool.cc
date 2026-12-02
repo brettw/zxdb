@@ -4,52 +4,69 @@
 
 #include "src/developer/debug/zxdb/common/worker_pool.h"
 
-WorkerPool::WorkerPool(size_t thread_count) : should_stop_processing_(false) {
-  threads_.reserve(thread_count);
-  for (size_t i = 0; i < thread_count; ++i) {
-    threads_.emplace_back([this]() { Worker(); });
-  }
-}
+#include <algorithm>
+
+namespace zxdb {
+
+WorkerPool::WorkerPool() : WorkerPool(std::clamp(std::thread::hardware_concurrency(), 1u, 8u)) {}
 
 WorkerPool::~WorkerPool() {
   {
-    std::unique_lock<std::mutex> queue_lock(queue_mutex_);
-    should_stop_processing_ = true;
+    std::lock_guard lock(mutex_);
+    stopping_ = true;
   }
-
-  pool_notifier_.notify_all();
-
-  for (auto& task_thread : threads_) {
-    task_thread.join();
-  }
+  changed_.notify_all();
+  for (auto& thread : threads_)
+    thread.join();
 }
 
-void WorkerPool::PostTask(std::function<void()> work) {
-  {
-    std::unique_lock<std::mutex> queue_lock(queue_mutex_);
-    task_queue_.emplace(std::move(work));
-  }
+void WorkerPool::TaskGroup::PostTask(fit::callback<void()> work) {
+  std::lock_guard lock(pool_.mutex_);
+  pool_.tasks_.push_back({this, std::move(work)});
+  ++pending_;
+  if (pool_.threads_.size() < pool_.max_threads_ &&
+      pool_.threads_.size() < pool_.busy_workers_ + pool_.tasks_.size())
+    pool_.threads_.emplace_back([&pool = pool_] { pool.Worker(); });
+  pool_.changed_.notify_all();
+}
 
-  pool_notifier_.notify_one();
+void WorkerPool::TaskGroup::Wait() {
+  std::unique_lock lock(pool_.mutex_);
+  while (pending_) {
+    auto it = std::ranges::find(pool_.tasks_, this, &Task::group);
+    if (it != pool_.tasks_.end())
+      pool_.RunTask(lock, it);
+    else
+      pool_.changed_.wait(lock);
+  }
 }
 
 void WorkerPool::Worker() {
-  for (;;) {
-    std::function<void()> task;
-
-    {
-      std::unique_lock<std::mutex> queue_lock(queue_mutex_);
-
-      pool_notifier_.wait(queue_lock,
-                          [this]() { return (!task_queue_.empty()) || should_stop_processing_; });
-
-      if (should_stop_processing_ && task_queue_.empty())
-        return;
-
-      task = std::move(task_queue_.front());
-      task_queue_.pop();
+  std::unique_lock lock(mutex_);
+  while (!stopping_) {
+    if (tasks_.empty()) {
+      changed_.wait(lock);
+    } else {
+      ++busy_workers_;
+      RunTask(lock, tasks_.begin());
+      --busy_workers_;
     }
-
-    task();
   }
 }
+
+void WorkerPool::RunTask(std::unique_lock<std::mutex>& lock, std::deque<Task>::iterator it) {
+  Task task = std::move(*it);
+  tasks_.erase(it);
+  lock.unlock();
+  task.work();
+  lock.lock();
+  if (--task.group->pending_ == 0)
+    changed_.notify_all();
+}
+
+size_t WorkerPool::thread_count_for_testing() const {
+  std::lock_guard lock(mutex_);
+  return threads_.size();
+}
+
+}  // namespace zxdb

@@ -233,8 +233,9 @@ TEST(Index, IndexDump) {
   TestSymbolModule setup(TestSymbolModule::kCheckedIn);
   ASSERT_TRUE(setup.Init("", false).ok());
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
 
   // Symbol index.
   std::ostringstream out;
@@ -336,7 +337,7 @@ zxdb_symbol_test2.cc -> ../../src/developer/debug/zxdb/symbols/test_data/zxdb_sy
 
   // Test that the slow indexing path produces the same result as the fast path.
   Index slow_index;
-  slow_index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary, true);
+  slow_index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary, true);
   out = std::ostringstream();
   slow_index.root().Dump(out, setup.symbols()->GetSymbolFactory(), 0);
   EXPECT_EQ(kExpected, out.str());
@@ -346,8 +347,9 @@ TEST(Index, FindExactFunction) {
   TestSymbolModule setup(TestSymbolModule::kCheckedIn);
   ASSERT_TRUE(setup.Init("", false).ok());
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
 
   // Standalone function search.
   auto result = index.FindExact(TestSymbolModule::SplitName(TestSymbolModule::kMyFunctionName));
@@ -391,8 +393,9 @@ TEST(Index, FindFileMatches) {
   TestSymbolModule setup(TestSymbolModule::kCheckedIn);
   ASSERT_TRUE(setup.Init("", false).ok());
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
 
   // Simple filename-only query that succeeds.
   std::vector<std::string> result = index.FindFileMatches("zxdb_symbol_test.cc");
@@ -427,8 +430,9 @@ TEST(Index, FindFilePrefixes) {
   TestSymbolModule setup(TestSymbolModule::kCheckedIn);
   ASSERT_TRUE(setup.Init("", false).ok());
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
 
   // Should find both files. Order not guaranteed.
   std::vector<std::string> result = index.FindFilePrefixes("z");
@@ -444,8 +448,9 @@ TEST(Index, IndexDwo) {
   TestSymbolModule setup(fission_data_dir + "main.dwo", "main.dwo");
   ASSERT_TRUE(setup.Init(fission_data_dir, false).ok());
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
   std::ostringstream out;
   index.root().Dump(out, setup.symbols()->GetSymbolFactory(), 0);
 
@@ -473,8 +478,9 @@ TEST(Index, Fission) {
   TestSymbolModule setup(fission_data_dir + "fission", "fission");
   ASSERT_TRUE(setup.Init(fission_data_dir, false).ok());
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
   std::ostringstream out;
   index.root().Dump(out, setup.symbols()->GetSymbolFactory(), 0);
 
@@ -534,8 +540,9 @@ TEST(Index, CreateIndexEvictsUnitCaches) {
   ASSERT_TRUE(unit0->GetUnitDie());
   EXPECT_TRUE(unit0->GetUnitDie(DwarfDie::Load::kRootOnly).first_child());
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*binary, IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *binary, IndexNode::SymbolRef::kMainBinary);
 
   // After CreateIndex completes (without an explicit ClearDwarfCaches call), every unit's non-root
   // DIEs should have been evicted at the end of IndexCompileUnit.
@@ -556,8 +563,9 @@ TEST(Index, DumpIndex) {
   TestSymbolModule setup("/path/to/symbol/file/goes.here", "test");
   ASSERT_TRUE(setup.Init("", false).ok());
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
 
   std::cout << index.main_functions().size() << " main function(s) found.\n\n";
 
@@ -594,27 +602,29 @@ TEST(Index, BenchmarkIndexing) {
   auto diagnostics = setup.symbols()->binary()->CollectLoadDiagnostics();
   int64_t load_complete_us = GetTickMicroseconds();
 
+  WorkerPool pool;
   Index index;
-  index.CreateIndex(*setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, *setup.symbols()->binary(), IndexNode::SymbolRef::kMainBinary);
 
   int64_t index_complete_us = GetTickMicroseconds();
 
   // The index runs the source file work on worker threads during DIE indexing. Measure that work
-  // alone with different thread counts. "Default" is the count that the index uses.
+  // alone with different task counts. "Default" is the count that the index uses.
   printf("\nIndexing results for %s:\n   Load: %" PRId64 " µs\n  Index: %" PRId64 " µs\n",
          kFilename, load_complete_us - begin_us, index_complete_us - load_complete_us);
   DwarfBinary& binary = *setup.symbols()->binary();
-  for (std::optional<size_t> thread_count :
+  for (std::optional<size_t> task_count :
        std::vector<std::optional<size_t>>{std::nullopt, 0, 1, 2, 4, 6}) {
     int64_t source_files_begin_us = GetTickMicroseconds();
-    SourceFileIndexer source_files(CollectLineTableJobs(binary), {.thread_count = thread_count});
-    size_t workers = source_files.worker_count();
+    WorkerPool::TaskGroup group(pool);
+    SourceFileIndexer source_files(group, CollectLineTableJobs(binary), {.task_count = task_count});
+    size_t tasks = source_files.task_count();
     SourceFileIndexer::FileIndex files;
     source_files.FinishInto(&files);
     int64_t source_files_us = GetTickMicroseconds() - source_files_begin_us;
 
-    printf("  Source files alone, %s %zu workers: %" PRId64 " µs, %zu files\n",
-           thread_count ? "with" : "default", workers, source_files_us, files.size());
+    printf("  Source files alone, %s %zu tasks: %" PRId64 " µs, %zu files\n",
+           task_count ? "with" : "default", tasks, source_files_us, files.size());
   }
   printf("\n");
 }

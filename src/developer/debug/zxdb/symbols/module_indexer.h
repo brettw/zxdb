@@ -24,8 +24,8 @@ struct ModuleIndexerResult {
 //
 // Call on the binary's owning thread. Indexing populates its DWARF caches and clears them before
 // returning.
-ModuleIndexerResult IndexModule(fxl::WeakPtr<ModuleSymbols> module_symbols, DwarfBinary& binary,
-                                const std::string& build_dir,
+ModuleIndexerResult IndexModule(WorkerPool& pool, fxl::WeakPtr<ModuleSymbols> module_symbols,
+                                DwarfBinary& binary, const std::string& build_dir,
                                 FunctionNameParser function_name_parser);
 
 }  // namespace zxdb

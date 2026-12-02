@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iostream>
 
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/expr/template_type_extractor.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/function.h"
@@ -84,7 +85,9 @@ Err Measure(const std::filesystem::path& input) {
   auto* module = setup.symbols();
   auto& binary = *module->binary();
   auto diagnostics = binary.CollectLoadDiagnostics();
-  auto indexed = IndexModule(module->GetWeakPtr(), binary, build_dir, ParseQualifiedFunctionName);
+  WorkerPool pool;
+  auto indexed =
+      IndexModule(pool, module->GetWeakPtr(), binary, build_dir, ParseQualifiedFunctionName);
   const Timestamp indexed_at;
   diagnostics.reset();
 

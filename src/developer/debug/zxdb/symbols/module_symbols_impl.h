@@ -33,7 +33,7 @@ class ModuleSymbolsImpl final : public ModuleSymbols {
   // If create_index is true, an index will be created for fast symbol lookup.
   // Normal callers will always want to create the index, unless you don't need to query a symbol
   // from its name, e.g., in some test scenarios or in symbolizer.
-  Err Load(bool create_index);
+  Err Load(WorkerPool& pool, bool create_index);
 
   DwarfBinary* binary() { return binary_.get(); }
 
@@ -162,7 +162,7 @@ class ModuleSymbolsImpl final : public ModuleSymbols {
                                  int column = 0) const;
 
   // Fills the index and populates the dwo files.
-  void CreateIndex();
+  void CreateIndex(WorkerPool& pool);
 
   // Fills the forward and backward indices for ELF symbols.
   void FillElfSymbols();

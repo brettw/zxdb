@@ -196,10 +196,10 @@ TEST(LineFilePathResolver, InlineStrings) {
   }
 }
 
-class SourceFileIndexerTest : public ::testing::TestWithParam<bool> {};
+class SourceFileIndexerTest : public ::testing::TestWithParam<size_t> {};
 
 TEST_P(SourceFileIndexerTest, MergesInJobOrder) {
-  bool threads = GetParam();
+  size_t tasks = GetParam();
 
   LineTableTestSections sections;
   std::vector<uint64_t> offsets;
@@ -219,8 +219,10 @@ TEST_P(SourceFileIndexerTest, MergesInJobOrder) {
   for (size_t i = offsets.size(); i > 0; i--)
     jobs.push_back(MakeJob(sections, static_cast<uint32_t>(i - 1), offsets[i - 1]));
 
-  SourceFileIndexer indexer(std::move(jobs), {.thread_count = threads ? 2 : 0});
-  EXPECT_EQ(threads ? 2u : 0u, indexer.worker_count());
+  WorkerPool pool;
+  WorkerPool::TaskGroup group(pool);
+  SourceFileIndexer indexer(group, std::move(jobs), {.task_count = tasks});
+  EXPECT_EQ(tasks, indexer.task_count());
 
   SourceFileIndexer::FileIndex files;
   indexer.FinishInto(&files);
@@ -237,7 +239,7 @@ TEST_P(SourceFileIndexerTest, MergesInJobOrder) {
   EXPECT_EQ(expected_common, UnitNumbers(files["src/common.h"]));
 }
 
-INSTANTIATE_TEST_SUITE_P(SourceFileIndexer, SourceFileIndexerTest, ::testing::Bool());
+INSTANTIATE_TEST_SUITE_P(SourceFileIndexer, SourceFileIndexerTest, ::testing::Values(0, 1, 3));
 
 TEST(SourceFileIndexer, ReportsCorruptLineTablesDuringModuleLoad) {
   LineTableTestSections tables;
@@ -272,8 +274,10 @@ TEST(SourceFileIndexer, NoJobs) {
   LineTableTestSections sections;
   sections.Finish();
 
-  SourceFileIndexer indexer({});
-  EXPECT_EQ(0u, indexer.worker_count());
+  WorkerPool pool;
+  WorkerPool::TaskGroup group(pool);
+  SourceFileIndexer indexer(group, {});
+  EXPECT_EQ(0u, indexer.task_count());
 
   SourceFileIndexer::FileIndex files;
   indexer.FinishInto(&files);
@@ -288,7 +292,9 @@ TEST(SourceFileIndexer, AddsToExistingIndex) {
   SourceFileIndexer::FileIndex files;
   files["src/a.cc"].push_back(UnitIndex(true, 7));
 
-  SourceFileIndexer indexer({MakeJob(sections, 1, offset)});
+  WorkerPool pool;
+  WorkerPool::TaskGroup group(pool);
+  SourceFileIndexer indexer(group, {MakeJob(sections, 1, offset)});
   indexer.FinishInto(&files);
 
   ASSERT_EQ(2u, files["src/a.cc"].size());
@@ -308,10 +314,12 @@ TEST(SourceFileIndexer, DestroyWithoutFinish) {
   for (size_t i = 0; i < offsets.size(); i++)
     jobs.push_back(MakeJob(sections, static_cast<uint32_t>(i), offsets[i]));
 
-  SourceFileIndexer indexer(std::move(jobs), {.thread_count = 2});
+  WorkerPool pool;
+  WorkerPool::TaskGroup group(pool);
+  SourceFileIndexer indexer(group, std::move(jobs), {.task_count = 2});
 }
 
-TEST(SourceFileIndexer, DefaultThreadCount) {
+TEST(SourceFileIndexer, DefaultTaskCount) {
   // Small line tables run on the calling thread because starting threads takes longer.
   LineTableTestSections sections;
   std::vector<uint64_t> offsets;
@@ -324,25 +332,28 @@ TEST(SourceFileIndexer, DefaultThreadCount) {
     jobs.push_back(MakeJob(sections, static_cast<uint32_t>(i), offsets[i]));
     EXPECT_GT(jobs.back().size, 0u);
   }
-  SourceFileIndexer small(jobs);
-  EXPECT_EQ(0u, small.worker_count());
+  WorkerPool pool;
+  WorkerPool::TaskGroup group(pool);
+  SourceFileIndexer small(group, jobs);
+  EXPECT_EQ(0u, small.task_count());
+  EXPECT_EQ(0u, pool.thread_count_for_testing());
 
-  // The thread count depends on the bytes of line table data. Pretend the tables are large.
+  // The task count depends on the bytes of line table data. Pretend the tables are large.
   if (std::thread::hardware_concurrency() >= 2) {
     for (LineTableJob& job : jobs)
       job.size = 1024 * 1024;
-    SourceFileIndexer large(jobs);
-    EXPECT_GE(large.worker_count(), 2u);
-    EXPECT_LE(large.worker_count(), 6u);
+    SourceFileIndexer large(group, jobs);
+    EXPECT_GE(large.task_count(), 2u);
+    EXPECT_LE(large.task_count(), 6u);
   }
 }
 
 // DW_FORM_strx names need the unit's string offsets table. The jobs have the string offsets base,
 // so the workers resolve the names.
-class SourceFileIndexerStrxTest : public ::testing::TestWithParam<bool> {};
+class SourceFileIndexerStrxTest : public ::testing::TestWithParam<size_t> {};
 
 TEST_P(SourceFileIndexerStrxTest, ResolvesWithUnit) {
-  bool threads = GetParam();
+  size_t tasks = GetParam();
 
   Builder strx(5);
   strx.set_string_form(Builder::StringForm::kStrx1);
@@ -374,7 +385,9 @@ TEST_P(SourceFileIndexerStrxTest, ResolvesWithUnit) {
   ASSERT_TRUE(program.ok());
   EXPECT_FALSE(LineFileTable::FromEntries(program.value().header_files()).GetFileName(0));
 
-  SourceFileIndexer indexer(std::move(jobs), {.thread_count = threads ? 2 : 0});
+  WorkerPool pool;
+  WorkerPool::TaskGroup group(pool);
+  SourceFileIndexer indexer(group, std::move(jobs), {.task_count = tasks});
 
   // Jobs keep their section views while the main thread uses and evicts the DIE tables.
   for (uint32_t i = 0; i < 2; i++) {
@@ -393,7 +406,7 @@ TEST_P(SourceFileIndexerStrxTest, ResolvesWithUnit) {
   EXPECT_EQ(2u, files.size());
 }
 
-INSTANTIATE_TEST_SUITE_P(SourceFileIndexer, SourceFileIndexerStrxTest, ::testing::Bool());
+INSTANTIATE_TEST_SUITE_P(SourceFileIndexer, SourceFileIndexerStrxTest, ::testing::Values(0, 1, 3));
 
 TEST(SourceFileIndexer, StrippedBelowFirstCode) {
   // The workers use the first code address of the job. A sequence that starts below it is stripped
@@ -420,7 +433,9 @@ TEST(SourceFileIndexer, StrippedBelowFirstCode) {
     SCOPED_TRACE(first_code_address);
     LineTableJob job = MakeJob(sections, 0, offset);
     job.first_code_address = first_code_address;
-    SourceFileIndexer indexer({job}, {.thread_count = 1});
+    WorkerPool pool;
+    WorkerPool::TaskGroup group(pool);
+    SourceFileIndexer indexer(group, {job}, {.task_count = 1});
     SourceFileIndexer::FileIndex files;
     indexer.FinishInto(&files);
     EXPECT_EQ(first_code_address == 0, files.contains("dead.cc"));
@@ -443,7 +458,9 @@ TEST(SourceFileIndexer, UnitWithoutLineTable) {
   AddLineTableJob(binary, UnitIndex(false, 1), 0x1000, &jobs);
   ASSERT_EQ(1u, jobs.size());
 
-  SourceFileIndexer indexer(std::move(jobs));
+  WorkerPool pool;
+  WorkerPool::TaskGroup group(pool);
+  SourceFileIndexer indexer(group, std::move(jobs));
   SourceFileIndexer::FileIndex files;
   indexer.FinishInto(&files);
   EXPECT_EQ((std::vector<uint32_t>{1}), UnitNumbers(files["src/a.cc"]));

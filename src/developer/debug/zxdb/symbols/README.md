@@ -322,9 +322,11 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
   reads the binary. Clearing invalidates all borrowed context results.
   Setting a skeleton invalidates the result for that split unit. A copied
   shared pointer or DIE handle keeps its snapshot while the sections stay alive.
-- `Index::CreateIndex()` starts worker threads for the source file index when
-  the binary has 256 KB or more of line tables: one, plus one for each 2 MB,
-  up to six.
+- `SystemSymbols` owns the session's indexing pool. `Index::CreateIndex()`
+  posts line table tasks before it indexes the DIEs. Below 256 KiB of line
+  tables it scans inline. Otherwise it posts one task plus one per 2 MiB,
+  up to six and the hardware thread count. Each task has its own path
+  resolver. The calling thread merges the results in job order.
 - `ElfSymbolRecord::GetUnmangledName()` demangles and caches the name on demand.
   Loading a module builds the raw ELF name and address indices. The first
   function-name lookup or completion indexes the source spellings of defined

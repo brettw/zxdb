@@ -261,7 +261,7 @@ fxl::WeakPtr<ModuleSymbolsImpl> ModuleSymbolsImpl::GetWeakPtr() {
   return weak_factory_.GetWeakPtr();
 }
 
-Err ModuleSymbolsImpl::Load(bool create_index) {
+Err ModuleSymbolsImpl::Load(WorkerPool& pool, bool create_index) {
   auto diagnostics = std::make_shared<SymbolLoadDiagnostics>();
   if (Err err = binary_->Load(GetWeakPtr(), DwarfSymbolFactory::kMainBinary, diagnostics);
       err.has_error()) {
@@ -271,7 +271,7 @@ Err ModuleSymbolsImpl::Load(bool create_index) {
   FillElfSymbols();
 
   if (create_index) {
-    CreateIndex();
+    CreateIndex(pool);
   }
   load_problems_ = diagnostics->TakeProblems();
   return Err();
@@ -1150,7 +1150,7 @@ Location ModuleSymbolsImpl::MakeElfSymbolLocation(const SymbolContext& symbol_co
       fxl::MakeRefCounted<ElfSymbol>(const_cast<ModuleSymbolsImpl*>(this)->GetWeakPtr(), record));
 }
 
-void ModuleSymbolsImpl::CreateIndex() {
+void ModuleSymbolsImpl::CreateIndex(WorkerPool& pool) {
   // Create the index for the main binary.
   //
   // We could consider creating a new binary/object file just for indexing. The indexing will page
@@ -1160,7 +1160,7 @@ void ModuleSymbolsImpl::CreateIndex() {
   // Although it will be slightly slower to create, the memory savings may make such a change
   // worth it for large programs.
   ModuleIndexerResult result =
-      IndexModule(GetWeakPtr(), *binary_, build_dir_, function_name_parser_);
+      IndexModule(pool, GetWeakPtr(), *binary_, build_dir_, function_name_parser_);
   index_ = std::move(result.index);
   dwos_ = std::move(result.dwos);
   details_units_ = std::move(result.details_units);

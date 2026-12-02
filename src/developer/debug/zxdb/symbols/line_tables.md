@@ -152,12 +152,12 @@ Key decisions:
   location and size of each unit on its own thread (`CollectLineTableJobs()`).
   It then starts `SourceFileIndexer`, indexes the DIEs, and merges the file
   results in unit order.
-- **Thread count from the amount of data.** For most binaries the work runs
-  during DIE indexing, which takes much longer, so the thread count doesn't
+- **Task count from the amount of data.** For most binaries the work runs
+  during DIE indexing, which takes much longer, so the task count doesn't
   change the index time. A split-DWARF main binary has only skeleton units,
   so the index waits for the line tables, and more workers make it faster.
-  Below 256 KB of line tables (about 1 ms of work), the work runs on the
-  calling thread. Above that there is one worker, plus one for each 2 MB, up
+  Below 256 KiB of line tables (about 1 ms of work), the work runs on the
+  calling thread. At the threshold it posts one task, plus one for each 2 MiB, up
   to six. See [Measurements](#measurements).
 - **Thread safety.** The binary's owning thread prepares immutable section
   views. Worker threads use those views to parse line tables.
@@ -168,7 +168,7 @@ Key decisions:
   Workers read the entries from this view.
 - **Path cache.** `LineFilePathResolver` caches normalized paths by the
   addresses of the directory and file name strings. In DWARF 5 the linker
-  merges `.debug_line_str`, so a path is computed once for each thread. A
+  merges `.debug_line_str`, so a path is computed once per task. A
   directory that is absent or can't be decoded has a null address in the key,
   because LLVM uses an empty directory for both. Every name goes through the
   cache.
@@ -465,8 +465,8 @@ checks that the file scan agrees with the decoded rows (`DecodeAndCheck()`).
   - A unit with duplicate file names is listed once.
   - A table at section offset 0 works.
 - No jobs, an existing index, and destruction without `FinishInto()`.
-- The default thread count: small tables run on the calling thread, and large
-  ones start between two and six workers (`DefaultThreadCount`).
+- Small tables run inline. Larger tables post tasks based on their size
+  (`DefaultTaskCount`).
 - A unit without `DW_AT_stmt_list` gets no job, and the other units are
   indexed (`UnitWithoutLineTable`).
 - `DW_FORM_strx1` names resolve on the workers from the string sections that
