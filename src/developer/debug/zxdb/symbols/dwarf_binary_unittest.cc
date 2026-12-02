@@ -1186,6 +1186,7 @@ TEST_F(UnitContextCacheTest, SplitFunctionDecodePopulatesSkeletonCache) {
   auto& binary = *module->binary();
 
   // The indexer loads the DWO binary on its worker thread before handing it to this thread.
+  auto diagnostics = binary.CollectLoadDiagnostics();
   auto indexed = IndexModule(module->GetWeakPtr(), binary, dir, nullptr);
   auto dwo = indexed.details_units.find(UnitIndex(false, 1));
   ASSERT_NE(indexed.details_units.end(), dwo);

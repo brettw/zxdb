@@ -133,10 +133,13 @@ void IndexIndividualDwos(ModuleIndexerResult& result, DwarfBinary& main,
 ModuleIndexerResult IndexModule(fxl::WeakPtr<ModuleSymbols> module, DwarfBinary& binary,
                                 const std::string& build_dir, FunctionNameParser parser) {
   ModuleIndexerResult result{.index = std::make_unique<Index>(parser)};
-  result.index->CreateIndex(binary, IndexNode::SymbolRef::kMainBinary);
-  if (!result.index->dwo_refs().empty()) {
-    IndexPackage(result, binary, module);
-    IndexIndividualDwos(result, binary, module, build_dir, parser);
+  {
+    [[maybe_unused]] auto phase = binary.BeginIndexing();
+    result.index->CreateIndex(binary, IndexNode::SymbolRef::kMainBinary);
+    if (!result.index->dwo_refs().empty()) {
+      IndexPackage(result, binary, module);
+      IndexIndividualDwos(result, binary, module, build_dir, parser);
+    }
   }
   result.index->Finalize();
   binary.ClearDwarfCaches();

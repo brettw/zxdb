@@ -362,6 +362,7 @@ TEST_P(SourceFileIndexerStrxTest, ResolvesWithUnit) {
   sections.Finish();
 
   DwarfBinary binary(sections.sections());
+  auto diagnostics = binary.CollectLoadDiagnostics();
   std::vector<LineTableJob> jobs;
   AddLineTableJob(binary, UnitIndex(false, 0), 0x1000, &jobs);
   AddLineTableJob(binary, UnitIndex(false, 1), 0x1000, &jobs);

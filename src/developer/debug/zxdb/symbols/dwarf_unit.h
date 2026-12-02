@@ -5,13 +5,13 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_UNIT_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_UNIT_H_
 
+#include <memory>
 #include <optional>
 #include <string>
 
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die_ref.h"
 #include "src/developer/debug/zxdb/symbols/unit_index.h"
-#include "src/lib/fxl/memory/weak_ptr.h"
 
 namespace zxdb {
 
@@ -20,7 +20,9 @@ class LazySymbol;
 class LineTable;
 
 // An index into a DWARF binary. Copying a unit shares the binary's caches.
-// Use on the binary's owning thread. Lookups return empty results after the binary is destroyed.
+// During loading, workers may read unit metadata, look up or walk DIEs, and call ClearDieCache().
+// FunctionForRelativeAddress() and GetLineTable() use owner-only caches outside the indexing phase.
+// Lookups return empty results after the binary is destroyed.
 class DwarfUnit {
  public:
   // Returns the binary this unit belongs to, or null after it has been destroyed.
@@ -79,7 +81,7 @@ class DwarfUnit {
 
   DwarfUnit(DwarfBinary& binary, UnitIndex index);
 
-  fxl::WeakPtr<DwarfBinary> binary_;
+  std::shared_ptr<DwarfBinary* const> binary_;
   UnitIndex index_;
 };
 

@@ -6,8 +6,6 @@
 
 #include <lib/syslog/cpp/macros.h>
 
-#include <map>
-
 namespace zxdb {
 
 namespace {
@@ -33,20 +31,6 @@ const SpecialIdentifierRecord kRecords[] = {
 // clang-format on
 
 // Returns null if the name is not matched.
-const SpecialIdentifierRecord* NameToRecord(std::string_view name) {
-  static std::map<std::string_view, const SpecialIdentifierRecord*> lookup;
-  if (lookup.empty()) {
-    for (const auto& record : kRecords)
-      lookup[record.name] = &record;
-  }
-
-  auto found = lookup.find(name);
-  if (found == lookup.end())
-    return nullptr;
-  return found->second;
-}
-
-// Returns null if the name is not matched.
 const SpecialIdentifierRecord* EnumToRecord(SpecialIdentifier si) {
   int index = static_cast<int>(si);
   if (index < 0 || index >= static_cast<int>(SpecialIdentifier::kLast))
@@ -65,10 +49,11 @@ std::string_view SpecialIdentifierToString(SpecialIdentifier si) {
 }
 
 SpecialIdentifier StringToSpecialIdentifier(std::string_view name) {
-  const SpecialIdentifierRecord* record = NameToRecord(name);
-  if (!record)
-    return SpecialIdentifier::kNone;
-  return record->special;
+  for (const auto& record : kRecords) {
+    if (record.name == name)
+      return record.special;
+  }
+  return SpecialIdentifier::kNone;
 }
 
 bool SpecialIdentifierHasData(SpecialIdentifier si) {

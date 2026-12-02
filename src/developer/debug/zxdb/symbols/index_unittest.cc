@@ -7,24 +7,159 @@
 #include <inttypes.h>
 #include <time.h>
 
+#include <array>
+#include <barrier>
 #include <ostream>
 #include <sstream>
+#include <thread>
 
 #include <gtest/gtest.h>
 
+#include "src/developer/debug/shared/logging/logging.h"
 #include "src/developer/debug/shared/string_util.h"
+#include "src/developer/debug/zxdb/symbols/dwarf/dwarf_section_builder.h"
+#include "src/developer/debug/zxdb/symbols/dwarf_attr.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
+#include "src/developer/debug/zxdb/symbols/dwarf_form.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
 #include "src/developer/debug/zxdb/symbols/index_test_support.h"
 #include "src/developer/debug/zxdb/symbols/line_table.h"
 #include "src/developer/debug/zxdb/symbols/module_symbols_impl.h"
 #include "src/developer/debug/zxdb/symbols/source_file_indexer.h"
 #include "src/developer/debug/zxdb/symbols/symbol_factory.h"
+#include "src/developer/debug/zxdb/symbols/symbol_load_diagnostics.h"
 #include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
 #include "src/lib/fxl/strings/split_string.h"
 
 namespace zxdb {
+
+namespace {
+
+// Unit zero declares Io::f. Each of the other units defines it through DW_FORM_ref_addr.
+struct CrossUnitFunctions {
+  explicit CrossUnitFunctions(bool corrupt_declarations = false) {
+    constexpr AbbrevTable::AttributeSpec declaration_attrs[] = {
+        {static_cast<uint64_t>(DwarfAttr::kName), static_cast<uint64_t>(DwarfForm::kString)},
+        {static_cast<uint64_t>(DwarfAttr::kDeclaration),
+         static_cast<uint64_t>(DwarfForm::kFlagPresent)}};
+    constexpr AbbrevTable::AttributeSpec definition[] = {
+        {static_cast<uint64_t>(DwarfAttr::kSpecification),
+         static_cast<uint64_t>(DwarfForm::kRefAddr)},
+        {static_cast<uint64_t>(DwarfAttr::kLowPc), static_cast<uint64_t>(DwarfForm::kAddr)}};
+    DwarfSectionBuilder table(abbrev, Endian::kLittle);
+    table.AbbrevDeclaration(1, static_cast<uint64_t>(DwarfTag::kCompileUnit), true);
+    table.AbbrevDeclaration(2, static_cast<uint64_t>(DwarfTag::kClassType), true,
+                            std::span(declaration_attrs).first<1>());
+    table.AbbrevDeclaration(3, static_cast<uint64_t>(DwarfTag::kSubprogram), false,
+                            declaration_attrs);
+    table.AbbrevDeclaration(4, static_cast<uint64_t>(DwarfTag::kSubprogram), false, definition);
+    table.EndAbbrevTable();
+
+    DwarfSectionBuilder writer(info, Endian::kLittle);
+    auto unit = writer.BeginUnit({});
+    writer.Uleb(1);
+    writer.Uleb(2);
+    writer.CString("Io");
+    size_t declaration = info.size();
+    writer.Uleb(3);
+    writer.CString("f");
+    writer.Uleb(corrupt_declarations ? 5 : 0);
+    writer.Uleb(0);
+    writer.EndUnit(unit);
+    for (unsigned i = 0; i < 2; ++i) {
+      auto cu = writer.BeginUnit({});
+      writer.Uleb(1);
+      writer.Uleb(4);
+      writer.Offset(declaration, 4);
+      writer.Address(0x1000 + i * 16, 8);
+      writer.Uleb(0);
+      writer.EndUnit(cu);
+    }
+  }
+
+  DwarfSections sections() const { return {.info = info, .abbrev = abbrev}; }
+  std::vector<uint8_t> abbrev, info;
+};
+
+}  // namespace
+
+TEST(Index, ConcurrentCrossUnitReferences) {
+  CrossUnitFunctions fixture;
+  DwarfBinary binary(fixture.sections());
+  auto diagnostics = binary.CollectLoadDiagnostics();
+  [[maybe_unused]] auto phase = binary.BeginIndexing();
+  std::array<Index, 3> partials;
+  std::barrier start(partials.size());
+  std::vector<std::thread> workers;
+  for (uint32_t i = 0; i < partials.size(); ++i) {
+    workers.emplace_back([&, i] {
+      start.arrive_and_wait();
+      auto unit = binary.GetUnitAtIndex({false, i});
+      ASSERT_TRUE(unit);
+      partials[i].IndexCompileUnit(*unit, IndexNode::SymbolRef::kMainBinary);
+    });
+  }
+  for (auto& worker : workers)
+    worker.join();
+
+  Index merged;
+  for (auto& partial : partials)
+    merged.MergeFrom(partial);
+  merged.Finalize();
+  // The class follows the first 12-byte header and root code. Each definition follows its CU root.
+  EXPECT_EQ(R"(type "Io" def -1 offset 0xd
+  function "f" def -1 offset 0x23 def -1 offset 0x3e
+)",
+            DumpIndex(merged));
+}
+
+TEST(Index, WorkerNameDiagnostic) {
+  CrossUnitFunctions fixture(/*corrupt_declarations=*/true);
+  DwarfBinary binary(fixture.sections());
+  auto diagnostics = binary.CollectLoadDiagnostics();
+  const auto definition = binary.GetDieAtOffset(DwarfDieRef::Main(0x23), false);
+  ASSERT_TRUE(definition);
+  [[maybe_unused]] auto phase = binary.BeginIndexing();
+  struct UnexpectedLog : debug::LogBackend {
+    void WriteLog(debug::LogSeverity, const debug::FileLineFunction&,
+                  std::string message) override {
+      ADD_FAILURE() << message;
+    }
+  } backend;
+  ASSERT_EQ(nullptr, debug::LogBackend::Get());
+  debug::LogBackend::Set(&backend, false);
+  std::thread([&] { EXPECT_STREQ("f", definition.short_name()); }).join();
+  debug::LogBackend::Unset();
+  // Abbreviation 5 at 0x14 follows the intact declaration in unit zero.
+  EXPECT_EQ((std::vector<std::string>{
+                "DWARF DIE at offset 0x14 in unit at 0x0: unknown abbreviation code"}),
+            diagnostics->TakeProblems().messages);
+}
+
+#ifndef NDEBUG
+TEST(IndexDeathTest, WorkerDiagnosticNeedsCollector) {
+  DwarfBinary binary(DwarfSections{});
+  auto diagnostics = binary.CollectLoadDiagnostics();
+  auto report = [&] {
+    auto dwo = binary.LoadCompanion(TestSymbolModule::GetTestDataDir() + "fission/main.dwo", {});
+    ASSERT_TRUE(dwo);
+    // Even the worker that loaded the companion needs the module's collector.
+    diagnostics.reset();
+    dwo->ReportProblem("worker diagnostic");
+  };
+  EXPECT_DEATH(std::thread(report).join(), "live load diagnostics collector");
+}
+
+TEST(IndexDeathTest, ClearCachesDuringIndexing) {
+  DwarfBinary binary(DwarfSections{});
+  {
+    auto phase = binary.BeginIndexing();
+    EXPECT_DEATH(binary.ClearDwarfCaches(), "Conflicting DWARF cache access");
+  }
+  binary.ClearDwarfCaches();
+}
+#endif
 
 TEST(Index, MergeOrder) {
   using Ref = IndexNode::SymbolRef;
@@ -456,6 +591,7 @@ TEST(Index, BenchmarkIndexing) {
   Err err = setup.Init("", false);
   ASSERT_TRUE(err.ok()) << err.msg();
 
+  auto diagnostics = setup.symbols()->binary()->CollectLoadDiagnostics();
   int64_t load_complete_us = GetTickMicroseconds();
 
   Index index;

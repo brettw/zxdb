@@ -111,6 +111,7 @@ void CheckUnit(const LineProgramSource& source, uint64_t first_code_address, Che
 // Checks that SourceFileIndexer, which scans the tables and resolves names on worker threads, gives
 // the files of the live rows that the decoder gives.
 void CheckSourceFileIndex(DwarfBinary& binary) {
+  auto diagnostics = binary.CollectLoadDiagnostics();
   auto jobs = CollectLineTableJobs(binary);
   auto first_code_address = binary.GetFirstCodeAddress();
   SourceFileIndexer::FileIndex expected;

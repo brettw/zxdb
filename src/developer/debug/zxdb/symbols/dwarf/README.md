@@ -95,7 +95,11 @@ directly from in-memory fixtures.
   section bytes stay alive. Threads can parse the same or different units
   concurrently. `DwarfBinary` installs a parsed table only if its cache
   slot is empty or a full load upgrades a root-only table. Evicting a
-  unit's table leaves existing readers' snapshots valid.
+  unit's table leaves existing readers' snapshots valid. During module
+  loading, workers may walk these snapshots, read attributes, resolve names
+  and follow references into other units. Each worker has its own scanner
+  and decoders. Parse errors go to the live load diagnostics collector.
+  After loading, resolve DIE names on the owning thread.
   The table uses 64-bit section offsets and
   32-bit indices. Index zero identifies the root. Large entry arrays grow in
   increments of half their capacity to limit spare capacity and reduce the

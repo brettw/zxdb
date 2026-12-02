@@ -83,8 +83,10 @@ Err Measure(const std::filesystem::path& input) {
   const Timestamp loaded;
   auto* module = setup.symbols();
   auto& binary = *module->binary();
+  auto diagnostics = binary.CollectLoadDiagnostics();
   auto indexed = IndexModule(module->GetWeakPtr(), binary, build_dir, ParseQualifiedFunctionName);
   const Timestamp indexed_at;
+  diagnostics.reset();
 
   Counts counts;
   if (Err err = Decode(binary, false, counts); err.has_error())

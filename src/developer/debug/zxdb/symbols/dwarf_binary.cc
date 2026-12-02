@@ -32,13 +32,6 @@ namespace {
 // Some system ELF headers don't define the compact relocation section type.
 constexpr uint32_t kCompactRelocationSection = 0x40000014;
 
-#ifndef NDEBUG
-auto CheckCacheAccess(std::atomic_flag& active) {
-  FX_DCHECK(!active.test_and_set(std::memory_order_acquire)) << "Concurrent DWARF cache access";
-  return fit::defer([&active] { active.clear(std::memory_order_release); });
-}
-#endif
-
 const UnitContextResult& UnknownUnitContext() {
   static const auto& error = *new UnitContextResult(Err("Unknown DWARF unit."));
   return error;
@@ -289,9 +282,7 @@ DwarfBinary::DwarfBinary(DwarfSections sections) : sections_(sections), weak_fac
   InitUnitLists();
 }
 
-DwarfBinary::~DwarfBinary() = default;
-
-fxl::WeakPtr<DwarfBinary> DwarfBinary::GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
+DwarfBinary::~DwarfBinary() { *unit_binary_ = nullptr; }
 
 const std::string& DwarfBinary::GetName() const { return name_; }
 
@@ -308,6 +299,10 @@ bool DwarfBinary::HasBinary() const {
 std::unique_ptr<DwarfBinary> DwarfBinary::LoadCompanion(const std::string& path,
                                                         fxl::WeakPtr<ModuleSymbols> module) const {
   auto binary = std::make_unique<DwarfBinary>(path, "", "");
+#ifndef NDEBUG
+  // An individual DWO can load on a worker before the module takes ownership of it.
+  binary->module_thread_ = module_thread_;
+#endif
   if (auto err = binary->Load(std::move(module), DwarfSymbolFactory::kDWO, load_diagnostics_);
       err.has_error()) {
     ReportProblem(err.msg());
@@ -316,11 +311,30 @@ std::unique_ptr<DwarfBinary> DwarfBinary::LoadCompanion(const std::string& path,
   return binary;
 }
 
+std::shared_ptr<SymbolLoadDiagnostics> DwarfBinary::CollectLoadDiagnostics() {
+  FX_DCHECK(load_diagnostics_.expired());
+  auto diagnostics = std::make_shared<SymbolLoadDiagnostics>();
+  load_diagnostics_ = diagnostics;
+  return diagnostics;
+}
+
+#ifndef NDEBUG
+fit::deferred_callback DwarfBinary::CheckCacheAccess() const {
+  FX_DCHECK(!exclusive_cache_access_.test_and_set(std::memory_order_acquire))
+      << "Conflicting DWARF cache access";
+  return fit::defer_callback([this] { exclusive_cache_access_.clear(std::memory_order_release); });
+}
+#endif
+
 void DwarfBinary::ReportProblem(const std::string& message) const {
   std::string problem = name_.empty() ? message : name_ + ": " + message;
   if (auto diagnostics = load_diagnostics_.lock()) {
     diagnostics->Report(std::move(problem));
   } else {
+#ifndef NDEBUG
+    FX_DCHECK(std::this_thread::get_id() == module_thread_)
+        << "Index workers need a live load diagnostics collector";
+#endif
     LOGS(Error) << problem;
   }
 }
@@ -539,6 +553,7 @@ ErrOr<UnitIndex> DwarfBinary::SplitUnits::FindCompileUnit(std::optional<uint64_t
 }
 
 void DwarfBinary::SetSkeletonUnit(UnitIndex split, UnitContextSource skeleton) {
+  [[maybe_unused]] auto access = CheckCacheAccess();
   FX_DCHECK(split.is_dwo && split.index < GetDWOUnitCount());
   if (external_skeletons_.empty())
     external_skeletons_.resize(GetDWOUnitCount());
@@ -552,6 +567,7 @@ UnitContextSource DwarfBinary::GetSkeletonUnit(UnitIndex split) const {
 }
 
 std::optional<DwarfUnit> DwarfBinary::UnitForRelativeAddress(uint64_t relative_address) {
+  [[maybe_unused]] auto access = CheckCacheAccess();
   if (!debug_aranges_) {
     debug_aranges_ = std::make_unique<DebugAranges>(*this);
   }
@@ -766,17 +782,13 @@ std::optional<LineProgramSource> DwarfBinary::GetLineProgramSource(UnitIndex ind
 
 std::shared_ptr<const LineFileTable> DwarfBinary::GetLineFileTable(UnitIndex unit,
                                                                    uint64_t file_index) const {
-#ifndef NDEBUG
-  auto access = CheckCacheAccess(unit_caches_active_);
-#endif
+  [[maybe_unused]] auto access = CheckCacheAccess();
   auto source = GetLineProgramSource(unit);
   return source ? line_file_tables_.GetFileTable(*source, file_index) : nullptr;
 }
 
 const LineTable& DwarfBinary::GetLineTable(UnitIndex index) const {
-#ifndef NDEBUG
-  auto access = CheckCacheAccess(unit_caches_active_);
-#endif
+  [[maybe_unused]] auto access = CheckCacheAccess();
   auto& table = line_tables_[index.is_dwo][index.index];
   if (!table) {
     auto source = GetLineProgramSource(index);
@@ -790,9 +802,7 @@ const LineTable& DwarfBinary::GetLineTable(UnitIndex index) const {
 
 LazySymbol DwarfBinary::FunctionForRelativeAddress(UnitIndex index,
                                                    uint64_t relative_address) const {
-#ifndef NDEBUG
-  auto access = CheckCacheAccess(unit_caches_active_);
-#endif
+  [[maybe_unused]] auto access = CheckCacheAccess();
   if (!symbol_factory_)
     return {};
 
@@ -807,9 +817,7 @@ LazySymbol DwarfBinary::FunctionForRelativeAddress(UnitIndex index,
 }
 
 void DwarfBinary::ClearDwarfCaches() {
-#ifndef NDEBUG
-  auto unit_access = CheckCacheAccess(unit_caches_active_);
-#endif
+  [[maybe_unused]] auto unit_access = CheckCacheAccess();
   for (bool is_dwo : {false, true}) {
     for (auto& map : function_address_maps_[is_dwo])
       map.reset();

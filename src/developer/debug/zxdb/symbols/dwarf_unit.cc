@@ -11,9 +11,9 @@
 namespace zxdb {
 
 DwarfUnit::DwarfUnit(DwarfBinary& binary, UnitIndex index)
-    : binary_(binary.GetWeakPtr()), index_(index) {}
+    : binary_(binary.unit_binary_), index_(index) {}
 
-DwarfBinary* DwarfUnit::GetBinary() const { return binary_.get(); }
+DwarfBinary* DwarfUnit::GetBinary() const { return binary_ ? *binary_ : nullptr; }
 
 DwarfDie DwarfUnit::GetUnitDie(DwarfDie::Load load) const {
   if (auto* binary = GetBinary())

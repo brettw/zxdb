@@ -27,7 +27,8 @@ enum class DwarfAttr : int;
 
 // Keeps an immutable DIE table alive through cache eviction. The owning binary must stay alive
 // while reading the encoded attributes. A root-only handle keeps its original view of the tree
-// even after the binary loads all entries.
+// even after the binary loads all entries. Index workers may traverse the tree, decode attributes,
+// and follow references into other units while the binary and its sections stay alive.
 class DwarfDie {
  public:
   using Load = DieTable::Load;
@@ -72,9 +73,8 @@ class DwarfDie {
   DwarfTag tag() const;
   uint64_t offset() const;  // Requires a valid DIE.
 
-  // Names borrow section bytes from the binary. Index workers can resolve names while the module
-  // loads. Otherwise call on the binary's owning thread: a name can come from another unit, and
-  // a parse error in that unit is reported to the log once loading has finished.
+  // Names borrow section bytes from the binary. Index workers may resolve them during module
+  // loading with a live diagnostics collector. Otherwise resolve names on the owning thread.
   const char* short_name() const;
   const char* linkage_name() const;
 

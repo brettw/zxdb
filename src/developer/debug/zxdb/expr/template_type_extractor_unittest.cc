@@ -4,6 +4,9 @@
 
 #include "src/developer/debug/zxdb/expr/template_type_extractor.h"
 
+#include <barrier>
+#include <thread>
+
 #include <gtest/gtest.h>
 
 #include "src/developer/debug/zxdb/expr/expr_token.h"
@@ -151,6 +154,22 @@ TEST(TemplateTypeExtractor, OtherOperator) {
   EXPECT_TRUE(result.success);
   EXPECT_EQ(1u, result.end_token);
   EXPECT_EQ("operator", result.canonical_name);
+}
+
+TEST(TemplateTypeExtractor, ConcurrentSpecialNames) {
+  std::barrier start(2);
+  auto parse = [&] {
+    start.arrive_and_wait();
+    // The spelling has two components. Tokenizing the first looks up a special identifier.
+    auto name = ParseQualifiedFunctionName("$anon::f");
+    ASSERT_TRUE(name);
+    ASSERT_EQ(2u, name->components().size());
+    EXPECT_EQ("$anon", name->components()[0].name());
+    EXPECT_EQ("f", name->components()[1].name());
+  };
+  std::thread worker(parse);
+  parse();
+  worker.join();
 }
 
 TEST(TemplateTypeExtractor, QualifiedFunctionName) {

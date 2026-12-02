@@ -5,6 +5,12 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_BINARY_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_DWARF_BINARY_H_
 
+#ifndef NDEBUG
+#include <lib/fit/defer.h>
+
+#include <thread>
+#endif
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -50,11 +56,10 @@ class SymbolLoadDiagnostics;
 // main binary to its split DWARF files and their skeleton units.
 //
 // Call on the binary's owning thread except where noted.
-// The owner builds the line table and function address map caches on demand.
-// Any thread can read immutable section views and DIE snapshots while the binary stays alive.
-// Raw DIE lookups can build tables concurrently with each other and with per-unit eviction.
-// Keep the load diagnostics collector alive when workers can encounter parse errors. Without it,
-// ReportProblem() calls the log backend on the calling thread.
+// During loading, index workers may read sections, unit lists and contexts, look up DIEs by
+// index, offset or signature, resolve names, and evict individual DIE tables. Keep the binary,
+// its skeleton providers, and the load diagnostics collector alive until the workers join.
+// The owner builds the address maps and line and file tables outside the indexing phase.
 class DwarfBinary final {
  public:
   // The fields from an ELF symbol table entry that the symbol index uses.
@@ -93,7 +98,15 @@ class DwarfBinary final {
   std::unique_ptr<DwarfBinary> LoadCompanion(const std::string& path,
                                              fxl::WeakPtr<ModuleSymbols> module) const;
 
-  // Any indexing thread. Reports a problem in this file and includes it in the module's status
+  // Start collecting diagnostics for a separate indexing pass. Call before starting workers and
+  // keep the result alive until they join. Companions opened in this pass share the collector.
+  [[nodiscard]] std::shared_ptr<SymbolLoadDiagnostics> CollectLoadDiagnostics();
+
+  // Hold until all indexing threads reading this binary have joined.
+  [[nodiscard]] auto BeginIndexing() const { return CheckCacheAccess(); }
+
+  // Any indexing thread with a live collector. Only the module owner may log a fallback.
+  // Reports a problem in this file and includes it in the module's status
   // during loading.
   void ReportProblem(const std::string& message) const;
 
@@ -141,7 +154,7 @@ class DwarfBinary final {
   uint32_t GetNormalUnitCount() const;
   uint32_t GetDWOUnitCount() const;
 
-  // Returns the unit at the given index, with info units before types units
+  // Any indexing thread. Returns the unit at the given index, with info units before types units
   // within each section set.
   std::optional<DwarfUnit> GetUnitAtIndex(UnitIndex index);
 
@@ -217,8 +230,6 @@ class DwarfBinary final {
     UnitSection section;
   };
 
-  fxl::WeakPtr<DwarfBinary> GetWeakPtr();
-
   std::optional<IndexedUnit> GetUnitHeader(UnitIndex index) const;
   DwarfDieRef GetUnitRef(UnitIndex index, std::optional<uint64_t> offset = std::nullopt) const;
   DwarfSections ReadDwarfSections() const;
@@ -292,7 +303,14 @@ class DwarfBinary final {
   // The abbreviation cache is shared with DIE table parsing.
   mutable UnitContextCache unit_contexts_;
 #ifndef NDEBUG
-  mutable std::atomic_flag unit_caches_active_;
+  [[nodiscard]] fit::deferred_callback CheckCacheAccess() const;
+
+  // Held by the shared indexing phase or by one exclusive cache operation.
+  mutable std::atomic_flag exclusive_cache_access_;
+  std::thread::id module_thread_ = std::this_thread::get_id();
+#else
+  struct CacheAccessGuard {};
+  [[nodiscard]] CacheAccessGuard CheckCacheAccess() const { return {}; }
 #endif
 
   // Slots follow the normal and DWO unit lists. The owner populates them on demand and resets
@@ -306,6 +324,8 @@ class DwarfBinary final {
   uint64_t mapped_length_ = 0;
   uint64_t first_code_address_ = 0;  // Set when the file is loaded.
 
+  // Unit handles share this pointer. Only destruction changes it, after all workers join.
+  const std::shared_ptr<DwarfBinary*> unit_binary_ = std::make_shared<DwarfBinary*>(this);
   fxl::WeakPtrFactory<DwarfBinary> weak_factory_;
 };
 

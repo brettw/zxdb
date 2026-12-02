@@ -69,10 +69,9 @@ Public headers expose these symbol classes, factories, and evaluators:
   A DIE handle keeps its table alive through cache eviction and after
   a root-only load is replaced by a full load. Keep the binary alive while
   reading encoded attributes. Use `DwarfDie::ref()` to store the section and
-  offset for later lookup. Index workers can resolve a DIE's name while the
-  module loads. Otherwise resolve names on the binary's owning thread,
-  because a parse error in another unit is reported to the log after
-  loading.
+  offset for later lookup. Index workers may resolve DIE names during module
+  loading with a live diagnostics collector. Otherwise resolve names on the
+  binary's owning thread.
   Name lookup follows the specification, abstract origin, and type signature
   in that order. A Clang inline instance can reach its name through an
   abstract origin that points to a separate specification.
@@ -166,9 +165,9 @@ Callers and implementations must preserve these invariants:
   put info units before types units for both normal and DWO sections. DIE
   lookups use the ELF section and unit offset. Raw DIE lookups return handles
   directly.
-- A `DwarfUnit` is a copyable unit index with a weak reference to its binary.
-  A `CompileUnit` symbol can keep it after module unload. Lookups on the unit
-  return empty results after the binary is destroyed.
+- A `DwarfUnit` is a copyable unit index. Unit handles share a pointer
+  that the binary clears on destruction, after all readers join. A
+  `CompileUnit` symbol can keep its handle and get empty results after unload.
 - When a type signature has no target DIE, `DwarfSymbolFactory` returns an
   empty `Symbol`.
 - A unit-relative DIE reference must point into the unit's DIE data. A
@@ -218,8 +217,11 @@ Callers and implementations must preserve these invariants:
 - The binary shares parsed abbreviation tables by section kind, offset, and
   contribution end. The unit context and DIE table use the same abbreviations.
   Each DIE table holds the abbreviations it needs through cache eviction.
-- Use `DwarfUnit`, line and file tables, and function address
-  maps on the binary's owning thread. The module thread indexes the package.
+- During loading, index workers may get units by index, read unit metadata,
+  walk DIEs, decode attributes, follow references and evict a unit's table.
+  Each worker owns its scanner, decoders and partial index. Only the owner
+  uses address maps and line and file table caches, outside the shared
+  indexing phase. The module thread indexes the package.
   Each matched split compile unit records its own skeleton as the address
   table provider. Package type units have their own contributions and can
   be shared by multiple compile units.
@@ -252,9 +254,10 @@ Callers and implementations must preserve these invariants:
   each uses the installed table if it satisfies the request. A full table
   satisfies both load levels. Eviction releases the cached pointer. Readers
   keep their snapshots, and an in-flight load can install a new table.
-  Keep the binary alive while reading section bytes. Workers that can encounter
-  parse errors need the load diagnostics collector. Without it, the caller
-  reports errors directly to the log backend.
+  Keep the binary alive while reading section bytes. A worker that encounters
+  a parse error must have a live load diagnostics collector. Only the module's
+  owning thread can report directly to the log backend, including for a DWO
+  created on a worker.
 - The address-to-unit map uses `.debug_aranges` first. It uses root DIE ranges
   for units without a parsed set and clips overlaps at the start of the later
   range. The map and the symbol factory omit ranges that start at address
