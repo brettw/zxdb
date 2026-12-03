@@ -138,7 +138,8 @@ class DwarfBinary final {
   // Any thread. As above, with an error for a DIE from another binary.
   const UnitContextResult& GetUnitContext(const DwarfDie& die) const;
 
-  // Returns the section views and offset for the unit's line program, if present.
+  // Any indexing thread. Returns the section views and offset for the unit's line program, if
+  // present.
   std::optional<LineProgramSource> GetLineProgramSource(UnitIndex index) const;
 
   // Returns the extent of the mapped segments in memory.
@@ -216,7 +217,7 @@ class DwarfBinary final {
     return die.belongs_to(*this) ? GetLineFileTable(die.unit_index(), file_index) : nullptr;
   }
 
-  // Returns the lowest address of a code section of the binary, or 0 if it has none.
+  // Any thread. Returns the lowest address of a code section of the binary, or 0 if it has none.
   // Line table sequences that start below it are for code that the linker removed. See
   // IsStrippedSequenceStart().
   uint64_t GetFirstCodeAddress() const { return first_code_address_; }
@@ -241,6 +242,9 @@ class DwarfBinary final {
   DwarfDieRef GetUnitRef(UnitIndex index, std::optional<uint64_t> offset = std::nullopt) const;
   DwarfSections ReadDwarfSections() const;
   void InitUnitLists();
+  void InitPackageUnits();
+  std::optional<UnitContextCache::AbbrevSection> GetAbbrevSection(UnitIndex index,
+                                                                  const UnitHeader& header) const;
   const UnitList& GetUnitList(bool is_dwo, UnitSection section) const;
 
   std::optional<UnitIndex> FindUnitForRef(DwarfDieRef die_ref, bool is_dwo) const;
@@ -304,6 +308,7 @@ class DwarfBinary final {
   struct DieTableSlot {
     std::shared_ptr<const DwarfDie::UnitTable> table;
     bool building = false;
+    bool private_abbrevs = false;
   };
   mutable std::condition_variable die_table_ready_;
   mutable std::array<std::vector<DieTableSlot>, 2> die_tables_;

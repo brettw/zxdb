@@ -36,23 +36,29 @@ void UnitContextCache::Clear() {
 
 std::shared_ptr<const AbbrevTable> UnitContextCache::GetDieAbbrevs(bool is_dwo,
                                                                    AbbrevSection section) {
-  auto abbrevs = GetAbbrevs(is_dwo, section.bytes, section.offset);
+  auto abbrevs = GetAbbrevs(is_dwo, section);
   if (!*abbrevs)
     return {};
   const auto* table = &abbrevs->value();
   return std::shared_ptr<const AbbrevTable>(std::move(abbrevs), table);
 }
 
-std::shared_ptr<const ErrOr<AbbrevTable>> UnitContextCache::GetAbbrevs(
-    bool is_dwo, std::span<const uint8_t> section, uint64_t offset) {
-  AbbrevKey key(is_dwo, offset, section.size());
+std::shared_ptr<const ErrOr<AbbrevTable>> UnitContextCache::GetAbbrevs(bool is_dwo,
+                                                                       AbbrevSection section) {
+  auto key = section.key(is_dwo);
   std::lock_guard lock(abbrev_mutex_);
   auto found = abbrevs_.find(key);
   if (found != abbrevs_.end())
     return found->second;
   return abbrevs_
-      .emplace(key, std::make_shared<const ErrOr<AbbrevTable>>(AbbrevTable::Parse(section, offset)))
+      .emplace(key, std::make_shared<const ErrOr<AbbrevTable>>(
+                        AbbrevTable::Parse(section.bytes, section.offset)))
       .first->second;
+}
+
+void UnitContextCache::ClearAbbrevs(bool is_dwo, AbbrevSection section) {
+  std::lock_guard lock(abbrev_mutex_);
+  abbrevs_.erase(section.key(is_dwo));
 }
 
 const UnitContextResult& UnitContextCache::Create(const DwarfBinary& binary, UnitIndex index) {
@@ -71,7 +77,7 @@ const UnitContextResult& UnitContextCache::Create(const DwarfBinary& binary, Uni
 
 UnitContextResult UnitContextCache::ParseNormal(const DwarfSections& sections,
                                                 const UnitHeader& header, UnitSection kind) {
-  auto abbrevs = GetAbbrevs(false, sections.abbrev, header.abbrev_offset);
+  auto abbrevs = GetAbbrevs(false, {sections.abbrev, header.abbrev_offset});
   return ShareContext(UnitContext::Parse(sections, header, kind, {}, abbrevs.get()));
 }
 
@@ -89,7 +95,7 @@ UnitContextResult UnitContextCache::ParseSplit(const DwarfBinary& binary, UnitIn
       options.package = package.value()->contributions;
     }
   }
-  auto abbrevs = GetAbbrevs(true, abbrev.bytes, abbrev.offset);
+  auto abbrevs = GetAbbrevs(true, abbrev);
   auto parse = [&](const UnitContext* provider) {
     options.skeleton = provider;
     return UnitContext::Parse(sections, header, kind, options, abbrevs.get());

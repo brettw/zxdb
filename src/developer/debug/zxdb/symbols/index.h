@@ -28,7 +28,7 @@ struct IndexOptions {
   std::optional<size_t> max_workers;
   // On four fast cores, eight units totaling 21 KiB took 0.41 ms with one worker and
   // 0.55 ms with four. At 42 KiB those times were 0.84/0.74 ms and at 90 KiB, 1.66/1.18 ms.
-  // Index units on the calling thread below 64 KiB of encoded unit data.
+  // Index units on the calling thread below 64 KiB of combined unit and line table data.
   uint64_t min_parallel_bytes = 64 * 1024;
   bool force_slow_path = false;
 };

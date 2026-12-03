@@ -14,6 +14,7 @@
 #include "src/developer/debug/shared/string_util.h"
 #include "src/developer/debug/zxdb/common/adapters.h"
 #include "src/developer/debug/zxdb/common/file_util.h"
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die_decoder.h"
@@ -650,7 +651,8 @@ void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index
     uint64_t bytes;
   };
   std::vector<WorkItem> units;
-  uint64_t total_bytes = 0;
+  const auto& sections = binary.GetSections();
+  uint64_t total_bytes = sections.line.size() + sections.line_dwo.size();
   for (bool split : {false, true}) {
     uint32_t count = split ? binary.GetDWOUnitCount() : binary.GetNormalUnitCount();
     for (uint32_t i = 0; i < count; ++i) {
@@ -670,32 +672,36 @@ void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index
   if (worker_count == 0 || total_bytes < options.min_parallel_bytes)
     worker_count = 1;
 
-  std::atomic<size_t> next = 0;
-  auto run = [&](Index& partial) {
-    for (;;) {
-      size_t i = next.fetch_add(1, std::memory_order_relaxed);
-      if (i >= units.size())
-        return;
-      partial.IndexCompileUnit(*binary.GetUnitAtIndex(units[i].unit), dwo_index,
-                               options.force_slow_path);
-    }
-  };
-  // Each task keeps its partial for every unit it claims.
   std::vector<std::unique_ptr<Index>> partials;
-  // Destroy the group before the state borrowed by unit and merge tasks.
-  WorkerPool::TaskGroup group(pool);
-  SourceFileIndexer source_files(group, CollectLineTableJobs(binary));
-  for (size_t i = 0; i < worker_count; ++i) {
-    auto& partial =
-        *partials.emplace_back(std::make_unique<Index>(function_names_.function_name_parser()));
-    if (worker_count == 1)
-      run(partial);
-    else
-      group.PostTask([&run, &partial] { run(partial); });
+  for (size_t i = 0; i < worker_count; ++i)
+    partials.push_back(std::make_unique<Index>(function_names_.function_name_parser()));
+  {
+    SourceFileIndexer source_files(binary);
+    std::vector<LineFilePathResolver> resolvers(worker_count);
+    std::atomic<size_t> next = 0;
+    auto run = [&](size_t worker) {
+      for (;;) {
+        size_t i = next.fetch_add(1, std::memory_order_relaxed);
+        if (i >= units.size())
+          return;
+        UnitIndex unit = units[i].unit;
+        partials[worker]->IndexCompileUnit(*binary.GetUnitAtIndex(unit), dwo_index,
+                                           options.force_slow_path);
+        source_files.ScanUnit(unit, resolvers[worker]);
+      }
+    };
+    WorkerPool::TaskGroup group(pool);
+    for (size_t i = 0; i < worker_count; ++i) {
+      if (worker_count == 1)
+        run(i);
+      else
+        group.PostTask([&run, i] { run(i); });
+    }
+    group.Wait();
+    source_files.MergeInto(&files_);
   }
-  group.Wait();
-  source_files.FinishInto(&files_);
 
+  WorkerPool::TaskGroup group(pool);
   // Each pair has one surviving partial at the same position in the next round.
   for (size_t stride = 1; stride < worker_count; stride *= 2) {
     for (size_t i = 0; i + stride < worker_count; i += 2 * stride) {

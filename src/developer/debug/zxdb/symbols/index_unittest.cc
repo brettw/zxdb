@@ -18,6 +18,7 @@
 
 #include "src/developer/debug/shared/logging/logging.h"
 #include "src/developer/debug/shared/string_util.h"
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/expr/template_type_extractor.h"
 #include "src/developer/debug/zxdb/symbols/dwarf/dwarf_section_builder.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_attr.h"
@@ -218,19 +219,21 @@ TEST(Index, SmallModuleRunsInline) {
   EXPECT_EQ(2u, indexed.index->main_functions().size());
 }
 
-TEST(Index, SmallUnitPostsLargeLineTable) {
+TEST(Index, SmallUnitsWithLargeLineTablesUseWorkers) {
   LineTableBuilder table(5);
   auto dir = table.AddDirectory("/src");
   table.SetAddress(0x1000);
   table.SetFile(table.AddFile("large.cc", dir));
   table.Copy();
-  // A vendor extended opcode puts the program over the line task threshold in a single unit.
-  std::vector<uint8_t> vendor_opcode(256 * 1024, 0x80);
+  // The line section alone exceeds the 64 KiB threshold.
+  std::vector<uint8_t> vendor_opcode(64 * 1024, 0x80);
   table.Extended(vendor_opcode.size(), vendor_opcode);
   table.AdvancePc(4);
   table.EndSequence();
   LineTableTestSections sections;
-  sections.AddCompileUnit(5, sections.Add(table), {});
+  auto offset = sections.Add(table);
+  sections.AddCompileUnit(5, offset, {});
+  sections.AddCompileUnit(5, offset, {});
   sections.Finish();
 
   DwarfBinary binary(sections.sections());
@@ -760,25 +763,23 @@ TEST(Index, BenchmarkIndexing) {
 
   int64_t index_complete_us = GetTickMicroseconds();
 
-  // The index runs the source file work on worker threads during DIE indexing. Measure that work
-  // alone with different task counts. "Default" is the count that the index uses.
   printf("\nIndexing results for %s:\n   Load: %" PRId64 " µs\n  Index: %" PRId64 " µs\n",
          kFilename, load_complete_us - begin_us, index_complete_us - load_complete_us);
-  DwarfBinary& binary = *setup.symbols()->binary();
-  for (std::optional<size_t> task_count :
-       std::vector<std::optional<size_t>>{std::nullopt, 0, 1, 2, 4, 6}) {
-    int64_t source_files_begin_us = GetTickMicroseconds();
-    WorkerPool::TaskGroup group(pool);
-    SourceFileIndexer source_files(group, CollectLineTableJobs(binary), {.task_count = task_count});
-    size_t tasks = source_files.task_count();
-    SourceFileIndexer::FileIndex files;
-    source_files.FinishInto(&files);
-    int64_t source_files_us = GetTickMicroseconds() - source_files_begin_us;
 
-    printf("  Source files alone, %s %zu tasks: %" PRId64 " µs, %zu files\n",
-           task_count ? "with" : "default", tasks, source_files_us, files.size());
+  // Measure the source file scan and ordered merge alone on the calling thread.
+  DwarfBinary& binary = *setup.symbols()->binary();
+  int64_t source_files_begin_us = GetTickMicroseconds();
+  LineFilePathResolver resolver;
+  SourceFileIndexer source_files(binary);
+  for (bool split : {false, true}) {
+    uint32_t count = split ? binary.GetDWOUnitCount() : binary.GetNormalUnitCount();
+    for (uint32_t i = 0; i < count; ++i)
+      source_files.ScanUnit({split, i}, resolver);
   }
-  printf("\n");
+  SourceFileIndexer::FileIndex files;
+  source_files.MergeInto(&files);
+  printf("  Source files alone: %" PRId64 " µs, %zu files\n",
+         GetTickMicroseconds() - source_files_begin_us, files.size());
 }
 
 #endif  // End indexing benchmark.

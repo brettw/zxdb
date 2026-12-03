@@ -35,15 +35,18 @@ class UnitContextCache {
   std::optional<UnitIndex> FindSkeleton(const DwarfBinary& binary, uint64_t dwo_id);
   void Clear();
 
+  // Section kind, table offset, and section or package contribution end.
+  using AbbrevKey = std::tuple<bool, uint64_t, size_t>;
   struct AbbrevSection {
     std::span<const uint8_t> bytes;
     uint64_t offset;
+
+    AbbrevKey key(bool is_dwo) const { return {is_dwo, offset, bytes.size()}; }
   };
 
   std::shared_ptr<const AbbrevTable> GetDieAbbrevs(bool is_dwo, AbbrevSection section);
-  std::shared_ptr<const ErrOr<AbbrevTable>> GetAbbrevs(bool is_dwo,
-                                                       std::span<const uint8_t> section,
-                                                       uint64_t offset);
+  std::shared_ptr<const ErrOr<AbbrevTable>> GetAbbrevs(bool is_dwo, AbbrevSection section);
+  void ClearAbbrevs(bool is_dwo, AbbrevSection section);
 
   // Each slot owns its published result, including parse errors.
   struct Slot {
@@ -60,9 +63,7 @@ class UnitContextCache {
   // Built under the split creation mutex. An empty value marks an ID shared by multiple skeletons.
   std::optional<std::unordered_map<uint64_t, std::optional<UnitIndex>>> skeletons_;
 
-  // Section kind, table offset, and section or package contribution end. Raw DIE table builds
-  // share these abbreviations with unit context parsing.
-  using AbbrevKey = std::tuple<bool, uint64_t, size_t>;
+  // Raw DIE table builds share these abbreviations with unit context parsing.
   std::mutex abbrev_mutex_;
   std::map<AbbrevKey, std::shared_ptr<const ErrOr<AbbrevTable>>> abbrevs_;
 };

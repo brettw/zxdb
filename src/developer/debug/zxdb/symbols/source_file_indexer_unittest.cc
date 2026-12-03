@@ -4,12 +4,13 @@
 
 #include "src/developer/debug/zxdb/symbols/source_file_indexer.h"
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
-#include "src/developer/debug/zxdb/common/host_util.h"
-#include "src/developer/debug/zxdb/symbols/dwarf/data_reader.h"
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
-#include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
+#include "src/developer/debug/zxdb/symbols/index.h"
 #include "src/developer/debug/zxdb/symbols/line_file_table.h"
 #include "src/developer/debug/zxdb/symbols/line_program_test_util.h"
 #include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
@@ -37,24 +38,6 @@ Builder MakeTable(const std::vector<std::string>& files,
   builder.AdvancePc(4);
   builder.EndSequence();
   return builder;
-}
-
-LineTableJob MakeJob(const LineTableTestSections& test_sections, uint32_t unit, uint64_t offset) {
-  const DwarfSections sections = test_sections.sections();
-  LineTableJob job;
-  job.unit_index = UnitIndex(false, unit);
-  job.source.section = AsStringView(sections.line);
-  job.source.offset = offset;
-  job.size = 100;
-  job.source.strings = GetLineStringSections(sections);
-  return job;
-}
-
-std::vector<uint32_t> UnitNumbers(const std::vector<UnitIndex>& units) {
-  std::vector<uint32_t> result;
-  for (const UnitIndex& unit : units)
-    result.push_back(unit.index);
-  return result;
 }
 
 }  // namespace
@@ -197,48 +180,57 @@ TEST(LineFilePathResolver, InlineStrings) {
 
 class SourceFileIndexerTest : public ::testing::TestWithParam<size_t> {};
 
-TEST_P(SourceFileIndexerTest, MergesInJobOrder) {
-  size_t tasks = GetParam();
+TEST_P(SourceFileIndexerTest, MergesInUnitOrder) {
+  LineTableTestSections tables;
+  // Unit 0's table starts at offset 0. Unit 1's corrupt table must not hide later results.
+  tables.AddCompileUnit(5, tables.Add(MakeTable({"common.h", "zero.cc"})), {});
+  tables.AddCompileUnit(5, tables.AddRaw({0xf0, 0xff, 0xff, 0xff}), {});
+  tables.AddCompileUnit(5, tables.Add(MakeTable({"two.cc", "common.h", "common.h"})), {});
+  std::vector<UnitIndex> common = {{false, 0}, {false, 2}};
+  for (uint32_t i = 3; i < 100; ++i) {
+    // Vary unit sizes so workers claim them out of unit order.
+    tables.AddCompileUnit(5,
+                          tables.Add(MakeTable({"common.h", "unit" + std::to_string(i) + ".cc"})),
+                          std::vector<uint64_t>(i % 8, 0));
+    common.emplace_back(false, i);
+  }
+  tables.Finish();
 
-  LineTableTestSections sections;
-  std::vector<uint64_t> offsets;
-  // Unit 0 is at section offset 0, which is a valid offset.
-  offsets.push_back(sections.Add(MakeTable({"common.h", "zero.cc"})));
-  // Unit 1 has a corrupt table. This doesn't stop the other units.
-  offsets.push_back(sections.AddRaw({0xf0, 0xff, 0xff, 0xff}));
-  // Unit 2 has two file entries with the same name. The unit is added once.
-  offsets.push_back(sections.Add(MakeTable({"two.cc", "common.h", "common.h"})));
-  // Many more units, so the threads share the work.
-  for (int i = 3; i < 100; i++)
-    offsets.push_back(sections.Add(MakeTable({"common.h", "unit" + std::to_string(i) + ".cc"})));
-  sections.Finish();
+  // An embedded split unit shares a path with the normal units and adds a second basename match.
+  LineTableTestSections split;
+  split.AddCompileUnit(
+      4, split.Add(MakeTable({"other/common.h", "common.h"}, Builder::StringForm::kString)), {});
+  split.Finish();
+  auto sections = tables.sections();
+  sections.info_dwo = split.sections().info;
+  sections.abbrev_dwo = split.sections().abbrev;
+  sections.line_dwo = split.sections().line;
+  common.emplace_back(true, 0);
 
-  // Add the jobs in reverse order. The merge uses job order, not unit order.
-  std::vector<LineTableJob> jobs;
-  for (size_t i = offsets.size(); i > 0; i--)
-    jobs.push_back(MakeJob(sections, static_cast<uint32_t>(i - 1), offsets[i - 1]));
-
-  WorkerPool pool;
-  WorkerPool::TaskGroup group(pool);
-  SourceFileIndexer indexer(group, std::move(jobs), {.task_count = tasks});
-  EXPECT_EQ(tasks, indexer.task_count());
-
-  SourceFileIndexer::FileIndex files;
-  indexer.FinishInto(&files);
-
-  EXPECT_EQ(100u, files.size());  // common.h, zero.cc, two.cc, and 97 others.
-  EXPECT_EQ((std::vector<uint32_t>{0}), UnitNumbers(files["src/zero.cc"]));
-  EXPECT_EQ((std::vector<uint32_t>{2}), UnitNumbers(files["src/two.cc"]));
-
-  std::vector<uint32_t> expected_common;
-  for (uint32_t i = 99; i >= 3; i--)
-    expected_common.push_back(i);
-  expected_common.push_back(2);
-  expected_common.push_back(0);
-  EXPECT_EQ(expected_common, UnitNumbers(files["src/common.h"]));
+  DwarfBinary binary(sections);
+  auto diagnostics = binary.CollectLoadDiagnostics();
+  WorkerPool pool(8);
+  Index index;
+  index.CreateIndex(pool, binary, IndexNode::SymbolRef::kMainBinary,
+                    {.max_workers = GetParam(), .min_parallel_bytes = 0});
+  EXPECT_EQ(GetParam() > 1, pool.thread_count_for_testing() > 0);
+  EXPECT_EQ(101u, index.files_indexed());
+  EXPECT_EQ((std::vector<std::string>{"src/common.h", "src/other/common.h"}),
+            index.FindFileMatches("common.h"));
+  auto check_units = [&](const std::string& path, const std::vector<UnitIndex>& expected) {
+    auto units = index.FindFileUnitIndices(path);
+    ASSERT_TRUE(units) << path;
+    EXPECT_EQ(expected, *units) << path;
+  };
+  check_units("src/common.h", common);
+  check_units("src/other/common.h", {{true, 0}});
+  check_units("src/zero.cc", {{false, 0}});
+  check_units("src/two.cc", {{false, 2}});
+  for (uint32_t i = 3; i < 100; ++i)
+    check_units("src/unit" + std::to_string(i) + ".cc", {{false, i}});
 }
 
-INSTANTIATE_TEST_SUITE_P(SourceFileIndexer, SourceFileIndexerTest, ::testing::Values(0, 1, 3));
+INSTANTIATE_TEST_SUITE_P(SourceFileIndexer, SourceFileIndexerTest, ::testing::Values(1, 2, 8));
 
 TEST(SourceFileIndexer, ReportsCorruptLineTablesDuringModuleLoad) {
   LineTableTestSections tables;
@@ -247,6 +239,7 @@ TEST(SourceFileIndexer, ReportsCorruptLineTablesDuringModuleLoad) {
   partial.Raw({0});  // Truncated extended opcode after a complete sequence.
   tables.AddCompileUnit(5, tables.Add(partial), {});
   tables.AddCompileUnit(5, tables.Add(MakeTable({"intact.cc"})), {});
+  tables.AddRaw(std::vector<uint8_t>(64 * 1024));  // Exercise worker diagnostics.
   tables.Finish();
 
   auto sections = tables.sections();
@@ -260,100 +253,44 @@ TEST(SourceFileIndexer, ReportsCorruptLineTablesDuringModuleLoad) {
   ASSERT_TRUE(temp.NewTempFileWithData(elf, &path));
   TestSymbolModule module(path, "");
   ASSERT_TRUE(module.Init("", true).ok());
-  EXPECT_EQ((std::vector<std::string>{path + ": Line table header at 0x0 is truncated.",
-                                      path + ": Line table at 0x4 has a corrupt line program."}),
-            module.symbols()->GetStatus().load_problems.messages);
+  auto messages = module.symbols()->GetStatus().load_problems.messages;
+  std::ranges::sort(messages);
+  EXPECT_EQ((std::vector<std::string>{path + ": Line table at 0x4 has a corrupt line program.",
+                                      path + ": Line table header at 0x0 is truncated."}),
+            messages);
   EXPECT_EQ(std::vector<std::string>{"src/recovered.cc"},
             module.symbols()->FindFileMatches("recovered.cc"));
   EXPECT_EQ(std::vector<std::string>{"src/intact.cc"},
             module.symbols()->FindFileMatches("intact.cc"));
 }
 
-TEST(SourceFileIndexer, NoJobs) {
-  LineTableTestSections sections;
-  sections.Finish();
-
-  WorkerPool pool;
-  WorkerPool::TaskGroup group(pool);
-  SourceFileIndexer indexer(group, {});
-  EXPECT_EQ(0u, indexer.task_count());
-
+TEST(SourceFileIndexer, NoUnits) {
+  DwarfBinary binary(DwarfSections{});
+  SourceFileIndexer indexer(binary);
   SourceFileIndexer::FileIndex files;
-  indexer.FinishInto(&files);
+  indexer.MergeInto(&files);
   EXPECT_TRUE(files.empty());
 }
 
 TEST(SourceFileIndexer, AddsToExistingIndex) {
   LineTableTestSections sections;
-  uint64_t offset = sections.Add(MakeTable({"a.cc"}));
+  sections.AddCompileUnit(5, std::nullopt, {});
+  sections.AddCompileUnit(5, sections.Add(MakeTable({"a.cc"})), {});
   sections.Finish();
 
+  DwarfBinary binary(sections.sections());
+  SourceFileIndexer indexer(binary);
+  LineFilePathResolver resolver;
+  indexer.ScanUnit({false, 0}, resolver);
+  indexer.ScanUnit({false, 1}, resolver);
   SourceFileIndexer::FileIndex files;
-  files["src/a.cc"].push_back(UnitIndex(true, 7));
+  files["src/a.cc"].emplace_back(true, 7);
+  indexer.MergeInto(&files);
 
-  WorkerPool pool;
-  WorkerPool::TaskGroup group(pool);
-  SourceFileIndexer indexer(group, {MakeJob(sections, 1, offset)});
-  indexer.FinishInto(&files);
-
-  ASSERT_EQ(2u, files["src/a.cc"].size());
-  EXPECT_EQ(UnitIndex(true, 7), files["src/a.cc"][0]);
-  EXPECT_EQ(UnitIndex(false, 1), files["src/a.cc"][1]);
+  EXPECT_EQ((std::vector<UnitIndex>{{true, 7}, {false, 1}}), files["src/a.cc"]);
 }
 
-TEST(SourceFileIndexer, DestroyWithoutFinish) {
-  // The destructor waits for the workers.
-  LineTableTestSections sections;
-  std::vector<uint64_t> offsets;
-  for (int i = 0; i < 10; i++)
-    offsets.push_back(sections.Add(MakeTable({"a.cc"})));
-  sections.Finish();
-
-  std::vector<LineTableJob> jobs;
-  for (size_t i = 0; i < offsets.size(); i++)
-    jobs.push_back(MakeJob(sections, static_cast<uint32_t>(i), offsets[i]));
-
-  WorkerPool pool;
-  WorkerPool::TaskGroup group(pool);
-  SourceFileIndexer indexer(group, std::move(jobs), {.task_count = 2});
-}
-
-TEST(SourceFileIndexer, DefaultTaskCount) {
-  // Small line tables run on the calling thread because starting threads takes longer.
-  LineTableTestSections sections;
-  std::vector<uint64_t> offsets;
-  for (int i = 0; i < 64; i++)
-    offsets.push_back(sections.Add(MakeTable({"a.cc"})));
-  sections.Finish();
-
-  std::vector<LineTableJob> jobs;
-  for (size_t i = 0; i < offsets.size(); i++) {
-    jobs.push_back(MakeJob(sections, static_cast<uint32_t>(i), offsets[i]));
-    EXPECT_GT(jobs.back().size, 0u);
-  }
-  WorkerPool pool;
-  WorkerPool::TaskGroup group(pool);
-  SourceFileIndexer small(group, jobs);
-  EXPECT_EQ(0u, small.task_count());
-  EXPECT_EQ(0u, pool.thread_count_for_testing());
-
-  // The task count depends on the bytes of line table data. Pretend the tables are large.
-  if (GetAvailableCpuCount() >= 2) {
-    for (LineTableJob& job : jobs)
-      job.size = 1024 * 1024;
-    SourceFileIndexer large(group, jobs);
-    EXPECT_GE(large.task_count(), 2u);
-    EXPECT_LE(large.task_count(), 6u);
-  }
-}
-
-// DW_FORM_strx names need the unit's string offsets table. The jobs have the string offsets base,
-// so the workers resolve the names.
-class SourceFileIndexerStrxTest : public ::testing::TestWithParam<size_t> {};
-
-TEST_P(SourceFileIndexerStrxTest, ResolvesWithUnit) {
-  size_t tasks = GetParam();
-
+TEST_P(SourceFileIndexerTest, ResolvesWithUnit) {
   Builder strx(5);
   strx.set_string_form(Builder::StringForm::kStrx1);
   strx.AddDirectory("/build");
@@ -373,42 +310,28 @@ TEST_P(SourceFileIndexerStrxTest, ResolvesWithUnit) {
 
   DwarfBinary binary(sections.sections());
   auto diagnostics = binary.CollectLoadDiagnostics();
-  std::vector<LineTableJob> jobs;
-  AddLineTableJob(binary, UnitIndex(false, 0), 0x1000, &jobs);
-  AddLineTableJob(binary, UnitIndex(false, 1), 0x1000, &jobs);
-  ASSERT_EQ(2u, jobs.size());
-  EXPECT_EQ(0x1000u, jobs[0].first_code_address);
-
   // Without the unit, the names don't resolve.
   ErrOr<LineProgram> program = sections.Parse(strx_offset);
   ASSERT_TRUE(program.ok());
   EXPECT_FALSE(LineFileTable::FromEntries(program.value().header_files()).GetFileName(0));
 
-  WorkerPool pool;
-  WorkerPool::TaskGroup group(pool);
-  SourceFileIndexer indexer(group, std::move(jobs), {.task_count = tasks});
-
-  // Jobs keep their section views while the main thread uses and evicts the DIE tables.
-  for (uint32_t i = 0; i < 2; i++) {
-    auto unit = binary.GetUnitAtIndex(UnitIndex(false, i));
-    ASSERT_TRUE(unit);
-    ASSERT_TRUE(unit->GetUnitDie());
-    unit->ClearDieCache();
-  }
+  // The worker evicts each unit's DIE table after indexing its symbols and before scanning its
+  // files.
+  WorkerPool pool(8);
+  Index index;
+  index.CreateIndex(pool, binary, IndexNode::SymbolRef::kMainBinary,
+                    {.max_workers = GetParam(), .min_parallel_bytes = 0});
   binary.ClearDwarfCaches();
-
-  SourceFileIndexer::FileIndex files;
-  indexer.FinishInto(&files);
-
-  EXPECT_EQ((std::vector<uint32_t>{0}), UnitNumbers(files["src/indexed.cc"]));
-  EXPECT_EQ((std::vector<uint32_t>{1}), UnitNumbers(files["src/plain.cc"]));
-  EXPECT_EQ(2u, files.size());
+  auto indexed = index.FindFileUnitIndices("src/indexed.cc");
+  auto plain = index.FindFileUnitIndices("src/plain.cc");
+  ASSERT_TRUE(indexed && plain);
+  EXPECT_EQ((std::vector<UnitIndex>{{false, 0}}), *indexed);
+  EXPECT_EQ((std::vector<UnitIndex>{{false, 1}}), *plain);
+  EXPECT_EQ(2u, index.files_indexed());
 }
 
-INSTANTIATE_TEST_SUITE_P(SourceFileIndexer, SourceFileIndexerStrxTest, ::testing::Values(0, 1, 3));
-
 TEST(SourceFileIndexer, StrippedBelowFirstCode) {
-  // The workers use the first code address of the job. A sequence that starts below it is stripped
+  // A sequence that starts below the binary's first code address is stripped
   // code, so its file isn't indexed.
   Builder builder(5);
   builder.AddDirectory("/build");
@@ -425,44 +348,24 @@ TEST(SourceFileIndexer, StrippedBelowFirstCode) {
   builder.AdvancePc(4);
   builder.EndSequence();
   LineTableTestSections sections;
-  uint64_t offset = sections.Add(builder);
+  sections.AddCompileUnit(5, sections.Add(builder), {});
   sections.Finish();
-
-  for (uint64_t first_code_address : {0, 0x1000}) {
-    SCOPED_TRACE(first_code_address);
-    LineTableJob job = MakeJob(sections, 0, offset);
-    job.first_code_address = first_code_address;
-    WorkerPool pool;
-    WorkerPool::TaskGroup group(pool);
-    SourceFileIndexer indexer(group, {job}, {.task_count = 1});
-    SourceFileIndexer::FileIndex files;
-    indexer.FinishInto(&files);
-    EXPECT_EQ(first_code_address == 0, files.contains("dead.cc"));
-    EXPECT_TRUE(files.contains("live.cc"));
+  auto views = sections.sections();
+  for (uint64_t address : {0, 0x1000}) {
+    SCOPED_TRACE(address);
+    auto elf = elflib::test::MakeElf({{".text", {}, SHT_PROGBITS, SHF_EXECINSTR, address},
+                                      {".debug_info", views.info},
+                                      {".debug_abbrev", views.abbrev},
+                                      {".debug_line", views.line},
+                                      {".debug_line_str", views.line_str}});
+    files::ScopedTempDir temp;
+    std::string path;
+    ASSERT_TRUE(temp.NewTempFileWithData(elf, &path));
+    TestSymbolModule module(path, "");
+    ASSERT_TRUE(module.Init("", true).ok());
+    EXPECT_EQ(address == 0, !module.symbols()->FindFileMatches("dead.cc").empty());
+    EXPECT_EQ(std::vector<std::string>{"live.cc"}, module.symbols()->FindFileMatches("live.cc"));
   }
-}
-
-TEST(SourceFileIndexer, UnitWithoutLineTable) {
-  // A unit without DW_AT_stmt_list gets no job. The other units are indexed.
-  LineTableTestSections sections;
-  uint64_t offset = sections.Add(MakeTable({"a.cc"}));
-  sections.AddCompileUnit(5, std::nullopt, {});
-  sections.AddCompileUnit(5, offset, {});
-  sections.Finish();
-
-  DwarfBinary binary(sections.sections());
-  std::vector<LineTableJob> jobs;
-  AddLineTableJob(binary, UnitIndex(false, 0), 0x1000, &jobs);
-  EXPECT_TRUE(jobs.empty());
-  AddLineTableJob(binary, UnitIndex(false, 1), 0x1000, &jobs);
-  ASSERT_EQ(1u, jobs.size());
-
-  WorkerPool pool;
-  WorkerPool::TaskGroup group(pool);
-  SourceFileIndexer indexer(group, std::move(jobs));
-  SourceFileIndexer::FileIndex files;
-  indexer.FinishInto(&files);
-  EXPECT_EQ((std::vector<uint32_t>{1}), UnitNumbers(files["src/a.cc"]));
 }
 
 }  // namespace zxdb

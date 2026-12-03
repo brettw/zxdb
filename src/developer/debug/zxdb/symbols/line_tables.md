@@ -24,10 +24,10 @@ use the main `.debug_line_str` section.
 | `LineFileTable`, `ResolveLineFileName()` | `line_file_table.*` | Resolved, normalized file names, indexed by the raw file register value. |
 | `LineProgram`, `LineFileEntries` | `line_program.*` | Immutable parsed program, explicit decode results, and views of effective file entries. |
 | `DwarfSections`, `ReadDwarfSections()` | `dwarf/dwarf_sections.h`, `dwarf_binary.cc` | Section views backed by `elflib`'s mapping and decompressed buffers. |
-| Line program source | `DwarfBinary::GetLineProgramSource()` | Collects the unit's line table offset and string sections on the binary's owning thread. |
+| Line program source | `DwarfBinary::GetLineProgramSource()` | Collects the unit's line table offset and string sections from the unit context. |
 | `LineTable` | `line_table.*` | Concrete sequences and rows, address lookup, `GetLineDetails()`. |
 | `LineTableCache` | `line_table_cache.*` | One file table for each line table of a binary, shared by `DW_AT_decl_file` lookups and decoded tables. |
-| `SourceFileIndexer`, `LineFilePathResolver`, `CollectLineTableJobs()` | `source_file_indexer.*` | Parallel file indexing with a path cache. |
+| `SourceFileIndexer`, `LineFilePathResolver` | `source_file_indexer.*` | Parallel file indexing with a path cache. |
 | `DwarfBinary::GetLineFileTable()`, `DwarfUnit::GetLineTable()` | `dwarf_binary.h`, `dwarf_unit.h` | Access to the binary's file and decoded line tables. |
 
 Key decisions:
@@ -148,26 +148,18 @@ Key decisions:
   are complete, ordered, and not stripped. This matches what line breakpoints can use.
   A unit is listed at most once for each file, even when two file entries
   have the same name.
-- **Parallel indexing.** `Index::CreateIndex()` first collects the line table
-  location and size of each unit on its own thread (`CollectLineTableJobs()`).
-  It then starts `SourceFileIndexer`, indexes the DIEs, and merges the file
-  results in unit order.
-- **Task count from the amount of data.** `SourceFileIndexer` chooses its
-  task count by line table size independently of the unit workers.
-  For most binaries the work runs during DIE indexing, which takes much
-  longer, so the task count doesn't change the index time. A split-DWARF
-  main binary has only skeleton units, so the index waits for the line
-  tables, and more workers make it faster.
-  Below 256 KiB of line tables (about 1 ms of work), the work runs on the
-  calling thread. At the threshold it posts one task, plus one for each 2 MiB, up
-  to six. See [Measurements](#measurements).
-- **Thread safety.** The binary's owning thread prepares immutable section
-  views. Worker threads use those views to parse line tables.
-- **String forms that need the unit.** `DW_FORM_strx` and similar forms read
-  the unit's string offsets table. `CollectLineTableJobs()` records the base,
-  the entry size, and the string sections in `LineStringSections` on the
-  owning thread. The string offsets view ends at the contribution boundary.
-  Workers read the entries from this view.
+- **Parallel indexing.** Each main-binary unit worker indexes a unit's DIEs,
+  finds its line program, and scans the files into that unit's result slot.
+  A worker reuses its path resolver across units. After the workers join,
+  the caller merges the slots in unit order, normal units before split units.
+- **Scheduling.** The caller adds the unit sizes and the sizes of
+  `.debug_line` and `.debug_line.dwo` in the main binary. Below 64 KiB the
+  scan runs inline. Larger modules can use up to eight workers, limited by
+  the pool and unit count. Workers take the largest remaining unit by DIE bytes.
+- **String forms that need the unit.** For `DW_FORM_strx` and similar forms,
+  the worker gets the string offsets base, entry size, and immutable string
+  section views from the unit context. The offsets view ends at the contribution
+  boundary.
 - **Path cache.** `LineFilePathResolver` caches normalized paths by the
   addresses of the directory and file name strings. In DWARF 5 the linker
   merges `.debug_line_str`, so a path is computed once per task. A
@@ -387,7 +379,7 @@ checks that the file scan agrees with the decoded rows (`DecodeAndCheck()`).
   address is stripped. A sequence at the first code address is live. With a
   first code address of 0, no sequence is stripped
   (`StrippedSequencesBelowFirstCode`). The indexer workers use the first code
-  address of each job (`SourceFileIndexer.StrippedBelowFirstCode`).
+  address of the binary (`SourceFileIndexer.StrippedBelowFirstCode`).
 - Registers reset after `end_sequence`, with `default_is_stmt` false
   (`RegistersResetAfterEndSequence`).
 - A last sequence without `end_sequence` (`ScanFiles`, `LineTable.Sequences`).
@@ -461,19 +453,18 @@ checks that the file scan agrees with the decoded rows (`DecodeAndCheck()`).
   (`MatchesLineFileTable`).
 - The same name in different directories (`SameNameDifferentDirectory`).
 - Inline strings in DWARF 4 and 5 (`InlineStrings`).
-- With and without threads (`SourceFileIndexerTest`):
-  - Jobs in reverse unit order merge in job order.
-  - A corrupt table doesn't stop the other units.
-  - A unit with duplicate file names is listed once.
-  - A table at section offset 0 works.
-- No jobs, an existing index, and destruction without `FinishInto()`.
-- Small tables run inline. Larger tables post tasks based on their size
-  (`DefaultTaskCount`).
-- A unit without `DW_AT_stmt_list` gets no job, and the other units are
-  indexed (`UnitWithoutLineTable`).
-- `DW_FORM_strx1` names resolve on the workers from the string sections that
-  the owning thread records, with and without workers, also when the unit's
-  DIEs are freed while the workers run (`SourceFileIndexerStrxTest`).
+- At 1, 2, and 8 workers, basename matches and per-file unit lists have the
+  same order, including units in embedded split sections (`MergesInUnitOrder`).
+  This covers a table at offset 0, a corrupt table between valid ones, and
+  duplicate names in one unit.
+- Errors include the line table offset. Complete sequences before a corrupt
+  opcode still contribute files (`ReportsCorruptLineTablesDuringModuleLoad`).
+- Empty input, adding to an existing index, and a unit without `DW_AT_stmt_list`
+  (`NoUnits`, `AddsToExistingIndex`).
+- Small modules run inline. Small units with large line tables use workers
+  (`Index.SmallModuleRunsInline`, `Index.SmallUnitsWithLargeLineTablesUseWorkers`).
+- A unit's string offsets resolve `DW_FORM_strx1` names after the worker
+  evicts its DIE table (`ResolvesWithUnit`).
 
 **File table cache** (`line_table_cache_unittest.cc`)
 
@@ -591,6 +582,8 @@ LLVM's tests don't cover these. The zxdb tests do:
 - `LineTable` sequence handling and `GetLineDetails()`.
 
 ## Measurements
+
+These historical measurements used separate line table tasks.
 
 The release build of `Index.BenchmarkIndexing` indexes the debug `build/zxdb`
 binary: 501 CUs, 10.8 MB of `.debug_line`, and 1.92 M rows. The repository

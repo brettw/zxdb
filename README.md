@@ -124,7 +124,8 @@ FUCHSIA_ANALYTICS_DISABLED=1 ./build-release/zxdb_tests \
 
 The benchmark reports file-loading and full-DIE indexing times separately in
 microseconds. It indexes only the selected binary, without its shared libraries.
-The index time includes the source file index, which runs on worker threads.
+The index time includes the scan of each unit's line table by the worker
+indexing its DIEs.
 The benchmark also reports the source file work alone on one thread.
 The benchmark is omitted when `ZXDB_INDEX_BENCHMARK_BINARY` is unset. When it is
 set, `LineProgramBinary.BenchmarkBinary` also decodes every line table of that

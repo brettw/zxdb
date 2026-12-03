@@ -392,14 +392,32 @@ void DwarfBinary::InitUnitLists() {
   types_units_ = parse_units(sections_.types, UnitSection::kTypes, ".debug_types");
   info_dwo_units_ = parse_units(sections_.info_dwo, UnitSection::kInfo, ".debug_info.dwo");
   types_dwo_units_ = parse_units(sections_.types_dwo, UnitSection::kTypes, ".debug_types.dwo");
+  InitPackageUnits();
   for (bool is_dwo : {false, true}) {
     uint32_t count = is_dwo ? GetDWOUnitCount() : GetNormalUnitCount();
     unit_contexts_.slots_[is_dwo] = std::vector<UnitContextCache::Slot>(count);
     die_tables_[is_dwo].resize(count);
     function_address_maps_[is_dwo].resize(count);
     line_tables_[is_dwo].resize(count);
-  }
 
+    // A unit can release its abbreviations with its DIEs if no other header uses the table.
+    std::map<UnitContextCache::AbbrevKey, DieTableSlot*> first_user;
+    for (uint32_t i = 0; i < count; ++i) {
+      UnitIndex index(is_dwo, i);
+      auto section = GetAbbrevSection(index, GetUnitHeader(index)->header);
+      if (!section)
+        continue;
+      auto& slot = die_tables_[is_dwo][i];
+      auto [it, inserted] = first_user.try_emplace(section->key(is_dwo), &slot);
+      if (inserted)
+        slot.private_abbrevs = true;
+      else
+        it->second->private_abbrevs = false;
+    }
+  }
+}
+
+void DwarfBinary::InitPackageUnits() {
   if (sections_.cu_index.empty() && sections_.tu_index.empty())
     return;
   auto cu_index =
@@ -619,6 +637,19 @@ std::optional<UnitIndex> DwarfBinary::FindUnitForRef(DwarfDieRef die_ref, bool i
                                : GetUnitList(is_dwo, UnitSection::kInfo).size() + *index);
 }
 
+std::optional<UnitContextCache::AbbrevSection> DwarfBinary::GetAbbrevSection(
+    UnitIndex index, const UnitHeader& header) const {
+  if (index.is_dwo && !package_units_.empty()) {
+    const auto& package = package_units_[index.index];
+    if (!package)
+      return std::nullopt;
+    if (package.value())
+      return package.value()->abbrev;
+  }
+  return UnitContextCache::AbbrevSection{index.is_dwo ? sections_.abbrev_dwo : sections_.abbrev,
+                                         header.abbrev_offset};
+}
+
 std::shared_ptr<const DwarfDie::UnitTable> DwarfBinary::GetDieTable(UnitIndex index,
                                                                     DwarfDie::Load load) const {
   auto& entries = die_tables_[index.is_dwo];
@@ -641,15 +672,7 @@ std::shared_ptr<const DwarfDie::UnitTable> DwarfBinary::GetDieTable(UnitIndex in
   }
 
   const auto unit = GetUnitHeader(index);
-  std::optional<UnitContextCache::AbbrevSection> abbrev_section = UnitContextCache::AbbrevSection{
-      index.is_dwo ? sections_.abbrev_dwo : sections_.abbrev, unit->header.abbrev_offset};
-  if (index.is_dwo && !package_units_.empty()) {
-    const auto& package = package_units_[index.index];
-    if (!package)
-      abbrev_section.reset();
-    else if (package.value())
-      abbrev_section = package.value()->abbrev;
-  }
+  auto abbrev_section = GetAbbrevSection(index, unit->header);
   auto abbrevs =
       abbrev_section ? unit_contexts_.GetDieAbbrevs(index.is_dwo, *abbrev_section) : nullptr;
 
@@ -686,9 +709,16 @@ DwarfDie DwarfBinary::GetDieAtOffset(UnitIndex index, uint64_t die_offset) const
 }
 
 void DwarfBinary::ClearDieCache(UnitIndex index) const {
-  std::lock_guard lock(die_cache_mutex_);
-  // An in-flight build can still publish its snapshot after this eviction.
-  die_tables_[index.is_dwo][index.index].table.reset();
+  auto& slot = die_tables_[index.is_dwo][index.index];
+  {
+    std::lock_guard lock(die_cache_mutex_);
+    // An in-flight build can still publish its snapshot after this eviction.
+    slot.table.reset();
+  }
+  if (slot.private_abbrevs) {
+    auto section = GetAbbrevSection(index, GetUnitHeader(index)->header);
+    unit_contexts_.ClearAbbrevs(index.is_dwo, *section);
+  }
 }
 
 DwarfDie DwarfBinary::GetDieAtOffset(DwarfDieRef die_ref, bool is_dwo) const {

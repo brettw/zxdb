@@ -4,12 +4,8 @@
 
 #include "src/developer/debug/zxdb/symbols/source_file_indexer.h"
 
-#include <lib/syslog/cpp/macros.h>
-
-#include <algorithm>
 #include <cinttypes>
 
-#include "src/developer/debug/zxdb/common/host_util.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/line_file_table.h"
 #include "src/developer/debug/zxdb/symbols/line_program.h"
@@ -17,37 +13,6 @@
 namespace zxdb {
 
 namespace {
-
-// For most binaries the work runs during DIE indexing, which takes much longer, so the task count
-// doesn't change the index time. A split-DWARF main binary has only skeleton units, so the index
-// waits for this work and more workers make it faster. On the split-DWARF build of zxdb (11 MB of
-// line tables), the work took 42 ms on the calling thread, 24 ms with two workers, and 16 ms with
-// six. The decoder handles about 300 bytes per microsecond on one thread.
-//
-// Below this many bytes of line tables (about 1 ms of work), the work runs on the calling thread.
-// Starting threads costs more than the work.
-constexpr uint64_t kMinBytesForTasks = 256 * 1024;
-
-// Each worker after the first is for this many more bytes (about 7 ms of work).
-constexpr uint64_t kBytesPerExtraTask = 2 * 1024 * 1024;
-
-constexpr size_t kMaxTasks = 6;
-
-size_t GetDefaultTaskCount(const std::vector<LineTableJob>& jobs) {
-  uint64_t total = 0;
-  for (const LineTableJob& job : jobs)
-    total += job.size;
-  if (total < kMinBytesForTasks)
-    return 0;
-  return std::min<size_t>({1 + total / kBytesPerExtraTask, kMaxTasks, GetAvailableCpuCount()});
-}
-
-// Returns the size of the line table at the offset from its unit length, or 0 if it is invalid.
-// This is only for the task count.
-uint64_t GetLineTableSize(std::string_view section, uint64_t offset, Endian endian) {
-  ErrOr<LineTableExtent> extent = ReadLineTableExtent(section, offset, endian);
-  return extent.ok() ? extent.value().end - offset : 0;
-}
 
 // Returns the string addresses that determine the name of a file table entry, or nullopt if the
 // entry has no name. A directory that is absent or can't be decoded is an empty directory for
@@ -64,34 +29,6 @@ std::optional<std::pair<const char*, const char*>> GetFileNameKey(LineFileEntrie
 
 }  // namespace
 
-void AddLineTableJob(const DwarfBinary& binary, UnitIndex unit_index, uint64_t first_code_address,
-                     std::vector<LineTableJob>* jobs) {
-  auto source = binary.GetLineProgramSource(unit_index);
-  if (!source)
-    return;
-  LineTableJob& job = jobs->emplace_back();
-  job.unit_index = unit_index;
-  job.source = *source;
-  job.binary = &binary;
-  job.size = GetLineTableSize(source->section, source->offset, source->endian);
-  job.first_code_address = first_code_address;
-}
-
-std::vector<LineTableJob> CollectLineTableJobs(DwarfBinary& binary) {
-  std::vector<LineTableJob> jobs;
-
-  auto add_units = [&](bool is_dwo, uint32_t count) {
-    for (uint32_t i = 0; i < count; i++) {
-      UnitIndex unit_index(is_dwo, i);
-      AddLineTableJob(binary, unit_index, binary.GetFirstCodeAddress(), &jobs);
-    }
-  };
-  add_units(false, binary.GetNormalUnitCount());
-  add_units(true, binary.GetDWOUnitCount());
-
-  return jobs;
-}
-
 const std::string* LineFilePathResolver::Resolve(LineFileEntries files, uint64_t file_index) {
   std::optional<std::pair<const char*, const char*>> key = GetFileNameKey(files, file_index);
   if (!key)
@@ -104,75 +41,47 @@ const std::string* LineFilePathResolver::Resolve(LineFileEntries files, uint64_t
   return iter->second.empty() ? nullptr : &iter->second;
 }
 
-SourceFileIndexer::SourceFileIndexer(WorkerPool::TaskGroup& group, std::vector<LineTableJob> jobs,
-                                     Options options)
-    : group_(group),
-      jobs_(std::move(jobs)),
-      results_(jobs_.size()),
-      resolvers_(options.task_count ? *options.task_count : GetDefaultTaskCount(jobs_)) {
-  for (LineFilePathResolver& resolver : resolvers_)
-    group_.PostTask([this, &resolver] { RunJobs(resolver); });
+SourceFileIndexer::SourceFileIndexer(const DwarfBinary& binary) : binary_(binary) {
+  results_[false].resize(binary.GetNormalUnitCount());
+  results_[true].resize(binary.GetDWOUnitCount());
 }
 
-SourceFileIndexer::~SourceFileIndexer() {
-  if (!resolvers_.empty())
-    group_.Wait();
-}
-
-void SourceFileIndexer::FinishInto(FileIndex* files) {
-  FX_CHECK(!finished_) << "SourceFileIndexer::FinishInto() can be called only once.";
-  finished_ = true;
-
-  // Resolves the names of the jobs that this thread runs. It lives until the merge below.
-  LineFilePathResolver resolver;
-  if (resolvers_.empty())
-    RunJobs(resolver);
-  else
-    group_.Wait();
-
-  for (size_t i = 0; i < jobs_.size(); i++) {
-    UnitIndex unit_index = jobs_[i].unit_index;
-    for (const std::string* name : results_[i]) {
-      std::vector<UnitIndex>& units = (*files)[*name];
-      // Two file entries in one unit can have the same name.
-      if (units.empty() || units.back() != unit_index)
-        units.push_back(unit_index);
-    }
+void SourceFileIndexer::ScanUnit(UnitIndex unit, LineFilePathResolver& resolver) {
+  auto source = binary_.GetLineProgramSource(unit);
+  if (!source)
+    return;
+  ErrOr<LineProgram> program = source->Parse();
+  if (program.has_error()) {
+    binary_.ReportProblem(program.err().msg());
+    return;
   }
-
-  jobs_.clear();
-  results_.clear();
-  resolvers_.clear();
-}
-
-void SourceFileIndexer::RunJobs(LineFilePathResolver& resolver) {
-  for (;;) {
-    size_t index = next_job_.fetch_add(1, std::memory_order_relaxed);
-    if (index >= jobs_.size())
-      return;
-    if (Err err = RunJob(index, resolver); err.has_error() && jobs_[index].binary)
-      jobs_[index].binary->ReportProblem(err.msg());
-  }
-}
-
-Err SourceFileIndexer::RunJob(size_t index, LineFilePathResolver& resolver) {
-  const LineTableJob& job = jobs_[index];
-  ErrOr<LineProgram> program = job.source.Parse();
-  if (program.has_error())
-    return program.err();
 
   // Keep the complete live sequences found before any decode error.
-  LineProgram::FileScanResult scan = program.value().ScanFiles(job.first_code_address);
+  LineProgram::FileScanResult scan = program.value().ScanFiles(binary_.GetFirstCodeAddress());
   LineFileEntries files = program.value().files(scan.defined_files);
-
-  JobResult& result = results_[index];
+  UnitFiles& result = results_[unit.is_dwo][unit.index];
   for (uint32_t file_index : scan.file_indices) {
     if (const std::string* name = resolver.Resolve(files, file_index))
       result.push_back(name);
   }
   if (scan.status == LineProgramStatus::kCorrupt)
-    return Err("Line table at 0x%" PRIx64 " has a corrupt line program.", job.source.offset);
-  return Err();
+    binary_.ReportProblem(
+        Err("Line table at 0x%" PRIx64 " has a corrupt line program.", source->offset).msg());
+}
+
+void SourceFileIndexer::MergeInto(FileIndex* files) const {
+  for (bool split : {false, true}) {
+    const auto& results = results_[split];
+    for (uint32_t i = 0; i < results.size(); ++i) {
+      UnitIndex unit(split, i);
+      for (const std::string* name : results[i]) {
+        std::vector<UnitIndex>& units = (*files)[*name];
+        // Two file entries in one unit can have the same name.
+        if (units.empty() || units.back() != unit)
+          units.push_back(unit);
+      }
+    }
+  }
 }
 
 }  // namespace zxdb

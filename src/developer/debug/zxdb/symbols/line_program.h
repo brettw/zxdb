@@ -45,8 +45,7 @@ enum : uint16_t {
 };
 
 // The string sections that the names in a line table can reference. Strings are views into these
-// sections. Collect the immutable views on the binary's owning thread and keep the section data
-// alive while other threads use them.
+// sections. Keep the section data alive while reading the views.
 struct LineStringSections {
   std::string_view line_str;  // .debug_line_str, for DW_FORM_line_strp.
   std::string_view str;       // The unit's string section, for DW_FORM_strp and DW_FORM_strx.

@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
@@ -112,7 +113,6 @@ void CheckUnit(const LineProgramSource& source, uint64_t first_code_address, Che
 // the files of the live rows that the decoder gives.
 void CheckSourceFileIndex(DwarfBinary& binary) {
   auto diagnostics = binary.CollectLoadDiagnostics();
-  auto jobs = CollectLineTableJobs(binary);
   auto first_code_address = binary.GetFirstCodeAddress();
   SourceFileIndexer::FileIndex expected;
   auto add_units = [&](bool is_dwo, uint32_t count) {
@@ -137,14 +137,18 @@ void CheckSourceFileIndex(DwarfBinary& binary) {
   add_units(false, binary.GetNormalUnitCount());
   add_units(true, binary.GetDWOUnitCount());
 
-  WorkerPool pool(3);
-  for (size_t tasks : {0, 1, 3}) {
-    SCOPED_TRACE(tasks);
-    WorkerPool::TaskGroup group(pool);
-    SourceFileIndexer indexer(group, jobs, {.task_count = tasks});
-    SourceFileIndexer::FileIndex files;
-    indexer.FinishInto(&files);
-    EXPECT_EQ(expected, files);
+  WorkerPool pool(8);
+  for (size_t workers : {1, 2, 8}) {
+    SCOPED_TRACE(workers);
+    Index index;
+    index.CreateIndex(pool, binary, IndexNode::SymbolRef::kMainBinary,
+                      {.max_workers = workers, .min_parallel_bytes = 0});
+    EXPECT_EQ(expected.size(), index.files_indexed());
+    for (const auto& [path, units] : expected) {
+      auto actual = index.FindFileUnitIndices(path);
+      ASSERT_TRUE(actual) << path;
+      EXPECT_EQ(units, *actual) << path;
+    }
   }
 }
 

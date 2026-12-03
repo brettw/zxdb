@@ -1069,7 +1069,10 @@ TEST_F(UnitContextCacheTest, DistinctUnitsShareAbbreviations) {
 
   // Binaries with identical section bytes still own independent caches.
   DwarfBinary other(sections.sections());
-  auto foreign_die = binary.GetUnitAtIndex(first_index)->GetUnitDie();
+  auto first_unit = binary.GetUnitAtIndex(first_index);
+  auto foreign_die = first_unit->GetUnitDie();
+  first_unit->ClearDieCache();
+  EXPECT_EQ(1u, AbbrevEntries(binary));  // The second unit uses the same table.
   EXPECT_TRUE(other.GetUnitContext(foreign_die).has_error());
   EXPECT_EQ(0u, UnitEntries(other, first_index));
   auto foreign = other.GetUnitContext(first_index);
@@ -1078,6 +1081,25 @@ TEST_F(UnitContextCacheTest, DistinctUnitsShareAbbreviations) {
   EXPECT_NE(first.value(), foreign.value());
   binary.ClearDwarfCaches();
   EXPECT_EQ(0u, AbbrevEntries(binary));
+}
+
+TEST_F(UnitContextCacheTest, EvictsPrivatePackageAbbreviations) {
+  // Both headers use offset zero within distinct package contributions.
+  DwarfPackageFixture fixture(4);
+  DwarfBinary binary(fixture.sections());
+  auto first = binary.GetUnitAtIndex(UnitIndex(true, 0));
+  auto second = binary.GetUnitAtIndex(UnitIndex(true, 1));
+  ASSERT_TRUE(first && second);
+  auto root = first->GetUnitDie();
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(second->GetUnitDie());
+  ASSERT_EQ(2u, AbbrevEntries(binary));
+
+  first->ClearDieCache();
+  EXPECT_EQ(1u, AbbrevEntries(binary));
+  EXPECT_EQ(DwarfTag::kCompileUnit, root.tag());
+  ASSERT_TRUE(first->GetUnitDie());
+  EXPECT_EQ(2u, AbbrevEntries(binary));
 }
 
 TEST_F(UnitContextCacheTest, LineTableCallersPopulateCache) {

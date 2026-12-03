@@ -116,7 +116,7 @@ Public headers expose these symbol classes, factories, and evaluators:
   remains immutable. Decode and scan results carry status, output, and
   program-defined files. `LineFileEntries` views the effective file entries
   without copying the header. `DwarfBinary::GetLineProgramSource()`
-  collects the section views and offset on the thread that owns the binary.
+  gets the section views and offset from the unit context.
   `LineTable::SequenceView` separates ordinary rows from the end marker.
   `StatementSelection` and `LineExtentMode` name the lookup policies.
   `zxdb::SourceFileIndexer` (`source_file_indexer.h`) finds the source files
@@ -216,7 +216,9 @@ Callers and implementations must preserve these invariants:
   A separate skeleton binary keeps its section bytes alive for the split binary.
 - The binary shares parsed abbreviation tables by section kind, offset, and
   contribution end. The unit context and DIE table use the same abbreviations.
-  Each DIE table holds the abbreviations it needs through cache eviction.
+  Evicting a unit's DIE table also evicts abbreviations used only by that
+  unit. Tables used by several unit headers stay cached. Existing DIE
+  handles keep their abbreviations alive through eviction.
 - During loading, index workers may get units by index, read unit metadata,
   walk DIEs, decode attributes, follow references and evict a unit's table.
   Each worker owns its scanner, decoders and partial index. Only the owner
@@ -280,11 +282,10 @@ Callers and implementations must preserve these invariants:
   are permitted.
 - The line table parser and decoder follow the DWARF standard and the rules in
   `line_tables.md`. Use only expected values from those rules in tests.
-- `SourceFileIndexer` workers read only immutable section data. Before
-  the binary's owning thread starts the workers, it selects each unit's
-  line and string sections from `DwarfSections` and
-  collects its `LineStringSections`. This includes the string offsets base,
-  entry size, and contribution bounds from `UnitContext` for `DW_FORM_strx`.
+- Each unit worker scans immutable line and string section views. The unit
+  context supplies the string offsets base, entry size, and contribution bounds
+  for `DW_FORM_strx`. The worker's path resolver owns the names in its units'
+  result slots until the caller merges them.
 - `DW_LNE_define_file` can add files that the line table header doesn't have.
   File lookups go through `LineTableCache`, which decodes the program when an
   index is past the header's entries.
@@ -324,14 +325,11 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
   Setting a skeleton invalidates the result for that split unit. A copied
   shared pointer or DIE handle keeps its snapshot while the sections stay alive.
 - `SystemSymbols` owns the session's indexing pool. `Index::CreateIndex()`
-  indexes units inline below 64 KiB of unit data. It schedules line table
-  work before unit indexing. Below 256 KiB of line tables it scans them
-  inline. Otherwise it posts one line table task plus one per 2 MiB,
-  up to six tasks. Each pass uses at most eight unit workers. Both task
-  counts respect the available CPU count.
-  Each task has its own path resolver. Unit workers claim the largest
-  remaining unit and index it into a private tree. The pass merges these
-  trees pairwise and collects the file index in line table job order.
+  runs inline below 64 KiB of combined unit and line table data. Otherwise,
+  up to eight workers claim units largest first. Each worker indexes a unit's
+  DIEs into its private tree and scans the unit's line table. After the workers
+  join, the caller merges the file results in unit order (normal units, then
+  split units in the main binary). The partial trees merge in pairwise rounds.
 - `ElfSymbolRecord::GetUnmangledName()` demangles and caches the name on demand.
   Loading a module builds the raw ELF name and address indices. The first
   function-name lookup or completion indexes the source spellings of defined

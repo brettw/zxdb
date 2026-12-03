@@ -58,7 +58,8 @@ class DwarfUnit {
   // Returns the number of DIEs in this unit.
   uint64_t GetDieCount() const;
 
-  // Releases the unit's cached DIE table. Existing handles keep their snapshot alive.
+  // Releases the unit's cached DIE table and any abbreviations private to it. Existing handles
+  // keep their snapshots alive.
   void ClearDieCache() const;
 
   // Looks up a DIE in this unit by index or byte offset.
