@@ -132,7 +132,8 @@ set, `LineProgramBinary.BenchmarkBinary` also decodes every line table of that
 binary and checks that the file scan and the source file index agree with the
 rows.
 For comparisons, use the same input binary, finish compilation first, and run
-both versions on the same CPU with warm filesystem caches. For example:
+both versions on the same CPU with warm filesystem caches. Copy an input that a
+rebuild can change, such as `build/zxdb`. For example:
 
 ```sh
 FUCHSIA_ANALYTICS_DISABLED=1 taskset -c 0 ./build-release/zxdb_tests \

@@ -16,6 +16,35 @@ names with the demangler from `libLLVM`.
 For lookup behavior with incomplete DWARF or ELF symbols alone, see
 [Finding a breakpoint by function name](name_lookup.md).
 
+### Parallel indexing
+
+`IndexModule()` indexes a module on the session's worker pool. `SystemSymbols`
+owns the pool. Its threads start on first use and stay until the session
+ends. A pass runs on the calling thread when its data is small. Otherwise, up
+to eight workers take work items, largest first. The indexer runs two passes:
+
+1. The main pass indexes the units of the main binary. A worker also scans the
+   line table of each unit that it indexes.
+2. The split pass indexes the matched package units, the package type units,
+   and the individual DWO files. Before the pass, the caller matches skeletons
+   to package units and assigns file slots. After the pass, it clears the split
+   binaries' caches and links the skeletons.
+
+Each worker writes to its own partial index. The merge rules don't depend on
+order, so all thread counts give the same index. Small passes merge the
+workers' trees by kind. Large passes give each worker shards keyed by the first
+two names of a path, so the shards can merge in parallel.
+
+Workers read the same `DwarfBinary` concurrently. Unit contexts, DIE tables, and
+abbreviations are safe to share. See [Invariants](#invariants). In debug
+builds, an indexing scope makes sure that nothing uses the owner-only caches,
+`SetSkeletonUnit()`, or `ClearDwarfCaches()` while workers run.
+
+The eight-worker cap comes from measurements on an eight-CPU machine. Rejected
+designs: one shared tree with locks (most names are under `std`, so workers
+contend for it), flat records sorted at the end as LLDB does (the sort costs
+more than the merge), and merging in unit order (the merge becomes serial).
+
 ## Interface
 
 Public headers expose these symbol classes, factories, and evaluators:
@@ -324,22 +353,10 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
   reads the binary. Clearing invalidates all borrowed context results.
   Setting a skeleton invalidates the result for that split unit. A copied
   shared pointer or DIE handle keeps its snapshot while the sections stay alive.
-- `SystemSymbols` owns the session's indexing pool. A pass with known sizes
-  runs inline below 64 KiB. Otherwise, up to eight workers claim items largest first.
-  The main pass counts unit and line table bytes. Each worker scans its
-  unit's line table. The caller merges file results in unit order.
-- The caller matches skeletons to package compile units before the split
-  pass. Each matched CU, package TU and individual DWO to load is one
-  item. Package unit sizes and individual file sizes determine work order.
-  A missing path gets its load diagnostic and an empty file slot during
-  collection. Other size errors leave the open to the workers. These files
-  follow in skeleton order and keep the pass eligible for parallel work.
-- Both passes use the same tree merge. A single worker writes directly
-  into the result. On parallel passes below 6 MiB, each worker adds all
-  its items to one tree. Four jobs merge the workers' namespace, type,
-  function and variable maps into the corresponding root maps. At 6 MiB
-  and above, the first two typed path components select a worker's shard.
-  Each shard merges its worker trees before the parallel join.
+- Indexing a module starts the session's indexing threads on first use. See
+  [Parallel indexing](#parallel-indexing). The split pass checks each individual
+  DWO's file size before it starts. A missing file gets its load diagnostic and
+  an empty file slot at that time.
 - `ElfSymbolRecord::GetUnmangledName()` demangles and caches the name on demand.
   Loading a module builds the raw ELF name and address indices. The first
   function-name lookup or completion indexes the source spellings of defined
