@@ -145,7 +145,13 @@ directly from in-memory fixtures.
 - In the main file, a DWARF 5 skeleton tag or unit type identifies a
   skeleton. A GNU compile unit needs a DWO ID and a readable DWO name.
   A split compile unit in `.debug_info.dwo` can have both attributes.
-- A split unit uses its skeleton's address table and base address. For
+- Split indexing can read DIEs before the skeleton provides an address table.
+  Workers share the package and read its compile and type units concurrently.
+  After they join, the caller clears the package and individual DWO caches
+  before it links each matched compile unit to its skeleton.
+  Individual DWO type units use that file's skeleton. Shared package type
+  units have no single skeleton and stay unlinked.
+- A linked split unit uses its skeleton's address table and base address. For
   DWARF 4 split units, the skeleton can supply GNU address and range bases.
   The GNU range base applies only to the split unit. A DWARF 4 split unit
   uses its own headerless string offsets table. A DWARF 5 split unit uses

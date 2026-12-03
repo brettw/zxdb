@@ -339,6 +339,10 @@ void DwarfBinary::ReportProblem(const std::string& message) const {
   }
 }
 
+std::string DwarfBinary::FormatLoadError(const std::string& path, const std::string& reason) {
+  return "Error loading symbols for \"" + path + "\": " + reason;
+}
+
 Err DwarfBinary::Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::FileType file_type,
                       std::weak_ptr<SymbolLoadDiagnostics> diagnostics) {
   load_diagnostics_ = std::move(diagnostics);
@@ -347,7 +351,7 @@ Err DwarfBinary::Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::Fi
 
   auto object = elflib::ElfLib::CreateMapped(name_);
   if (object.is_error())
-    return Err("Error loading symbols for \"" + name_ + "\": " + object.error_value());
+    return Err(FormatLoadError(name_, object.error_value()));
   auto elf = std::move(object).value();
   auto first_code_address = InspectElfSections(*elf, name_);
   if (first_code_address.has_error())

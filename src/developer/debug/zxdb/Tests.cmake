@@ -568,7 +568,8 @@ foreach(line 10 300)
   add_custom_command(
     OUTPUT "${dir}/same.o" "${dir}/same.dwo"
     COMMAND "${CMAKE_CXX_COMPILER}" -c -gdwarf-5 -gsplit-dwarf -fdebug-types-section -gpubnames -fPIC
-      "-fdebug-compilation-dir=line${line}" "-DSTRUCT_LINE=${line}" "-DREAD_X=ReadX${line}"
+      -gsimple-template-names "-fdebug-compilation-dir=line${line}"
+      "-DSTRUCT_LINE=${line}" "-DREAD_X=ReadX${line}"
       -o same.o "${foreign_source}"
     DEPENDS "${foreign_source}"
     WORKING_DIRECTORY "${dir}"

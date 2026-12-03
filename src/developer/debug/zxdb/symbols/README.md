@@ -223,10 +223,8 @@ Callers and implementations must preserve these invariants:
   walk DIEs, decode attributes, follow references and evict a unit's table.
   Each worker owns its scanner, decoders and partial index. Only the owner
   uses address maps and line and file table caches, outside the shared
-  indexing phase. The module thread indexes the package.
-  Each matched split compile unit records its own skeleton as the address
-  table provider. Package type units have their own contributions and can
-  be shared by multiple compile units.
+  indexing phase. Workers share the package binary for the split pass.
+  Each individual DWO stays private to the worker that opens it.
 - If a package match is missing or ambiguous, zxdb logs one summary and
   tries the affected skeletons' individual files. LLDB returns the package
   as soon as it finds one. The fallback lets zxdb load a partially packaged
@@ -242,8 +240,10 @@ Callers and implementations must preserve these invariants:
   binary first), DWARF section, byte offset, and reference kind. The
   package takes the first split file slot when used. Individual DWOs get
   their slots in the unit order recorded by the main binary scan.
-- Each individual DWO worker owns its binary during indexing. It installs
-  the skeleton links after indexing, then transfers the binary to the module.
+- After the split workers join, the caller clears the DWARF caches on the
+  package and each loaded DWO. It then links each matched split compile
+  unit to its skeleton. An individual DWO's type units use the same skeleton.
+  Package type units can be shared by several compile units and stay unlinked.
   The main binary outlives all split binaries that borrow its sections.
 - The main binary and its split files share a mutex-protected diagnostic
   collector during loading and indexing. After workers join, the module keeps
@@ -324,16 +324,22 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
   reads the binary. Clearing invalidates all borrowed context results.
   Setting a skeleton invalidates the result for that split unit. A copied
   shared pointer or DIE handle keeps its snapshot while the sections stay alive.
-- `SystemSymbols` owns the session's indexing pool. `Index::CreateIndex()`
-  runs inline below 64 KiB of combined unit and line table data. Otherwise,
-  up to eight workers claim units largest first. Each worker indexes a unit's
-  DIEs into private shards and scans the unit's line table. The first two
-  path components (kind and name) select the shard. A top-level entry uses
-  its sole component. After the workers finish, the caller merges file
-  results in unit order (normal units, then split units in the main binary).
-  Each shard merges its worker trees. The join transfers the resulting
-  subtrees into the sorted index, with one writer per destination map.
-  A single worker indexes directly into the result.
+- `SystemSymbols` owns the session's indexing pool. A pass with known sizes
+  runs inline below 64 KiB. Otherwise, up to eight workers claim items largest first.
+  The main pass counts unit and line table bytes. Each worker scans its
+  unit's line table. The caller merges file results in unit order.
+- The caller matches skeletons to package compile units before the split
+  pass. Each matched CU, package TU and individual DWO to load is one
+  item. Package unit sizes and individual file sizes determine work order.
+  A missing path gets its load diagnostic and an empty file slot during
+  collection. Other size errors leave the open to the workers. These files
+  follow in skeleton order and keep the pass eligible for parallel work.
+- Both passes use the same tree merge. A single worker writes directly
+  into the result. On parallel passes below 6 MiB, each worker adds all
+  its items to one tree. Four jobs merge the workers' namespace, type,
+  function and variable maps into the corresponding root maps. At 6 MiB
+  and above, the first two typed path components select a worker's shard.
+  Each shard merges its worker trees before the parallel join.
 - `ElfSymbolRecord::GetUnmangledName()` demangles and caches the name on demand.
   Loading a module builds the raw ELF name and address indices. The first
   function-name lookup or completion indexes the source spellings of defined

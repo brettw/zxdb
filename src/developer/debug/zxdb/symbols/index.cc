@@ -33,6 +33,9 @@ namespace zxdb {
 
 namespace {
 
+// Measured only up to eight CPUs. Raise it after measuring on a larger machine.
+constexpr size_t kMaxUnitWorkers = 8;
+
 // Don't index more than this number of levels to prevent infinite recursion.
 constexpr size_t kMaxParentPath = 16;
 
@@ -688,10 +691,6 @@ struct MapJoin {
 };
 
 void JoinShards(WorkerPool& pool, size_t workers, std::span<IndexNode> shards, IndexNode& root) {
-  if (shards.size() == 1) {
-    root.MergeFrom(shards.front());
-    return;
-  }
   std::map<Map*, MapJoin> joins;
   auto collect = [&](Map& dest, Map& source) {
     auto& job = joins.try_emplace(&dest, dest).first->second;
@@ -768,58 +767,65 @@ void RecursiveFindExact(const IndexNode* node, const Identifier& input, size_t i
 
 void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index,
                         IndexOptions options) {
-  struct WorkItem {
-    UnitIndex unit;
-    uint64_t bytes;
-  };
-  std::vector<WorkItem> units;
-  const auto& sections = binary.GetSections();
-  uint64_t total_bytes = sections.line.size() + sections.line_dwo.size();
+  SourceFileIndexer source_files(binary);
+  std::array<LineFilePathResolver, kMaxUnitWorkers> resolvers;
+  std::vector<WorkItem> items;
   for (bool split : {false, true}) {
     uint32_t count = split ? binary.GetDWOUnitCount() : binary.GetNormalUnitCount();
     for (uint32_t i = 0; i < count; ++i) {
       UnitIndex unit(split, i);
-      uint64_t bytes = binary.GetUnitSize(unit).value();
-      units.push_back({unit, bytes});
-      total_bytes += bytes;
+      items.push_back(
+          {binary.GetUnitSize(unit).value(), [&, unit](const IndexUnit& index, size_t worker) {
+             index(*binary.GetUnitAtIndex(unit), dwo_index);
+             source_files.ScanUnit(unit, resolvers[worker]);
+           }});
     }
   }
-  std::ranges::sort(units, std::greater{}, &WorkItem::bytes);
+  const auto& sections = binary.GetSections();
+  RunPass(pool, items, options, sections.line.size() + sections.line_dwo.size());
+  source_files.MergeInto(&files_);
+  IndexFileNames();
+}
 
-  // Measured only up to eight CPUs. Raise it after measuring on a larger machine.
-  constexpr size_t kMaxUnitWorkers = 8;
-  size_t worker_count = std::min({units.size(), pool.max_threads(), kMaxUnitWorkers,
+void Index::RunPass(WorkerPool& pool, std::vector<WorkItem>& items, IndexOptions options,
+                    uint64_t line_bytes) {
+  uint64_t total_bytes = line_bytes;
+  for (const auto& item : items)
+    total_bytes += item.bytes;
+  std::stable_sort(items.begin(), items.end(),
+                   [](const auto& a, const auto& b) { return a.bytes > b.bytes; });
+  size_t worker_count = std::min({items.size(), pool.max_threads(), kMaxUnitWorkers,
                                   options.max_workers.value_or(kMaxUnitWorkers)});
   if (worker_count == 0 || total_bytes < options.min_parallel_bytes)
     worker_count = 1;
 
-  // On Debug zxdb two workers combined fastest with two shards. Four and eight workers
-  // indexed fastest with 32 shards.
-  size_t shard_count = worker_count < 4 ? worker_count : 32;
+  // Merge the four root maps directly on small passes. Sharding costs time on 5.1 MiB of DWO
+  // files, but pays off on larger C++ indexes with shared scopes across many units.
+  constexpr uint64_t kMinShardedBytes = 6 * 1024 * 1024;
+  size_t shard_count = total_bytes < kMinShardedBytes ? 1 : (worker_count < 4 ? worker_count : 32);
   if (worker_count > 1 && options.shard_count_for_testing)
     shard_count = options.shard_count_for_testing;
-  std::vector<IndexNode> shards(worker_count == 1 ? 0 : worker_count * shard_count);
+  std::vector<IndexNode> trees(worker_count == 1 ? 0 : worker_count * shard_count);
   std::vector<std::unique_ptr<Index>> partials;
   if (worker_count > 1) {
     for (size_t i = 0; i < worker_count; ++i)
       partials.push_back(std::make_unique<Index>(function_names_.function_name_parser()));
   }
   {
-    SourceFileIndexer source_files(binary);
-    std::vector<LineFilePathResolver> resolvers(worker_count);
     std::atomic<size_t> next = 0;
     auto run = [&](size_t worker) {
       Index& partial = worker_count == 1 ? *this : *partials[worker];
-      auto roots = worker_count == 1 ? std::span(&root_, 1)
-                                     : std::span(shards).subspan(worker * shard_count, shard_count);
+      std::span<IndexNode> roots(&root_, 1);
+      if (worker_count > 1)
+        roots = std::span(trees).subspan(worker * shard_count, shard_count);
+      IndexUnit index = [&](const DwarfUnit& unit, int32_t file_index) {
+        partial.IndexCompileUnit(unit, file_index, options.force_slow_path, roots);
+      };
       for (;;) {
         size_t i = next.fetch_add(1, std::memory_order_relaxed);
-        if (i >= units.size())
+        if (i >= items.size())
           return;
-        UnitIndex unit = units[i].unit;
-        partial.IndexCompileUnit(*binary.GetUnitAtIndex(unit), dwo_index, options.force_slow_path,
-                                 roots);
-        source_files.ScanUnit(unit, resolvers[worker]);
+        items[i].run(index, worker);
       }
     };
     WorkerPool::TaskGroup group(pool);
@@ -829,20 +835,25 @@ void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index
       else
         group.PostTask([&run, i] { run(i); });
     }
-    group.Wait();
-    source_files.MergeInto(&files_);
   }
 
-  if (worker_count > 1) {
+  if (worker_count == 1)
+    return;
+  if (shard_count == 1) {
+    auto& maps = root_.child_maps();
+    RunJobs(pool, worker_count, maps.size(), [&](size_t k) {
+      for (auto& tree : trees)
+        tree.MergeInto(static_cast<Kind>(k), maps[k]);
+    });
+  } else {
     RunJobs(pool, worker_count, shard_count, [&](size_t shard) {
       for (size_t worker = 1; worker < worker_count; ++worker)
-        shards[shard].MergeFrom(shards[worker * shard_count + shard]);
+        trees[shard].MergeFrom(trees[worker * shard_count + shard]);
     });
-    JoinShards(pool, worker_count, std::span(shards).first(shard_count), partials.front()->root_);
-    for (auto& partial : partials)
-      MergeFrom(*partial);
+    JoinShards(pool, worker_count, std::span(trees).first(shard_count), partials.front()->root_);
   }
-  IndexFileNames();
+  for (auto& partial : partials)
+    MergeFrom(*partial);
 }
 
 void Index::MergeFrom(Index& from) {

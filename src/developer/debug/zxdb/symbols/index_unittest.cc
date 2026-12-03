@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <time.h>
 
+#include <algorithm>
 #include <array>
 #include <barrier>
 #include <filesystem>
@@ -35,6 +36,7 @@
 #include "src/developer/debug/zxdb/symbols/symbol_factory.h"
 #include "src/developer/debug/zxdb/symbols/symbol_load_diagnostics.h"
 #include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
+#include "src/lib/files/scoped_temp_dir.h"
 #include "src/lib/fxl/strings/split_string.h"
 
 namespace zxdb {
@@ -91,19 +93,19 @@ struct CrossUnitFunctions {
 };
 
 // Use a fresh pool for each limit so a small fixture can't pass by taking the inline path.
-std::string CheckParallelIndexes(DwarfBinary& binary, const std::string& build_dir = {}) {
+std::string CheckParallelIndexes(DwarfBinary& binary, const std::string& build_dir = {},
+                                 fit::function<void(const ModuleIndexerResult&)> check = {}) {
   std::string expected;
   auto diagnostics = binary.CollectLoadDiagnostics();
-  // One worker ignores the shard count. A shard count of 0 selects the production layout for the
-  // worker count, which a fixture with fewer units than workers lowers. The others force one shard
-  // and an odd count.
+  // The small fixtures normally merge by root map. Also exercise the large-pass shard layout
+  // and an odd shard count on the same inputs.
   struct Layout {
     size_t workers;
     uint32_t shards;
   };
   for (bool slow : {false, true}) {
     SCOPED_TRACE(slow);
-    for (Layout layout : {Layout{1, 0}, Layout{2, 0}, Layout{8, 0}, Layout{8, 1}, Layout{8, 7}}) {
+    for (Layout layout : {Layout{1, 0}, Layout{2, 0}, Layout{8, 0}, Layout{8, 32}, Layout{8, 7}}) {
       SCOPED_TRACE(testing::Message()
                    << layout.workers << " workers, " << layout.shards << " shards");
       WorkerPool pool(8);
@@ -112,6 +114,8 @@ std::string CheckParallelIndexes(DwarfBinary& binary, const std::string& build_d
                                   .min_parallel_bytes = 0,
                                   .force_slow_path = slow,
                                   .shard_count_for_testing = layout.shards});
+      if (check)
+        check(indexed);
       auto dump = DumpIndex(*indexed.index);
       if (expected.empty())
         expected = dump;
@@ -124,6 +128,49 @@ std::string CheckParallelIndexes(DwarfBinary& binary, const std::string& build_d
     }
   }
   return expected;
+}
+
+// The two skeletons in each fixture name the compile units in the supplied (file, unit) order.
+std::string CheckSplitIndexes(DwarfBinary& binary, const std::string& build_dir,
+                              const std::vector<std::filesystem::path>& files,
+                              const std::vector<std::pair<size_t, uint32_t>>& details) {
+  return CheckParallelIndexes(binary, build_dir, [&](const ModuleIndexerResult& result) {
+    ASSERT_EQ(files.size(), result.dwos.size());
+    for (size_t i = 0; i < files.size(); ++i) {
+      ASSERT_TRUE(result.dwos[i]);
+      auto& dwo = *result.dwos[i];
+      EXPECT_EQ(files[i], std::filesystem::path(dwo.GetName()).lexically_normal());
+      // A root-only parse reads one DIE. A larger table survived indexing, for example when
+      // both CUs in retained.dwp followed the signature of the already indexed Shared TU.
+      for (uint32_t u = 0; u < dwo.GetDWOUnitCount(); ++u) {
+        auto unit = dwo.GetUnitAtIndex({true, u});
+        EXPECT_EQ(1u, unit->GetUnitDie(DwarfDie::Load::kRootOnly).unit_die_count())
+            << files[i] << " unit " << u;
+      }
+    }
+    ASSERT_EQ(details.size(), result.details_units.size());
+    for (uint32_t i = 0; i < details.size(); ++i) {
+      UnitIndex skeleton(false, i);
+      auto [file, unit] = details[i];
+      auto it = result.details_units.find(skeleton);
+      ASSERT_NE(it, result.details_units.end());
+      auto& dwo = *result.dwos[file];
+      EXPECT_EQ(&dwo, it->second.GetBinary());
+      EXPECT_EQ(UnitIndex(true, unit), it->second.GetUnitIndex());
+      auto link = dwo.GetSkeletonUnit({true, unit});
+      EXPECT_EQ(&binary, link.binary);
+      EXPECT_EQ(skeleton, link.index);
+      for (UnitIndex type : dwo.ReadSplitUnits().type_units) {
+        auto type_link = dwo.GetSkeletonUnit(type);
+        if (files[file].extension() == ".dwp") {
+          EXPECT_EQ(nullptr, type_link.binary);
+        } else {
+          EXPECT_EQ(&binary, type_link.binary);
+          EXPECT_EQ(skeleton, type_link.index);
+        }
+      }
+    }
+  });
 }
 
 }  // namespace
@@ -158,6 +205,27 @@ main def -1 offset 0x23
 main def -1 offset 0x3e
 )",
             DumpIndex(merged));
+}
+
+TEST(Index, SmallPassMergesIntoExistingScope) {
+  CrossUnitFunctions fixture;
+  DwarfBinary main(fixture.sections()), companion(fixture.sections());
+  auto diagnostics = companion.CollectLoadDiagnostics();
+  WorkerPool pool(2);
+  Index index;
+  // Both files encode Io and its two definitions of f at the same offsets. The main file's type
+  // wins. All four function references must survive the second pass in file and offset order.
+  index.CreateIndex(pool, main, IndexNode::SymbolRef::kMainBinary);
+  index.CreateIndex(pool, companion, 0, {.min_parallel_bytes = 0});
+  index.Finalize();
+  EXPECT_EQ(R"(type "Io" def -1 offset 0xd
+  function "f" def -1 offset 0x23 def -1 offset 0x3e def 0 offset 0x23 def 0 offset 0x3e
+main def -1 offset 0x23
+main def -1 offset 0x3e
+main def 0 offset 0x23
+main def 0 offset 0x3e
+)",
+            DumpIndex(index));
 }
 
 TEST(Index, ParallelCrossUnitMainFunctions) {
@@ -304,12 +372,99 @@ TEST(Index, ParallelSkeletonUnits) {
   std::string dir = TestSymbolModule::GetTestDataDir() + "fission/";
   TestSymbolModule setup(dir + "fission", "");
   ASSERT_TRUE(setup.Init(dir, false).ok());
-  auto dump = CheckParallelIndexes(*setup.symbols()->binary(), dir);
+  // fission/build.sh links other.o before main.o. Each DWO contains one CU at offset zero.
+  auto dump = CheckSplitIndexes(*setup.symbols()->binary(), dir,
+                                {dir + "other.dwo", dir + "main.dwo"}, {{0, 0}, {1, 0}});
   // The skeletons encode other.dwo before main.dwo in .debug_info.
   auto other = dump.find("\"other.dwo\"\n");
   auto main = dump.find("\"main.dwo\"\n");
   ASSERT_NE(main, std::string::npos);
   EXPECT_LT(other, main);
+
+  // readelf -SW gives 0x66 bytes of skeletons and 0xaf bytes of lines. Only the two DWO
+  // files exceed 1 KiB, so any session pool threads must have started in the split pass.
+  auto& binary = *setup.symbols()->binary();
+  auto diagnostics = binary.CollectLoadDiagnostics();
+  WorkerPool pool(2);
+  IndexModule(pool, {}, binary, dir, nullptr, {.min_parallel_bytes = 1024});
+  EXPECT_GT(pool.thread_count_for_testing(), 0u);
+}
+
+TEST(Index, UnavailableIndividualDwoFiles) {
+  const std::string dir = TestSymbolModule::GetTestDataDir() + "fission/";
+  TestSymbolModule setup(dir + "fission", "");
+  ASSERT_TRUE(setup.Init(dir, false).ok());
+  auto& binary = *setup.symbols()->binary();
+  files::ScopedTempDir temp;
+  for (bool directories : {false, true}) {
+    SCOPED_TRACE(directories);
+    auto diagnostics = binary.CollectLoadDiagnostics();
+    // fission's skeletons specify "." as the compilation directory. Get the exact load errors
+    // for those paths, first with missing files, then with directories of unknown file size.
+    for (const char* name : {"other.dwo", "main.dwo"}) {
+      std::string path = temp.path() + "/./" + name;
+      if (directories)
+        ASSERT_TRUE(std::filesystem::create_directory(path));
+      ASSERT_FALSE(binary.LoadCompanion(path, {}));
+    }
+    auto expected = diagnostics->TakeProblems().messages;
+    ASSERT_EQ(2u, expected.size());
+
+    WorkerPool pool(2);
+    auto result = IndexModule(pool, {}, binary, temp.path(), nullptr, {.min_parallel_bytes = 1024});
+    ASSERT_EQ(2u, result.dwos.size());
+    EXPECT_FALSE(result.dwos[0]);
+    EXPECT_FALSE(result.dwos[1]);
+    EXPECT_TRUE(result.details_units.empty());
+    EXPECT_EQ(directories, pool.thread_count_for_testing() > 0);
+    auto actual = diagnostics->TakeProblems().messages;
+    std::ranges::sort(expected);
+    std::ranges::sort(actual);
+    EXPECT_EQ(expected, actual);
+  }
+}
+
+TEST(Index, ParallelPackageUnits) {
+  const std::string dir = TestSymbolModule::GetTestDataDir() + "foreign_type_unit/";
+  if (!std::filesystem::exists(dir + "retained.dwp"))
+    GTEST_SKIP() << "Optional packager unavailable.";
+  files::ScopedTempDir temp;
+  auto program = temp.path() + "/copies.so";
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "copies.so", program));
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "retained.dwp", program + ".dwp"));
+  TestSymbolModule setup(program, "");
+  ASSERT_TRUE(setup.Init(dir, false).ok());
+  // readelf -wiN shows the retained Shared TU first, then the line10 and line300 CUs.
+  auto dump =
+      CheckSplitIndexes(*setup.symbols()->binary(), dir, {program + ".dwp"}, {{0, 1}, {0, 2}});
+  EXPECT_NE(dump.find(R"(type "Shared" def 0 )"), std::string::npos);
+  // Both CUs instantiate ReadMember<Shared>. The template argument name comes from the TU.
+  EXPECT_NE(dump.find(R"(function "ReadMember<Shared>" def 0 )"), std::string::npos);
+  EXPECT_NE(dump.find(R"(function "ReadX10" def 0 )"), std::string::npos);
+  EXPECT_NE(dump.find(R"(function "ReadX300" def 0 )"), std::string::npos);
+
+  // Each original DWO puts its copy of Shared before its CU.
+  ASSERT_TRUE(std::filesystem::remove(program + ".dwp"));
+  CheckSplitIndexes(*setup.symbols()->binary(), dir,
+                    {dir + "line10/same.dwo", dir + "line300/same.dwo"}, {{0, 1}, {1, 1}});
+}
+
+TEST(Index, ParallelPartialPackage) {
+  const std::string dir = TestSymbolModule::GetTestDataDir() + "line_table_split/";
+  if (!std::filesystem::exists(dir + "partial.dwp"))
+    GTEST_SKIP() << "Optional packager unavailable.";
+  files::ScopedTempDir temp;
+  auto program = temp.path() + "/program.so";
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "clang_split4.so", program));
+  ASSERT_TRUE(std::filesystem::copy_file(dir + "partial.dwp", program + ".dwp"));
+  TestSymbolModule setup(program, "");
+  ASSERT_TRUE(setup.Init(dir, false).ok());
+  // partial.dwp packages only gnu_split.cc (the second skeleton). Both files start with their CU.
+  auto dump =
+      CheckSplitIndexes(*setup.symbols()->binary(), dir,
+                        {program + ".dwp", dir + "clang_split4_first.dwo"}, {{1, 0}, {0, 0}});
+  EXPECT_NE(dump.find(R"(function "LineTableFixtureVirtual" def 1 )"), std::string::npos);
+  EXPECT_NE(dump.find(R"(function "split_function" def 0 )"), std::string::npos);
 }
 
 TEST(Index, SmallModuleRunsInline) {

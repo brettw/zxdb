@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "lib/fit/function.h"
 #include "src/developer/debug/zxdb/symbols/function_name_index.h"
 #include "src/developer/debug/zxdb/symbols/index_node.h"
 #include "src/developer/debug/zxdb/symbols/skeleton_unit.h"
@@ -55,6 +56,16 @@ class Index {
   // indexed with the slow path for validation purposes.
   void CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index,
                    IndexOptions options = {});
+
+  // Each item sends one or more units to its worker's partial index. The main pass also uses
+  // the worker number to select its line file path resolver.
+  using IndexUnit = fit::function<void(const DwarfUnit&, int32_t file_index)>;
+  struct WorkItem {
+    uint64_t bytes;
+    fit::callback<void(const IndexUnit&, size_t worker)> run;
+  };
+  void RunPass(WorkerPool& pool, std::vector<WorkItem>& items, IndexOptions options,
+               uint64_t line_bytes = 0);
 
   // Consumes a partial unit index. The main binary supplies the file index separately.
   void MergeFrom(Index& from);

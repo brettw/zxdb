@@ -39,6 +39,8 @@ class IndexNode {
                          // actually indexed, and will never have children nodes.
   };
 
+  using ChildMaps = std::array<Map, static_cast<size_t>(Kind::kEndPhysical)>;
+
   // Identifies a DIE by its binary and DwarfDieRef (section and byte offset). The index can
   // release parsed DIE tables and use ModuleSymbols::IndexSymbolRefToSymbol() to look up a symbol
   // later.
@@ -109,6 +111,11 @@ class IndexNode {
   const Map& MapForKind(Kind kind) const;
   Map& MapForKind(Kind kind);
 
+  // Allocates the maps together. After this call each map can have an independent writer.
+  ChildMaps& child_maps();
+
+  // Moves the children of one kind into dest. Distinct kinds can merge concurrently.
+  void MergeInto(Kind kind, Map& dest);
   void MergeFrom(IndexNode& from);
 
   // AsString is useful only in small unit tests since even a small module can have many megabytes
@@ -129,14 +136,11 @@ class IndexNode {
   const std::vector<SymbolRef>& dies() const { return dies_; }
 
  private:
-  // Does a recursive merge for one specific Kind. Destructively modifies "from"
-  void MergeFromKind(Kind kind, IndexNode& from);
-
   Kind kind_;
 
   // Most nodes are leaves. Allocate the four maps together on the first insertion so a
   // reference to one map stays valid when another kind gets children.
-  std::unique_ptr<std::array<Map, static_cast<size_t>(Kind::kEndPhysical)>> children_;
+  std::unique_ptr<ChildMaps> children_;
 
   // Contains the references to the definitions (if possible) or the declarations (if not) of the
   // type, function, or variable, in SymbolRef order. This will not have any entries for namespaces.

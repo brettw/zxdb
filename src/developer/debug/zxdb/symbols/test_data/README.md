@@ -25,7 +25,7 @@ cover a fixture's specific behavior.
 | GCC DWARF 4 and 5 | `line_table/{gcc_dwarf4_gc,gcc_dwarf5}.so` | Same line-table matrix |
 | Checked-in GCC split DWARF 5 | `fission/fission`, `main.dwo`, `other.dwo` | `DwarfFixture.CheckedInFission`, `Index.IndexDwo`, `ModuleSymbols.FissionAddress`, `FunctionAddressMap.SeparateDwoUsesSkeletonAddresses` |
 | Clang split DWARF 5 with a type unit and `.debug_names` | `line_table_split/clang_split.{so,dwo}`, also copied to `line_table/clang_split.dwo` | `DwarfFixture.SplitTypeUnit`, `ModuleSymbols.SplitCompileUnitForAddress`, `LineProgramBinary.DwoTypeUnitLineTable` |
-| Clang split TUs with one signature and different secondary DIE offsets | `foreign_type_unit/copies.so`, `line{10,300}/same.dwo`, and `retained.dwp` | `ForeignTypeUnitFixture.SecondaryDieOwnership` |
+| Clang split TUs with one signature and different secondary DIE offsets | `foreign_type_unit/copies.so`, `line{10,300}/same.dwo`, and `retained.dwp` | `ForeignTypeUnitFixture.SecondaryDieOwnership`, `Index.ParallelPackageUnits` (both CUs resolve a template argument through the shared TU) |
 | Clang and GCC GNU split DWARF 4 | `line_table_split/{clang_split4,gcc_split4}`, each with `.so`, `.dwo`, and `_first.dwo` | `GnuSplitFixture.CompilationUnits`, `GnuSplitDwarf.ResolveFunctionAndVariable` |
 | GNU DWARF 4 packages | `line_table_split/clang_split4.dwp` with both CUs, `partial.dwp` with only the second, and `clang_split4.debug` with the skeletons | `GnuSplitFixture.CompilationUnits/package`, `DwarfFixture.DiscoverPackage` |
 | DWARF 5 package with a type unit indexed by the skeleton's `.debug_names` | `line_table/clang_split.dwp` with the linked Clang skeleton | `DwarfFixture.DiscoverPackageWithTypeUnit` |

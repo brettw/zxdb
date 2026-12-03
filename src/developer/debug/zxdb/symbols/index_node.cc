@@ -91,9 +91,13 @@ const IndexNode::Map& IndexNode::MapForKind(Kind kind) const {
 IndexNode::Map& IndexNode::MapForKind(Kind kind) {
   FX_DCHECK(static_cast<int>(kind) >= 0 &&
             static_cast<int>(kind) < static_cast<int>(Kind::kEndPhysical));
+  return child_maps()[static_cast<int>(kind)];
+}
+
+IndexNode::ChildMaps& IndexNode::child_maps() {
   if (!children_)
-    children_ = std::make_unique<std::array<Map, static_cast<size_t>(Kind::kEndPhysical)>>();
-  return (*children_)[static_cast<int>(kind)];
+    children_ = std::make_unique<ChildMaps>();
+  return *children_;
 }
 
 void IndexNode::MergeFrom(IndexNode& from) {
@@ -114,11 +118,8 @@ void IndexNode::MergeFrom(IndexNode& from) {
     return;
   }
 
-  // Merge each sub-type.
-  MergeFromKind(Kind::kNamespace, from);
-  MergeFromKind(Kind::kType, from);
-  MergeFromKind(Kind::kFunction, from);
-  MergeFromKind(Kind::kVar, from);
+  for (size_t k = 0; k < children_->size(); ++k)
+    from.MergeInto(static_cast<Kind>(k), (*children_)[k]);
 }
 
 std::string IndexNode::AsString(int indent_level) const {
@@ -169,9 +170,13 @@ void IndexNode::Dump(const std::string& name, std::ostream& out,
   Dump(out, factory_for_loc, indent_level);
 }
 
-void IndexNode::MergeFromKind(Kind kind, IndexNode& from) {
-  Map& from_map = from.MapForKind(kind);
-  Map& dest_map = MapForKind(kind);
+void IndexNode::MergeInto(Kind kind, Map& dest_map) {
+  FX_DCHECK(static_cast<size_t>(kind) < static_cast<size_t>(Kind::kEndPhysical));
+  if (!children_)
+    return;
+  Map& from_map = (*children_)[static_cast<size_t>(kind)];
+  if (from_map.empty())
+    return;
 
   if (dest_map.empty()) {
     dest_map.swap(from_map);
@@ -180,7 +185,7 @@ void IndexNode::MergeFromKind(Kind kind, IndexNode& from) {
 
   // Source keys arrive in order. The successor of the previous insertion is a useful hint
   // when the two maps have consecutive keys. On a duplicate, insert leaves the node in child.
-  auto hint = dest_map.begin();
+  auto hint = dest_map.lower_bound(from_map.begin()->first);
   while (!from_map.empty()) {
     auto child = from_map.extract(from_map.begin());
     auto dest = dest_map.insert(hint, std::move(child));

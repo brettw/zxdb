@@ -23,8 +23,8 @@ struct ModuleIndexerResult {
 // Index the given DwarfBinary, loading split units from a package or the referenced .dwo files.
 //
 // Call on the binary's owning thread. Indexing populates its DWARF caches and clears them before
-// returning. Keep its load diagnostics collector alive through the pass. Options apply to the
-// main binary.
+// returning. Keep its load diagnostics collector alive through the pass. Options apply to both
+// indexing passes.
 ModuleIndexerResult IndexModule(WorkerPool& pool, fxl::WeakPtr<ModuleSymbols> module_symbols,
                                 DwarfBinary& binary, const std::string& build_dir,
                                 FunctionNameParser function_name_parser, IndexOptions options = {});

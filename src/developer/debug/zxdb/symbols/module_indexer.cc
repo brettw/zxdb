@@ -4,11 +4,8 @@
 
 #include "src/developer/debug/zxdb/symbols/module_indexer.h"
 
-#include <algorithm>
 #include <filesystem>
-#include <mutex>
 
-#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
 #include "src/developer/debug/zxdb/symbols/index.h"
 
@@ -34,8 +31,8 @@ std::filesystem::path FindPackage(const DwarfBinary& binary) {
   return std::filesystem::is_regular_file(candidate, ec) ? candidate : std::filesystem::path();
 }
 
-void IndexPackage(ModuleIndexerResult& result, DwarfBinary& main,
-                  fxl::WeakPtr<ModuleSymbols> module) {
+void CollectPackageUnits(ModuleIndexerResult& result, DwarfBinary& main,
+                         fxl::WeakPtr<ModuleSymbols> module, std::vector<Index::WorkItem>& items) {
   auto path = FindPackage(main);
   if (path.empty())
     return;
@@ -52,15 +49,17 @@ void IndexPackage(ModuleIndexerResult& result, DwarfBinary& main,
       ++id_counts[*ref.dwo_id];
   }
   auto units = package->ReadSplitUnits();
-  int32_t file_index = result.dwos.size();
+  auto add_unit = [&](const DwarfUnit& unit) {
+    items.push_back({package->GetUnitSize(unit.GetUnitIndex()).value(),
+                     [unit](const Index::IndexUnit& index, size_t) { index(unit, 0); }});
+  };
   for (const auto& ref : skeletons) {
     if (!ref.dwo_id || id_counts[*ref.dwo_id] != 1)
       continue;
     if (auto match = units.FindCompileUnit(ref.dwo_id)) {
       auto unit = *package->GetUnitAtIndex(match.value());
-      result.index->IndexCompileUnit(unit, file_index);
+      add_unit(unit);
       result.details_units.emplace(ref.unit_index, unit);
-      package->SetSkeletonUnit(match.value(), {&main, ref.unit_index});
     }
   }
 
@@ -73,60 +72,98 @@ void IndexPackage(ModuleIndexerResult& result, DwarfBinary& main,
     return;
 
   for (UnitIndex index : units.type_units)
-    result.index->IndexCompileUnit(*package->GetUnitAtIndex(index), file_index);
+    add_unit(*package->GetUnitAtIndex(index));
   result.dwos.push_back(std::move(package));
 }
 
-void IndexIndividualDwos(ModuleIndexerResult& result, DwarfBinary& main,
-                         fxl::WeakPtr<ModuleSymbols> module, const std::string& build_dir,
-                         FunctionNameParser parser) {
+// One worker owns this file until the caller installs its links and takes the binary.
+struct IndividualDwo {
+  const SkeletonUnit& skeleton;
+  std::unique_ptr<DwarfBinary> binary;
+  std::optional<DwarfUnit> compile_unit;
+  std::vector<UnitIndex> type_units;
+
+  void LoadAndIndex(DwarfBinary& main, fxl::WeakPtr<ModuleSymbols> module, const std::string& path,
+                    int32_t file_index, const Index::IndexUnit& index) {
+    auto dwo = main.LoadCompanion(path, module);
+    if (!dwo)
+      return;
+    auto units = dwo->ReadSplitUnits();
+    auto match = units.FindCompileUnit(skeleton.dwo_id);
+    if (!match) {
+      dwo->ReportProblem(match.err().msg());
+      return;
+    }
+
+    compile_unit = dwo->GetUnitAtIndex(match.value());
+    index(*compile_unit, file_index);
+    type_units = std::move(units.type_units);
+    for (UnitIndex type : type_units)
+      index(*dwo->GetUnitAtIndex(type), file_index);
+    binary = std::move(dwo);
+  }
+};
+
+void IndexSplitUnits(WorkerPool& pool, ModuleIndexerResult& result, DwarfBinary& main,
+                     fxl::WeakPtr<ModuleSymbols> module, const std::string& build_dir,
+                     IndexOptions options) {
+  std::vector<Index::WorkItem> items;
+  CollectPackageUnits(result, main, module, items);
+  auto* package = result.dwos.empty() ? nullptr : result.dwos.front().get();
+
+  // The package owns slot zero when used. Reserve the other slots in skeleton order,
+  // including slots for files that fail to load.
+  std::vector<IndividualDwo> individual;
   const auto& refs = result.index->dwo_refs();
-  std::vector<const SkeletonUnit*> missing;
+  individual.reserve(refs.size() - result.details_units.size());
   for (const auto& ref : refs) {
-    if (!result.details_units.contains(ref.unit_index))
-      missing.push_back(&ref);
-  }
-  if (missing.empty())
-    return;
-
-  // The package, when present, owns slot zero. Number the remaining files by skeleton unit.
-  size_t first = result.dwos.size();
-  result.dwos.resize(first + missing.size());
-  std::mutex merge_mutex;
-  // Merges are serialized. Six workers saturated the merge when indexing Chromium symbols. The
-  // waiting thread runs tasks too, so five pool threads give six workers.
-  WorkerPool pool(std::min<size_t>(5, missing.size()));
-  WorkerPool::TaskGroup group(pool);
-  for (size_t i = 0; i < missing.size(); ++i) {
-    group.PostTask([&, ref = missing[i], file_index = first + i] {
-      // An absolute compilation directory or DWO name overrides the build directory.
-      auto path = std::filesystem::path(build_dir) / ref->comp_dir / ref->dwo_name;
-      auto dwo = main.LoadCompanion(path.string(), module);
-      if (!dwo)
-        return;
-      auto units = dwo->ReadSplitUnits();
-      auto match = units.FindCompileUnit(ref->dwo_id);
-      if (!match) {
-        dwo->ReportProblem(match.err().msg());
-        return;
+    if (result.details_units.contains(ref.unit_index))
+      continue;
+    int32_t file_index = result.dwos.size() + individual.size();
+    auto& dwo = individual.emplace_back(ref);
+    auto path = std::filesystem::path(build_dir) / ref.comp_dir / ref.dwo_name;
+    std::error_code ec;
+    auto bytes = std::filesystem::file_size(path, ec);
+    if (ec) {
+      if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory) {
+        main.ReportProblem(DwarfBinary::FormatLoadError(path.string(), ec.message()));
+        continue;
       }
-
-      Index index(parser);
-      auto unit = *dwo->GetUnitAtIndex(match.value());
-      index.IndexCompileUnit(unit, file_index);
-      for (UnitIndex type : units.type_units)
-        index.IndexCompileUnit(*dwo->GetUnitAtIndex(type), file_index);
-      // Install the link after indexing so workers never access the main binary's caches.
-      dwo->SetSkeletonUnit(match.value(), {&main, ref->unit_index});
-      for (UnitIndex type : units.type_units)
-        dwo->SetSkeletonUnit(type, {&main, ref->unit_index});
-
-      std::lock_guard lock(merge_mutex);
-      result.index->MergeFrom(index);
-      result.details_units.emplace(ref->unit_index, unit);
-      result.dwos[file_index] = std::move(dwo);
-    });
+      // Let the loader diagnose other errors. An unknown size can't justify running inline.
+      options.min_parallel_bytes = 0;
+      bytes = 0;
+    }
+    items.push_back(
+        {bytes, [&, file_index, path = path.string()](const Index::IndexUnit& index, size_t) {
+           dwo.LoadAndIndex(main, module, path, file_index, index);
+         }});
   }
+
+  {
+    [[maybe_unused]] auto phase =
+        package ? package->BeginIndexing() : decltype(main.BeginIndexing()){};
+    result.index->RunPass(pool, items, options);
+  }
+
+  // A signature lookup can reload the full table of a TU that another unit already evicted.
+  if (package)
+    package->ClearDwarfCaches();
+  for (const auto& dwo : individual) {
+    if (dwo.binary)
+      dwo.binary->ClearDwarfCaches();
+  }
+
+  for (auto& dwo : individual) {
+    if (dwo.binary) {
+      result.details_units.emplace(dwo.skeleton.unit_index, *dwo.compile_unit);
+      for (UnitIndex type : dwo.type_units)
+        dwo.binary->SetSkeletonUnit(type, {&main, dwo.skeleton.unit_index});
+    }
+    result.dwos.push_back(std::move(dwo.binary));
+  }
+  // Each details unit has exactly one skeleton. Package type units can be shared.
+  for (const auto& [skeleton, unit] : result.details_units)
+    unit.GetBinary()->SetSkeletonUnit(unit.GetUnitIndex(), {&main, skeleton});
 }
 
 }  // namespace
@@ -138,10 +175,8 @@ ModuleIndexerResult IndexModule(WorkerPool& pool, fxl::WeakPtr<ModuleSymbols> mo
   {
     [[maybe_unused]] auto phase = binary.BeginIndexing();
     result.index->CreateIndex(pool, binary, IndexNode::SymbolRef::kMainBinary, options);
-    if (!result.index->dwo_refs().empty()) {
-      IndexPackage(result, binary, module);
-      IndexIndividualDwos(result, binary, module, build_dir, parser);
-    }
+    if (!result.index->dwo_refs().empty())
+      IndexSplitUnits(pool, result, binary, module, build_dir, options);
   }
   result.index->Finalize();
   binary.ClearDwarfCaches();

@@ -94,6 +94,8 @@ class DwarfBinary final {
   Err Load(fxl::WeakPtr<ModuleSymbols> module, DwarfSymbolFactory::FileType file_type,
            std::weak_ptr<SymbolLoadDiagnostics> diagnostics = {});
 
+  static std::string FormatLoadError(const std::string& path, const std::string& reason);
+
   // Any indexing thread. Loads a split DWARF file with the same diagnostic collector.
   // Returns null after reporting a load failure.
   std::unique_ptr<DwarfBinary> LoadCompanion(const std::string& path,
