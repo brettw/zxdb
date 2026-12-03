@@ -59,9 +59,11 @@ Callers and implementations must preserve these invariants:
 - A `LogCategory` is active when `fuchsia_logging` `Trace` severity is active,
   or when `Debug` severity is active and the active set contains `kAll` or that
   category.
-- `PushLogEntry` and `PopLogEntry` lock `gLogMutex` before mutating the global
-  debug log tree. `LogBackend::Set`, `LogBackend::Unset`, and `SetLogCategories`
-  update global state without a mutex.
+- Each thread maintains its own scoped debug log tree. The category filter
+  and backend registration each have a mutex.
+- A backend registered on a message loop receives worker logs on that loop.
+  Logs from the loop thread reach the backend synchronously. Unregistering
+  the backend cancels queued deliveries to it.
 
 ## Side Effects
 
@@ -76,8 +78,7 @@ These logging primitives produce the following global and I/O side effects:
   `fuchsia_logging::LogSettingsBuilder::BuildAndInitialize()`.
 - `SetLogCategories()` updates the static active `LogCategory` set in
   `debug.cc`.
-- `DebugLogStatement` construction and destruction update the global log tree
-  (`gRootSlot`, `gCurrentSlot`) under `gLogMutex`. When the root statement
+- `DebugLogStatement` construction and destruction update the thread's log tree. When the root statement
   destructs, it writes the tree via `FX_LOGS(DEBUG)` on Fuchsia or `fprintf` to
   `stderr` on host platforms.
 

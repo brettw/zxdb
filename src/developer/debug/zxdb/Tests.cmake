@@ -12,6 +12,7 @@ add_executable(zxdb_tests
   ../ipc/filter_utils_unittests.cc
   ../ipc/message_unittests.cc
   ../ipc/protocol_unittests.cc
+  ../shared/logging/logging_unittest.cc
   client/analytics_event_unittest.cc
   client/breakpoint_impl_unittest.cc
   client/call_site_symbol_data_provider_unittest.cc
@@ -384,7 +385,9 @@ set(module_binary "${module_fixture_dir}/beside/module.so")
 set(module_debug "${module_fixture_dir}/beside/companion.debug")
 set(module_id_debug "${module_fixture_dir}/build_id/.build-id/ab/123456.debug")
 set(module_subdir_debug "${module_fixture_dir}/subdir/.debug/companion.debug")
+set(module_without_marker "${module_fixture_dir}/without-marker.so")
 set(module_fixture_outputs
+  "${module_without_marker}"
   "${module_binary}" "${module_debug}" "${module_fixture_dir}/beside/.debug/companion.debug"
   "${module_fixture_dir}/subdir/module.so" "${module_subdir_debug}"
   "${module_fixture_dir}/build_id/module.so" "${module_id_debug}" "${module_fixture_dir}/build_id/companion.debug")
@@ -396,6 +399,7 @@ add_custom_command(
   COMMAND "${CMAKE_OBJCOPY}" --strip-debug "--add-gnu-debuglink=${module_debug}"
     --add-symbol binary_only=.text:0,global,function
     "$<TARGET_FILE:zxdb_module_fixture>" "${module_binary}"
+  COMMAND "${CMAKE_OBJCOPY}" --strip-symbol=binary_only "${module_binary}" "${module_without_marker}"
   # Lower-priority matches in two layouts exercise the search order.
   COMMAND "${CMAKE_COMMAND}" -E copy "${module_debug}" "${module_fixture_dir}/beside/.debug/"
   COMMAND "${CMAKE_COMMAND}" -E copy "${module_debug}" "${module_fixture_dir}/build_id/"

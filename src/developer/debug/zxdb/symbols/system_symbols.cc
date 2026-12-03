@@ -6,6 +6,8 @@
 
 #include <filesystem>
 #include <memory>
+#include <set>
+#include <string_view>
 #include <vector>
 
 #include "src/developer/debug/shared/logging/logging.h"
@@ -65,11 +67,73 @@ void SystemSymbols::InjectModuleForTesting(const std::string& build_id, ModuleSy
   SaveModule(build_id, {.symbols = module});
 }
 
+struct SystemSymbols::PreparedModule {
+  fxl::RefPtr<ModuleSymbols> cached;
+  fxl::RefPtr<ModuleSymbolsImpl> to_load;
+  std::string elf_only_path;
+  Err error;
+};
+
 Err SystemSymbols::GetModule(const std::string& name, const std::string& build_id,
                              bool force_reload_symbols, fxl::RefPtr<ModuleSymbols>* module,
                              SystemSymbols::DownloadType download_type) {
-  *module = fxl::RefPtr<ModuleSymbols>();
+  const ModuleRequest request{name, build_id};
+  *module = nullptr;
+  auto results = GetModules(std::span(&request, 1), force_reload_symbols, download_type);
+  *module = results.front().take_value_or_empty();
+  return results.front().err_or_empty();
+}
 
+std::vector<SystemSymbols::ModuleResult> SystemSymbols::GetModules(
+    std::span<const ModuleRequest> requests, bool force_reload_symbols,
+    DownloadType download_type) {
+  std::vector<ModuleResult> results;
+  results.reserve(requests.size());
+  std::vector<PreparedModule> prepared;
+  prepared.reserve(requests.size());
+  WorkerPool::TaskGroup group(indexing_pool_);
+  while (!requests.empty()) {
+    // A lookup for a pending build ID needs the cache entry left by the previous load.
+    // Publish this prefix before resolving that lookup, including when the load fails.
+    std::set<std::string_view> pending;
+    for (const auto& request : requests) {
+      if (pending.contains(request.build_id))
+        break;
+      auto& item =
+          prepared.emplace_back(PrepareModule(request, force_reload_symbols, download_type));
+      if (item.to_load)
+        pending.insert(request.build_id);
+    }
+
+    for (auto& item : prepared) {
+      if (item.to_load)
+        group.PostTask(
+            [this, &item] { item.error = item.to_load->Load(indexing_pool_, create_index_); });
+    }
+    group.Wait();
+
+    for (size_t i = 0; i < prepared.size(); ++i) {
+      auto& item = prepared[i];
+      if (item.error.has_error()) {
+        results.emplace_back(std::move(item.error));
+      } else if (item.to_load) {
+        SaveModule(requests[i].build_id,
+                   {.symbols = item.to_load.get(), .elf_only_path = std::move(item.elf_only_path)});
+        results.emplace_back(std::move(item.to_load));
+      } else {
+        results.emplace_back(std::move(item.cached));
+      }
+    }
+    requests = requests.subspan(prepared.size());
+    prepared.clear();
+  }
+  return results;
+}
+
+SystemSymbols::PreparedModule SystemSymbols::PrepareModule(const ModuleRequest& request,
+                                                           bool force_reload_symbols,
+                                                           DownloadType download_type) {
+  const auto& [name, build_id] = request;
   auto found_existing = modules_.find(build_id);
   if (found_existing != modules_.end()) {
     if (force_reload_symbols) {
@@ -79,8 +143,7 @@ Err SystemSymbols::GetModule(const std::string& name, const std::string& build_i
     } else if (found_existing->second.elf_only_path.empty()) {
       // Use cached.
       DEBUG_LOG(SystemSymbols) << "Found cached symbols for " << build_id;
-      *module = RefPtrTo(found_existing->second.symbols);
-      return Err();
+      return {.cached = RefPtrTo(found_existing->second.symbols)};
     }
   }
 
@@ -99,12 +162,11 @@ Err SystemSymbols::GetModule(const std::string& name, const std::string& build_i
 
     if (local.binary.empty()) {
       DEBUG_LOG(SystemSymbols) << "Symbols not synchronously available for " << build_id;
-      return Err();
+      return {};
     }
     auto cached = modules_.find(build_id);
     if (cached != modules_.end() && cached->second.elf_only_path == local.binary) {
-      *module = RefPtrTo(cached->second.symbols);
-      return Err();
+      return {.cached = RefPtrTo(cached->second.symbols)};
     }
     entry = std::move(local);
     entry.debug_info = entry.binary;
@@ -123,14 +185,7 @@ Err SystemSymbols::GetModule(const std::string& name, const std::string& build_i
                         : ProgramTableSource::kSymbolFileIfHasProgramBits);
   auto module_impl = fxl::MakeRefCounted<ModuleSymbolsImpl>(std::move(binary), entry.build_dir,
                                                             function_name_parser_);
-  if (Err err = module_impl->Load(indexing_pool_, create_index_); err.has_error()) {
-    return err;
-  }
-
-  *module = module_impl;
-  SaveModule(build_id,
-             {.symbols = module->get(), .elf_only_path = found_debug_info ? "" : entry.binary});
-  return Err();
+  return {.to_load = std::move(module_impl), .elf_only_path = found_debug_info ? "" : entry.binary};
 }
 
 void SystemSymbols::SaveModule(const std::string& build_id, CachedModule module) {

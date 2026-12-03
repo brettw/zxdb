@@ -23,6 +23,8 @@ namespace {
 // This marks the moment our process starts.
 std::chrono::steady_clock::time_point kStartTime = std::chrono::steady_clock::now();
 
+std::mutex category_mutex;
+
 std::set<LogCategory>& GetLogCategories() {
   static std::set<LogCategory> categories = {LogCategory::kAll};
   return categories;
@@ -40,6 +42,7 @@ bool IsLogCategoryActive(LogCategory category) {
   if (category == LogCategory::kAll)
     return true;
 
+  std::lock_guard lock(category_mutex);
   const auto& active_categories = GetLogCategories();
   if (active_categories.count(LogCategory::kAll) > 0)
     return true;
@@ -121,6 +124,7 @@ void SetDebugLogging(bool activate) {
 }
 
 void SetLogCategories(std::initializer_list<LogCategory> categories) {
+  std::lock_guard lock(category_mutex);
   auto& active_categories = GetLogCategories();
   active_categories.clear();
   for (LogCategory category : categories) {
@@ -162,10 +166,8 @@ struct LogEntry {
   DebugLogStatement* statement = nullptr;
 };
 
-LogEntry gRootSlot;
-LogEntry* gCurrentSlot = nullptr;
-
-std::mutex gLogMutex;
+thread_local LogEntry gRootSlot;
+thread_local LogEntry* gCurrentSlot = nullptr;
 
 // Output is dd:hh:mm:ss.<ms>. dd is only showen when non-zero.
 std::string SecondsToTimeString(double ds) {
@@ -232,7 +234,6 @@ void UnwindLogTree(const LogEntry& entry, std::vector<std::string>* logs, int in
 }
 
 void PushLogEntry(DebugLogStatement* statement) {
-  std::lock_guard<std::mutex> lock(gLogMutex);
   // No slot means that it's a new message tree. Use the root.
   if (!gCurrentSlot) {
     gRootSlot = {};
@@ -251,28 +252,24 @@ void PushLogEntry(DebugLogStatement* statement) {
 void PopLogEntry(LogCategory category, const FileLineFunction& location, const std::string& msg,
                  double start_time, double end_time) {
   std::vector<std::string> logs;
-  {
-    std::lock_guard<std::mutex> lock(gLogMutex);
+  // Set the message that's going away to the child.
+  gCurrentSlot->category = category;
+  gCurrentSlot->location = location;
+  gCurrentSlot->msg = msg;
+  gCurrentSlot->start_time = start_time;
+  gCurrentSlot->end_time = end_time;
+  gCurrentSlot->statement = nullptr;
 
-    // Set the message that's going away to the child.
-    gCurrentSlot->category = category;
-    gCurrentSlot->location = location;
-    gCurrentSlot->msg = msg;
-    gCurrentSlot->start_time = start_time;
-    gCurrentSlot->end_time = end_time;
-    gCurrentSlot->statement = nullptr;
-
-    // While there is still a parent, we're not at the root.
-    if (gCurrentSlot->parent) {
-      gCurrentSlot = gCurrentSlot->parent;
-      return;
-    }
-
-    // We tried to pop the root, that means this logging tree is done and we're going to output it
-    // and reset everything.
-    UnwindLogTree(*gCurrentSlot, &logs);
-    gCurrentSlot = nullptr;
+  // While there is still a parent, we're not at the root.
+  if (gCurrentSlot->parent) {
+    gCurrentSlot = gCurrentSlot->parent;
+    return;
   }
+
+  // We tried to pop the root, that means this logging tree is done and we're going to output it
+  // and reset everything.
+  UnwindLogTree(*gCurrentSlot, &logs);
+  gCurrentSlot = nullptr;
 
 #if defined(__Fuchsia__)
   for (auto& log : logs) {

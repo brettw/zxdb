@@ -90,17 +90,25 @@ void ProcessSymbols::SetModules(const std::vector<debug_ipc::Module>& modules,
   }
   deleted_modules.clear();
 
-  // Process the added ones.
+  std::vector<SystemSymbols::ModuleRequest> requests;
+  for (size_t index : new_module_indices)
+    requests.push_back({modules[index].name, modules[index].build_id});
+  auto results = target_symbols_->system_symbols()->GetModules(requests, force_reload_symbols);
+
   std::vector<LoadedModuleSymbols*> added_modules;
   std::vector<Err> load_errors;
-  for (const auto& added_index : new_module_indices) {
-    Err sym_load_err;
-    ModuleInfo* info = SaveModuleInfo(modules[added_index], force_reload_symbols, &sym_load_err);
-    if (sym_load_err.has_error()) {
-      load_errors.push_back(std::move(sym_load_err));
-    } else if (info->symbols->module_symbols_ref()) {
-      added_modules.push_back(info->symbols.get());
+  for (size_t i = 0; i < results.size(); ++i) {
+    const auto& module = modules[new_module_indices[i]];
+    auto& result = results[i];
+    auto* loaded = SaveModuleInfo(module, result.take_value_or_empty());
+    if (result.has_error() && ExpectSymbolsForName(module.name)) {
+      load_errors.push_back(result.err());
+    } else if (loaded->module_symbols()) {
+      added_modules.push_back(loaded);
     } else {
+      if (result.has_error()) {
+        DEBUG_LOG(ProcessSymbols) << "Encountered expected error " << result.err().ToString();
+      }
       DEBUG_LOG(ProcessSymbols) << "SaveModuleInfo returned neither error nor valid reference.";
     }
   }
@@ -233,36 +241,14 @@ LineDetails ProcessSymbols::LineDetailsForAddress(uint64_t address, bool greedy)
                                                                 address, greedy);
 }
 
-ProcessSymbols::ModuleInfo* ProcessSymbols::SaveModuleInfo(const debug_ipc::Module& module,
-                                                           bool force_reload_symbols,
-                                                           Err* symbol_load_err) {
-  ModuleInfo info;
-  info.name = module.name;
-  info.build_id = module.build_id;
-  info.base = module.base;
-
-  fxl::RefPtr<ModuleSymbols> module_symbols;
-  *symbol_load_err = target_symbols_->system_symbols()->GetModule(
-      module.name, module.build_id, force_reload_symbols, &module_symbols);
-  if (symbol_load_err->has_error()) {
-    // Error, but it may be expected.
-    if (!ExpectSymbolsForName(module.name)) {
-      DEBUG_LOG(ProcessSymbols) << "Encountered expected error " << symbol_load_err->ToString();
-      *symbol_load_err = Err();
-    }
-    info.symbols = std::make_unique<LoadedModuleSymbols>(nullptr, module.build_id, module.base,
-                                                         module.debug_address);
-  } else {
-    // Success, make the LoadedModuleSymbols.
-    info.symbols = std::make_unique<LoadedModuleSymbols>(std::move(module_symbols), module.build_id,
-                                                         module.base, module.debug_address);
-  }
-
-  auto inserted_iter = modules_
-                           .emplace(std::piecewise_construct, std::forward_as_tuple(module.base),
-                                    std::forward_as_tuple(std::move(info)))
-                           .first;
-  return &inserted_iter->second;
+LoadedModuleSymbols* ProcessSymbols::SaveModuleInfo(const debug_ipc::Module& module,
+                                                    fxl::RefPtr<ModuleSymbols> symbols) {
+  ModuleInfo info{.name = module.name,
+                  .build_id = module.build_id,
+                  .base = module.base,
+                  .symbols = std::make_unique<LoadedModuleSymbols>(
+                      std::move(symbols), module.build_id, module.base, module.debug_address)};
+  return modules_.try_emplace(module.base, std::move(info)).first->second.symbols.get();
 }
 
 void ProcessSymbols::RetryLoadBuildID(const std::string& name, const std::string& build_id,
@@ -273,32 +259,29 @@ void ProcessSymbols::RetryLoadBuildID(const std::string& name, const std::string
     download_type = SystemSymbols::DownloadType::kBinary;
   }
 
+  std::vector<LoadedModuleSymbols*> loaded;
+  fxl::RefPtr<ModuleSymbols> module_symbols;
   for (auto& [base, mod] : modules_) {
-    if (mod.build_id != build_id) {
+    if (mod.build_id != build_id)
       continue;
+    if (!module_symbols) {
+      Err err = target_symbols_->system_symbols()->GetModule(name, build_id, false, &module_symbols,
+                                                             download_type);
+      if (!err.has_error() && !module_symbols)
+        err = Err("Symbols were downloaded but did not appear in index.");
+      if (err.has_error()) {
+        notifications_->OnSymbolLoadFailure(err);
+        return;
+      }
     }
-
-    fxl::RefPtr<ModuleSymbols> module_symbols;
-    Err err = target_symbols_->system_symbols()->GetModule(name, build_id, false, &module_symbols,
-                                                           download_type);
-
-    if (!err.has_error() && !module_symbols) {
-      err = Err("Symbols were downloaded but did not appear in index.");
-    }
-
-    if (err.has_error()) {
-      notifications_->OnSymbolLoadFailure(err);
-      return;
-    }
-
-    mod.symbols = std::make_unique<LoadedModuleSymbols>(std::move(module_symbols), build_id, base,
+    mod.symbols = std::make_unique<LoadedModuleSymbols>(module_symbols, build_id, base,
                                                         mod.symbols->debug_address());
-
-    // If we can have multiple modules with the same build ID in the process then this logic will
-    // be wrong. I don't see how that happens as of today, though.
+    loaded.push_back(mod.symbols.get());
+  }
+  if (!loaded.empty()) {
     DoRefreshTargetSymbols();
-    notifications_->DidLoadModuleSymbols(mod.symbols.get());
-    return;
+    for (auto* module : loaded)
+      notifications_->DidLoadModuleSymbols(module);
   }
 }
 

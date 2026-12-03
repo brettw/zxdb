@@ -73,6 +73,8 @@ class LogBackend {
                         std::string log) = 0;
 
   // Set the backend to |backend|. If |enable_syslog| is true, logs will also be sent to the syslog.
+  // Register and unregister on the backend's thread, before cleaning up its message loop.
+  // Without a loop, the caller must arrange synchronous access and lifetime.
   static void Set(LogBackend* backend, bool enable_syslog);
   static void Unset();
 

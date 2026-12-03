@@ -4,6 +4,7 @@
 
 #include "src/developer/debug/zxdb/symbols/system_symbols.h"
 
+#include <array>
 #include <filesystem>
 
 #include <gtest/gtest.h>
@@ -32,12 +33,16 @@ void ExpectDwarfFunction(const ModuleSymbols& module) {
   EXPECT_TRUE(locations.front().symbol().Get()->As<Function>());
 }
 
-void ExpectBinarySymbol(const ModuleSymbols& module) {
+size_t BinarySymbolCount(const ModuleSymbols& module) {
   // readelf -Ws shows binary_only in the stripped module only. objcopy adds it after the split.
   auto name = Identifier(IdentifierComponent(SpecialIdentifier::kElf, "binary_only"));
   auto locations =
       module.ResolveInputLocation(SymbolContext::ForRelativeAddresses(), InputLocation(name));
-  EXPECT_EQ(1u, locations.size());
+  return locations.size();
+}
+
+void ExpectBinarySymbol(const ModuleSymbols& module) {
+  EXPECT_EQ(1u, BinarySymbolCount(module));
   EXPECT_TRUE(module.HasBinary());
   EXPECT_GT(module.GetMappedLength(), 0u);
 }
@@ -149,6 +154,103 @@ TEST(SystemSymbols, MismatchedDebuglink) {
   other_process = nullptr;
   ASSERT_TRUE(system.GetModule("", kBuildId, false, &other_process).ok());
   EXPECT_EQ(module.get(), other_process.get());
+}
+
+TEST(SystemSymbols, BatchFindsDebugInfoBesideSecondMapping) {
+  files::ScopedTempDir dir;
+  fs::path stripped = fs::path(dir.path()) / "module.so";
+  fs::copy_file(FixtureDir() / "beside/module.so", stripped);
+  int downloads = 0;
+  SystemSymbols system([&](const auto&, auto) { ++downloads; });
+  system.set_enable_local_fallback(true);
+  std::array<SystemSymbols::ModuleRequest, 2> requests = {{
+      {stripped, kBuildId},
+      {FixtureDir() / "beside/module.so", kBuildId},
+  }};
+  auto results = system.GetModules(requests, false);
+  ASSERT_EQ(2u, results.size());
+  ASSERT_TRUE(results[0].ok());
+  ASSERT_TRUE(results[1].ok());
+  ASSERT_TRUE(results[0].value());
+  ASSERT_TRUE(results[1].value());
+  EXPECT_EQ(stripped, results[0].value()->GetStatus().symbol_file);
+  EXPECT_EQ(0u, results[0].value()->GetStatus().files_indexed);
+  EXPECT_EQ(1, downloads);
+  ExpectDwarfFunction(*results[1].value());
+  ExpectBinarySymbol(*results[0].value());
+}
+
+TEST(SystemSymbols, BatchRecoversFromStaleIndex) {
+  SystemSymbols batch(nullptr), serial(nullptr);
+  const auto missing = FixtureDir() / "missing";
+  for (auto* system : {&batch, &serial}) {
+    system->set_enable_local_fallback(true);
+    system->build_id_index().AddBuildIDMappingForTest(kBuildId, missing);
+  }
+  std::array<SystemSymbols::ModuleRequest, 3> requests = {{
+      {"", kBuildId},
+      {FixtureDir() / "beside/module.so", kBuildId},
+      {"", kBuildId},
+  }};
+  for (bool force_reload : {false, true}) {
+    auto results = batch.GetModules(requests, force_reload);
+    ASSERT_EQ(requests.size(), results.size());
+    std::array<fxl::RefPtr<ModuleSymbols>, 3> expected;
+    for (size_t i = 0; i < requests.size(); ++i) {
+      SCOPED_TRACE(i);
+      Err err = serial.GetModule(requests[i].name, kBuildId, force_reload, &expected[i]);
+      // Only the middle mapping has a local companion. The last can reuse it from the cache.
+      ASSERT_EQ(i == 0 || (force_reload && i == 2), err.has_error());
+      ASSERT_EQ(err.has_error(), results[i].has_error());
+      if (err.has_error()) {
+        EXPECT_EQ(err.msg(), results[i].err().msg());
+      } else {
+        ASSERT_TRUE(expected[i]);
+        ASSERT_TRUE(results[i].value());
+        EXPECT_EQ(expected[i]->GetStatus().symbol_file,
+                  results[i].value()->GetStatus().symbol_file);
+        ExpectDwarfFunction(*results[i].value());
+      }
+    }
+    if (!force_reload) {
+      EXPECT_EQ(expected[1], expected[2]);
+      EXPECT_EQ(results[1].value(), results[2].value());
+    }
+  }
+}
+
+TEST(SystemSymbols, BatchUsesStrippedFileAtEachPath) {
+  files::ScopedTempDir dir;
+  const fs::path marked = fs::path(dir.path()) / "marked.so";
+  fs::copy_file(FixtureDir() / "beside/module.so", marked);
+  const fs::path unmarked = FixtureDir() / "without-marker.so";
+  std::array<SystemSymbols::ModuleRequest, 4> requests = {{
+      {marked, kBuildId},
+      {marked, kBuildId},
+      {unmarked, kBuildId},
+      {marked, kBuildId},
+  }};
+  SystemSymbols batch(nullptr), serial(nullptr);
+  batch.set_enable_local_fallback(true);
+  serial.set_enable_local_fallback(true);
+  auto results = batch.GetModules(requests, false);
+  ASSERT_EQ(requests.size(), results.size());
+  std::vector<fxl::RefPtr<ModuleSymbols>> expected;
+  for (size_t i = 0; i < requests.size(); ++i) {
+    SCOPED_TRACE(i);
+    auto& module = expected.emplace_back();
+    ASSERT_TRUE(serial.GetModule(requests[i].name, kBuildId, false, &module).ok());
+    ASSERT_TRUE(module);
+    ASSERT_TRUE(results[i].ok());
+    const auto& actual = results[i].value();
+    ASSERT_TRUE(actual);
+    EXPECT_EQ(requests[i].name, module->GetStatus().symbol_file);
+    EXPECT_EQ(module->GetStatus().symbol_file, actual->GetStatus().symbol_file);
+    EXPECT_EQ(i == 2 ? 0u : 1u, BinarySymbolCount(*module));
+    EXPECT_EQ(BinarySymbolCount(*module), BinarySymbolCount(*actual));
+    for (size_t j = 0; j < i; ++j)
+      EXPECT_EQ(module == expected[j], actual == results[j].value());
+  }
 }
 
 TEST(SystemSymbols, RemoteSkipsModuleDirectory) {

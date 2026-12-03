@@ -1,9 +1,12 @@
+add_library(debug_message_loop STATIC message_loop.cc)
+target_link_libraries(debug_message_loop PUBLIC fpromise fbl PRIVATE syslog fxl files)
+
 add_library(debug_logging STATIC
   logging/debug.cc
   logging/file_line_function.cc
   logging/logging.cc
 )
-target_link_libraries(debug_logging PUBLIC fuchsia_headers PRIVATE syslog fxl files)
+target_link_libraries(debug_logging PUBLIC fuchsia_headers PRIVATE debug_message_loop syslog fxl files)
 
 # The Linux sources of the shared library.
 add_library(debug_shared STATIC
@@ -13,7 +16,6 @@ add_library(debug_shared STATIC
   buffered_bidi_pipe.cc
   buffered_fd.cc
   handle_info.cc
-  message_loop.cc
   platform.cc
   regex.cc
   register_info.cc

@@ -124,15 +124,8 @@ class ProcessSymbols {
   // Update the symbols in TargetSymbols to match the contents of modules_.
   void DoRefreshTargetSymbols();
 
-  // Creates the ModuleInfo structure, attempts to load the symbols, and updates the modules_ list
-  // for this process. *err will be filled with the success code of symbol loading (the function
-  // will save the ModuleInfo either way).
-  //
-  // This class issues no notifications, the caller needs to do that. Just because there's no error
-  // doesn't necessarily mean the symbols have been loaded, since some symbols might be expected to
-  // be not present.
-  ModuleInfo* SaveModuleInfo(const debug_ipc::Module& module, bool force_reload_symbols,
-                             Err* symbol_load_err);
+  LoadedModuleSymbols* SaveModuleInfo(const debug_ipc::Module& module,
+                                      fxl::RefPtr<ModuleSymbols> symbols);
 
   // Equality comparison for the two types of modules. This compares load address and build id.
   static bool RefersToSameModule(const debug_ipc::Module& a, const ModuleInfo& b);

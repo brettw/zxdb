@@ -18,9 +18,20 @@ For lookup behavior with incomplete DWARF or ELF symbols alone, see
 
 ### Parallel indexing
 
-`IndexModule()` indexes a module on the session's worker pool. `SystemSymbols`
-owns the pool. Its threads start on first use and stay until the session ends. A
-pass runs on the calling thread when its data is small. Otherwise, up to one
+`SystemSymbols` owns the session's worker pool. Its threads start on first use
+and stay until the session ends. For each batch of new process modules, the
+main thread checks the cache, finds symbol files, requests downloads, and
+constructs the modules. One task group loads and indexes the new modules.
+The main thread caches successful loads in request order. Before looking up a
+build ID with a pending load, it waits for the group and publishes the results
+so far. Later mappings can reuse cached DWARF, try a different file after a
+failure, or reuse ELF-only symbols when the binary path matches. A forced
+lookup clears the cache entry for each mapping. The main thread updates the
+target before it reports the loaded modules, errors, and batch completion.
+
+`IndexModule()` runs its own task groups on the same pool. Each waiting thread,
+including the main thread, can run tasks from its own group. A pass runs on
+the calling thread when its data is small. Otherwise, up to one
 worker for each available CPU, at most 16, take work items, largest first. The
 indexer runs two passes:
 
@@ -35,6 +46,11 @@ Each worker writes to its own partial index. The merge rules don't depend on
 order, so all thread counts give the same index. Small passes merge the
 workers' trees by kind. Large passes give each worker shards keyed by the first
 two names of a path, so the shards can merge in parallel.
+
+In local mode, `main.cc` forks the agent before the session or any pool thread
+exists. The child runs the agent without calling exec, so it must not inherit
+threads. Any later frontend fork, for example to restart the local agent, must
+also happen before the pool starts a thread, or the child must call exec.
 
 Workers read the same `DwarfBinary` concurrently. Unit contexts, DIE tables, and
 abbreviations are safe to share. See [Invariants](#invariants). In debug

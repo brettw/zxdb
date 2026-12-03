@@ -4,7 +4,9 @@
 
 #include "src/developer/debug/zxdb/symbols/process_symbols.h"
 
+#include <fstream>
 #include <optional>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -14,6 +16,7 @@
 #include "src/developer/debug/zxdb/symbols/system_symbols.h"
 #include "src/developer/debug/zxdb/symbols/target_symbols.h"
 #include "src/developer/debug/zxdb/symbols/test_symbol_module.h"
+#include "src/lib/files/scoped_temp_dir.h"
 
 namespace zxdb {
 
@@ -60,6 +63,30 @@ class NotificationsImpl : public ProcessSymbols::Notifications {
   std::vector<uint64_t> unloaded_;
 
   int err_count_ = 0;
+};
+
+class BatchNotifications : public ProcessSymbols::Notifications {
+ public:
+  void WillLoadModuleSymbols(int count) override { Record("start " + std::to_string(count)); }
+  void DidLoadAllModuleSymbols() override { Record("done"); }
+  void DidLoadModuleSymbols(LoadedModuleSymbols* module) override {
+    Record("load " + std::to_string(module->load_address()));
+    loaded.push_back(module->load_address());
+  }
+  void OnSymbolLoadFailure(const Err& err) override {
+    Record("error");
+    errors.push_back(err.msg());
+  }
+
+  void Record(std::string event) {
+    EXPECT_EQ(owner, std::this_thread::get_id());
+    events.push_back(std::move(event));
+  }
+
+  const std::thread::id owner = std::this_thread::get_id();
+  std::vector<std::string> events;
+  std::vector<uint64_t> loaded;
+  std::vector<std::string> errors;
 };
 
 }  // namespace
@@ -221,6 +248,97 @@ TEST(ProcessSymbols, SetModules_ForceReloadReleasesOldSymbolsFirst) {
   EXPECT_FALSE(*notifications.old_alive_at_load_start);
   EXPECT_FALSE(notifications.old_symbols);
   EXPECT_TRUE(notifications.HaveOneLoadFor(base, test_file_name));
+}
+
+TEST(ProcessSymbols, ParallelBatch) {
+  const std::string dir = TestSymbolModule::GetTestDataDir() + "fission/";
+  files::ScopedTempDir temp;
+  const std::string ids = temp.path() + "/ids.txt";
+  std::ofstream(ids) << "f1 " << dir << "fission\n";
+  const std::vector<debug_ipc::Module> modules = {
+      {.name = "split", .base = 300, .build_id = "f1"},
+      {.name = "checked", .base = 100, .build_id = TestSymbolModule::kCheckedInBuildId},
+      {.name = "split alias", .base = 200, .build_id = "f1"}};
+
+  SystemSymbols batch_system(nullptr), serial_system(nullptr);
+  for (auto* system : {&batch_system, &serial_system}) {
+    system->build_id_index().AddIdsTxt(ids, dir);
+    ASSERT_TRUE(system->build_id_index().AddOneFile(TestSymbolModule::GetCheckedInTestFileName()));
+  }
+  TargetSymbols batch_target(&batch_system), serial_target(&serial_system);
+  BatchNotifications batch_notes, serial_notes;
+  ProcessSymbols batch(&batch_notes, &batch_target), serial(&serial_notes, &serial_target);
+  std::vector<debug_ipc::Module> prefix;
+  for (const auto& module : modules) {
+    prefix.push_back(module);
+    serial.SetModules(prefix, false);
+  }
+
+  for (bool force_reload : {false, true}) {
+    batch_notes.events.clear();
+    batch_notes.loaded.clear();
+    batch.SetModules(modules, force_reload);
+    EXPECT_EQ((std::vector<std::string>{"start 3", "load 300", "load 100", "load 200", "done"}),
+              batch_notes.events);
+    EXPECT_EQ(serial_notes.loaded, batch_notes.loaded);
+    const auto actual = batch.GetStatus();
+    const auto expected = serial.GetStatus();
+    ASSERT_EQ(3u, actual.size());
+    ASSERT_EQ(expected.size(), actual.size());
+    for (size_t i = 0; i < actual.size(); ++i) {
+      const auto& a = actual[i];
+      const auto& e = expected[i];
+      ASSERT_TRUE(a.symbols_loaded);
+      EXPECT_GT(a.functions_indexed, 0u);
+      EXPECT_TRUE(a.load_problems.messages.empty());
+      EXPECT_EQ(
+          std::tie(e.name, e.base, e.build_id, e.symbol_file, e.functions_indexed, e.files_indexed,
+                   e.symbols_loaded, e.load_problems.messages, e.load_problems.omitted),
+          std::tie(a.name, a.base, a.build_id, a.symbol_file, a.functions_indexed, a.files_indexed,
+                   a.symbols_loaded, a.load_problems.messages, a.load_problems.omitted));
+    }
+    // A forced lookup drops the cache entry even for the second mapping of the same file.
+    EXPECT_EQ(!force_reload,
+              actual[1].symbols->module_symbols() == actual[2].symbols->module_symbols());
+  }
+}
+
+TEST(ProcessSymbols, ParallelBatchWithMissingAndFailedLoads) {
+  BatchNotifications notes;
+  SystemSymbols system([&](const std::string& id, DebugSymbolFileType type) {
+    EXPECT_EQ(DebugSymbolFileType::kDebugInfo, type);
+    notes.Record("download " + id);
+  });
+  const auto file = TestSymbolModule::GetCheckedInTestFileName();
+  system.build_id_index().AddBuildIDMappingForTest("bad", file + ".absent");
+  system.build_id_index().AddBuildIDMappingForTest("good", file);
+  TargetSymbols target(&system);
+  ProcessSymbols process(&notes, &target);
+  process.SetModules({{.base = 1, .build_id = "bad"},
+                      {.base = 2, .build_id = "missing"},
+                      {.base = 3, .build_id = "good"},
+                      {.base = 4, .build_id = "missing"}},
+                     false);
+  EXPECT_EQ((std::vector<std::string>{"start 4", "download missing", "download missing", "load 3",
+                                      "error", "done"}),
+            notes.events);
+  ASSERT_EQ(1u, notes.errors.size());
+  EXPECT_NE(std::string::npos, notes.errors.front().find(file + ".absent"));
+  auto status = process.GetStatus();
+  ASSERT_EQ(4u, status.size());
+  EXPECT_FALSE(status[0].symbols_loaded);
+  EXPECT_FALSE(status[1].symbols_loaded);
+  EXPECT_TRUE(status[2].symbols_loaded);
+  EXPECT_FALSE(status[3].symbols_loaded);
+
+  notes.events.clear();
+  system.build_id_index().AddBuildIDMappingForTest("missing", file);
+  process.RetryLoadBuildID("", "missing", DebugSymbolFileType::kDebugInfo);
+  EXPECT_EQ((std::vector<std::string>{"load 2", "load 4"}), notes.events);
+  status = process.GetStatus();
+  ASSERT_TRUE(status[1].symbols_loaded);
+  ASSERT_TRUE(status[3].symbols_loaded);
+  EXPECT_EQ(status[1].symbols->module_symbols(), status[3].symbols->module_symbols());
 }
 
 TEST(ProcessSymbols, ModuleLength) {

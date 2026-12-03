@@ -112,7 +112,9 @@ Callers and implementations must preserve these invariants:
   `Breakpoint`, `Download`, `Component`, and `SettingStore`. It updates active
   selections, evaluates display expressions on thread stop, and switches between
   `Embedded` and `EmbeddedInteractive` console modes.
-- The console prints one notice per module that loads with symbol problems.
+- While the session pool loads new modules in parallel, the main thread waits.
+  In shell mode, a printer thread displays progress until the batch completes.
+  The console prints one notice per module that loads with symbol problems.
   The notice gives the `process N sym-stat` command for the affected process.
 - `RunCommandSequence` reads script files from disk and dispatches commands on
   `Console` in order until completion or the first error.

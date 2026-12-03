@@ -7,9 +7,11 @@
 
 #include <map>
 #include <memory>
+#include <span>
+#include <vector>
 
 #include "lib/fit/function.h"
-#include "src/developer/debug/zxdb/common/err.h"
+#include "src/developer/debug/zxdb/common/err_or.h"
 #include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/build_id_index.h"
 #include "src/developer/debug/zxdb/symbols/debug_symbol_file_type.h"
@@ -67,7 +69,22 @@ class SystemSymbols {
   Err GetModule(const std::string& name, const std::string& build_id, bool force_reload_symbols,
                 fxl::RefPtr<ModuleSymbols>* module, DownloadType download_type = kSymbols);
 
+  struct ModuleRequest {
+    std::string name;
+    std::string build_id;
+  };
+
+  // Loads distinct modules on the session pool. Results correspond to requests in input order.
+  using ModuleResult = ErrOr<fxl::RefPtr<ModuleSymbols>>;
+  std::vector<ModuleResult> GetModules(std::span<const ModuleRequest> requests,
+                                       bool force_reload_symbols,
+                                       DownloadType download_type = kSymbols);
+
  private:
+  struct PreparedModule;
+  PreparedModule PrepareModule(const ModuleRequest& request, bool force_reload_symbols,
+                               DownloadType download_type);
+
   struct CachedModule {
     ModuleSymbols* symbols;
     // For ELF-only fallbacks, check for DWARF before reusing this module's program tables.
