@@ -19,9 +19,10 @@ For lookup behavior with incomplete DWARF or ELF symbols alone, see
 ### Parallel indexing
 
 `IndexModule()` indexes a module on the session's worker pool. `SystemSymbols`
-owns the pool. Its threads start on first use and stay until the session
-ends. A pass runs on the calling thread when its data is small. Otherwise, up
-to eight workers take work items, largest first. The indexer runs two passes:
+owns the pool. Its threads start on first use and stay until the session ends. A
+pass runs on the calling thread when its data is small. Otherwise, up to one
+worker for each available CPU, at most 16, take work items, largest first. The
+indexer runs two passes:
 
 1. The main pass indexes the units of the main binary. A worker also scans the
    line table of each unit that it indexes.
@@ -40,10 +41,12 @@ abbreviations are safe to share. See [Invariants](#invariants). In debug
 builds, an indexing scope makes sure that nothing uses the owner-only caches,
 `SetSkeletonUnit()`, or `ClearDwarfCaches()` while workers run.
 
-The eight-worker cap comes from measurements on an eight-CPU machine. Rejected
-designs: one shared tree with locks (most names are under `std`, so workers
-contend for it), flat records sorted at the end as LLDB does (the sort costs
-more than the merge), and merging in unit order (the merge becomes serial).
+The 16-worker cap is where the extra merge work and memory of one more worker
+are expected to cancel its gain. The estimate comes from measurements with up to
+four fast cores. Rejected designs: one shared tree with locks (most names are
+under `std`, so workers contend for it), flat records sorted at the end as LLDB
+does (the sort costs more than the merge), and merging in unit order (the merge
+becomes serial).
 
 ## Interface
 

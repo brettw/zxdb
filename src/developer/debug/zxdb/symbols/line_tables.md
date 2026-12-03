@@ -154,7 +154,7 @@ Key decisions:
   the caller merges the slots in unit order, normal units before split units.
 - **Scheduling.** The caller adds the unit sizes and the sizes of
   `.debug_line` and `.debug_line.dwo` in the main binary. Below 64 KiB the
-  scan runs inline. Larger modules can use up to eight workers, limited by
+  scan runs inline. Larger modules can use up to 16 workers, limited by
   the pool and unit count. Workers take the largest remaining unit by DIE bytes.
 - **String forms that need the unit.** For `DW_FORM_strx` and similar forms,
   the worker gets the string offsets base, entry size, and immutable string

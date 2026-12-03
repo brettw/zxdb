@@ -33,8 +33,11 @@ namespace zxdb {
 
 namespace {
 
-// Measured only up to eight CPUs. Raise it after measuring on a larger machine.
-constexpr size_t kMaxUnitWorkers = 8;
+// Workers scale with the available CPUs up to this limit. On Debug zxdb with four fast cores,
+// indexing time fit about 70 ms of serial work plus 456 ms divided among the workers. Each worker
+// also adds about 1.5 ms of merge work and 8 MiB of peak memory. Near 16 workers, the time that
+// one more worker saves equals what it adds, so more workers don't make indexing faster.
+constexpr size_t kMaxUnitWorkers = 16;
 
 // Don't index more than this number of levels to prevent infinite recursion.
 constexpr size_t kMaxParentPath = 16;

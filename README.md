@@ -146,7 +146,7 @@ until a symbol's display name is requested, so that cost is outside the loading
 measurement. The benchmark also excludes module teardown and later symbol queries.
 
 The same CMake option enables `zxdb_symbol_benchmark [--threads N] [binary]`.
-Main-binary indexing uses up to eight unit workers within the available CPU count.
+Indexing uses one unit worker for each available CPU, up to 16.
 The optional limit can reduce that number.
 The benchmark times symbol loading, `IndexModule()`, and factory decoding
 of every function and inline DIE, including those in separate DWOs. Indexing
