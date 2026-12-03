@@ -8,6 +8,7 @@
 #include <iosfwd>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -31,6 +32,8 @@ struct IndexOptions {
   // Index units on the calling thread below 64 KiB of combined unit and line table data.
   uint64_t min_parallel_bytes = 64 * 1024;
   bool force_slow_path = false;
+  // Tests can exercise different shard layouts on small fixtures.
+  uint32_t shard_count_for_testing = 0;
 };
 
 class Index {
@@ -104,6 +107,9 @@ class Index {
   void IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool force_slow_path = false);
 
  private:
+  void IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool force_slow_path,
+                        std::span<IndexNode> roots);
+
   // Populates the file_name_index_ given a now-unchanging files_ map.
   void IndexFileNames();
 

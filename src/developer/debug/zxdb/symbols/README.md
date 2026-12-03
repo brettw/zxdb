@@ -327,9 +327,13 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
 - `SystemSymbols` owns the session's indexing pool. `Index::CreateIndex()`
   runs inline below 64 KiB of combined unit and line table data. Otherwise,
   up to eight workers claim units largest first. Each worker indexes a unit's
-  DIEs into its private tree and scans the unit's line table. After the workers
-  join, the caller merges the file results in unit order (normal units, then
-  split units in the main binary). The partial trees merge in pairwise rounds.
+  DIEs into private shards and scans the unit's line table. The first two
+  path components (kind and name) select the shard. A top-level entry uses
+  its sole component. After the workers finish, the caller merges file
+  results in unit order (normal units, then split units in the main binary).
+  Each shard merges its worker trees. The join transfers the resulting
+  subtrees into the sorted index, with one writer per destination map.
+  A single worker indexes directly into the result.
 - `ElfSymbolRecord::GetUnmangledName()` demangles and caches the name on demand.
   Loading a module builds the raw ELF name and address indices. The first
   function-name lookup or completion indexes the source spellings of defined

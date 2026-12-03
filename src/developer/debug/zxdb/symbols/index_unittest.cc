@@ -91,20 +91,36 @@ struct CrossUnitFunctions {
 };
 
 // Use a fresh pool for each limit so a small fixture can't pass by taking the inline path.
-std::string CheckWorkerCounts(DwarfBinary& binary, const std::string& build_dir = {}) {
+std::string CheckParallelIndexes(DwarfBinary& binary, const std::string& build_dir = {}) {
   std::string expected;
   auto diagnostics = binary.CollectLoadDiagnostics();
-  for (size_t workers : {1, 2, 8}) {
-    SCOPED_TRACE(workers);
-    WorkerPool pool(8);
-    auto indexed = IndexModule(pool, {}, binary, build_dir, ParseQualifiedFunctionName,
-                               {.max_workers = workers, .min_parallel_bytes = 0});
-    auto dump = DumpIndex(*indexed.index);
-    if (workers == 1)
-      expected = dump;
-    else {
-      EXPECT_GT(pool.thread_count_for_testing(), 0u);
-      EXPECT_EQ(expected, dump);
+  // One worker ignores the shard count. A shard count of 0 selects the production layout for the
+  // worker count, which a fixture with fewer units than workers lowers. The others force one shard
+  // and an odd count.
+  struct Layout {
+    size_t workers;
+    uint32_t shards;
+  };
+  for (bool slow : {false, true}) {
+    SCOPED_TRACE(slow);
+    for (Layout layout : {Layout{1, 0}, Layout{2, 0}, Layout{8, 0}, Layout{8, 1}, Layout{8, 7}}) {
+      SCOPED_TRACE(testing::Message()
+                   << layout.workers << " workers, " << layout.shards << " shards");
+      WorkerPool pool(8);
+      auto indexed = IndexModule(pool, {}, binary, build_dir, ParseQualifiedFunctionName,
+                                 {.max_workers = layout.workers,
+                                  .min_parallel_bytes = 0,
+                                  .force_slow_path = slow,
+                                  .shard_count_for_testing = layout.shards});
+      auto dump = DumpIndex(*indexed.index);
+      if (expected.empty())
+        expected = dump;
+      else
+        EXPECT_EQ(expected, dump);
+      if (layout.workers == 1)
+        EXPECT_EQ(pool.thread_count_for_testing(), 0u);
+      else
+        EXPECT_GT(pool.thread_count_for_testing(), 0u);
     }
   }
   return expected;
@@ -147,7 +163,7 @@ main def -1 offset 0x3e
 TEST(Index, ParallelCrossUnitMainFunctions) {
   CrossUnitFunctions fixture(false, 8);
   DwarfBinary binary(fixture.sections());
-  auto dump = CheckWorkerCounts(binary);
+  auto dump = CheckParallelIndexes(binary);
   // Each definition references the declaration of Io::f and sets DW_AT_main_subprogram.
   // The first definition follows its CU header and root at offset 0x23.
   EXPECT_NE(dump.find("  function \"f\" def -1 offset 0x23"), std::string::npos);
@@ -178,7 +194,94 @@ TEST(Index, ParallelRecoveredFunctionNames) {
     writer.EndUnit(cu);
   }
   DwarfBinary binary(DwarfSections{.info = info, .abbrev = abbrev});
-  EXPECT_EQ(expected.str(), CheckWorkerCounts(binary));
+  EXPECT_EQ(expected.str(), CheckParallelIndexes(binary));
+}
+
+TEST(Index, ParallelNestedScopes) {
+  constexpr AbbrevTable::AttributeSpec named[] = {
+      {static_cast<uint64_t>(DwarfAttr::kName), static_cast<uint64_t>(DwarfForm::kString)}};
+  constexpr AbbrevTable::AttributeSpec decl[] = {named[0],
+                                                 {static_cast<uint64_t>(DwarfAttr::kDeclaration),
+                                                  static_cast<uint64_t>(DwarfForm::kFlagPresent)}};
+  constexpr AbbrevTable::AttributeSpec function[] = {
+      named[0],
+      {static_cast<uint64_t>(DwarfAttr::kLowPc), static_cast<uint64_t>(DwarfForm::kAddr)}};
+  constexpr AbbrevTable::AttributeSpec definition[] = {
+      {static_cast<uint64_t>(DwarfAttr::kSpecification),
+       static_cast<uint64_t>(DwarfForm::kRefAddr)},
+      function[1]};
+  std::vector<uint8_t> abbrev, info;
+  DwarfSectionBuilder table(abbrev, Endian::kLittle);
+  table.AbbrevDeclaration(1, static_cast<uint64_t>(DwarfTag::kCompileUnit), true);
+  table.AbbrevDeclaration(2, static_cast<uint64_t>(DwarfTag::kClassType), true, named);
+  table.AbbrevDeclaration(3, static_cast<uint64_t>(DwarfTag::kClassType), false, decl);
+  table.AbbrevDeclaration(4, static_cast<uint64_t>(DwarfTag::kSubprogram), false, function);
+  table.AbbrevDeclaration(5, static_cast<uint64_t>(DwarfTag::kNamespace), true);
+  table.AbbrevDeclaration(6, static_cast<uint64_t>(DwarfTag::kSubprogram), false, decl);
+  table.AbbrevDeclaration(7, static_cast<uint64_t>(DwarfTag::kSubprogram), false, definition);
+  table.EndAbbrevTable();
+
+  // Capture the encoded offsets. The first CU declares Outer. Each subsequent CU defines it
+  // with two nested classes and a method. The earliest definition wins for each type.
+  std::ostringstream nested, methods, top, hidden;
+  auto ref = [&] {
+    std::ostringstream out;
+    out << " def -1 offset 0x" << std::hex << info.size();
+    return out.str();
+  };
+  DwarfSectionBuilder writer(info, Endian::kLittle);
+  auto write_function = [&](const char* name) {
+    writer.Uleb(4);
+    writer.CString(name);
+    writer.Address(0x1000, 8);
+  };
+  size_t method_decl;
+  for (int i = 0; i < 8; ++i) {
+    auto cu = writer.BeginUnit({});
+    writer.Uleb(1);
+    if (i == 1)
+      nested << "type \"Outer\"" << ref() << '\n';
+    writer.Uleb(i == 0 ? 3 : 2);
+    writer.CString("Outer");
+    if (i > 0) {
+      if (i == 1)
+        nested << "  type \"Inner\"" << ref() << '\n';
+      writer.Uleb(2);
+      writer.CString("Inner");
+      if (i == 1)
+        nested << "    type \"Leaf\" decl -1 offset 0x" << std::hex << info.size() << '\n';
+      writer.Uleb(3);
+      writer.CString("Leaf");
+      writer.Uleb(0);
+      if (i == 1) {
+        method_decl = info.size();
+        writer.Uleb(6);
+        writer.CString("method");
+      }
+      methods << ref();
+      write_function("method");
+      writer.Uleb(0);
+    }
+    if (i == 7) {
+      // The slow insertion through this cross-unit declaration must meet the fast insertions.
+      methods << ref();
+      writer.Uleb(7);
+      writer.Offset(method_decl, 4);
+      writer.Address(0x2000, 8);
+    }
+    top << ref();
+    write_function("Outer");
+    writer.Uleb(5);
+    hidden << ref();
+    write_function("hidden");
+    writer.Uleb(0);
+    writer.Uleb(0);
+    writer.EndUnit(cu);
+  }
+  DwarfBinary binary(DwarfSections{.info = info, .abbrev = abbrev});
+  EXPECT_EQ("namespace \"\"\n  function \"hidden\"" + hidden.str() + "\n" + nested.str() +
+                "  function \"method\"" + methods.str() + "\nfunction \"Outer\"" + top.str() + "\n",
+            CheckParallelIndexes(binary));
 }
 
 TEST(Index, ParallelTypeUnits) {
@@ -189,7 +292,7 @@ TEST(Index, ParallelTypeUnits) {
       GTEST_SKIP() << "The GCC type unit fixture is unavailable.";
     TestSymbolModule setup(file, "");
     ASSERT_TRUE(setup.Init("", false).ok());
-    auto dump = CheckWorkerCounts(*setup.symbols()->binary());
+    auto dump = CheckParallelIndexes(*setup.symbols()->binary());
     // readelf -wi puts TypeUnitOuter's structure DIE at 0x25 in .debug_types (DWARF 4)
     // and 0x26 in .debug_info (DWARF 5).
     std::string ref = version == 4 ? "0x25 (.debug_types)" : "0x26";
@@ -201,7 +304,7 @@ TEST(Index, ParallelSkeletonUnits) {
   std::string dir = TestSymbolModule::GetTestDataDir() + "fission/";
   TestSymbolModule setup(dir + "fission", "");
   ASSERT_TRUE(setup.Init(dir, false).ok());
-  auto dump = CheckWorkerCounts(*setup.symbols()->binary(), dir);
+  auto dump = CheckParallelIndexes(*setup.symbols()->binary(), dir);
   // The skeletons encode other.dwo before main.dwo in .debug_info.
   auto other = dump.find("\"other.dwo\"\n");
   auto main = dump.find("\"main.dwo\"\n");

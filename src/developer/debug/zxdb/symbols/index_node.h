@@ -82,7 +82,7 @@ class IndexNode {
     DwarfDieRef die_ref_;
   };
 
-  explicit IndexNode(Kind kind) : kind_(kind) {}
+  explicit IndexNode(Kind kind = Kind::kRoot) : kind_(kind) {}
   ~IndexNode() = default;
 
   Kind kind() const { return kind_; }

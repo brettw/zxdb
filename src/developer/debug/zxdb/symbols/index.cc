@@ -5,10 +5,14 @@
 #include "src/developer/debug/zxdb/symbols/index.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <queue>
 #include <string_view>
+#include <utility>
 #include <variant>
 
 #include "src/developer/debug/shared/string_util.h"
@@ -31,6 +35,24 @@ namespace {
 
 // Don't index more than this number of levels to prevent infinite recursion.
 constexpr size_t kMaxParentPath = 16;
+
+struct PathComponent {
+  std::string_view name;
+  IndexNode::Kind kind;
+
+  size_t Hash(size_t seed = 0) const {
+    return seed ^ (std::hash<std::string_view>{}(name) + static_cast<size_t>(kind) +
+                   0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
+  }
+};
+
+// Both insertion paths collect the components from the leaf up to the root.
+IndexNode* ShardRoot(std::span<IndexNode> roots, size_t depth, auto component) {
+  size_t hash = component(depth - 1).Hash();
+  if (depth > 1)
+    hash = component(depth - 2).Hash(hash);
+  return &roots[hash % roots.size()];
+}
 
 // Stores a name with a SymbolRef for later indexing.
 class NamedSymbolRef : public IndexNode::SymbolRef {
@@ -83,6 +105,7 @@ class NamedSymbolRef : public IndexNode::SymbolRef {
   // bypass lookup for the common case of things that are all in the same scope.
   IndexNode* index_node() const { return index_node_; }
   void set_index_node(IndexNode* n) { index_node_ = n; }
+  PathComponent component() const { return {name(), kind()}; }
 
   // Sometimes we need to know whether an abstract origin is present for parent computations.
   //
@@ -200,7 +223,7 @@ class UnitIndexer {
   // items to the given index node root. The Scan pass will additionally add any entrypoint
   // functions it finds to the main_functions vector.
   void Scan(std::vector<IndexNode::SymbolRef>* main_functions, FunctionNameIndex* names);
-  void Index(IndexNode* root);
+  void Index(std::span<IndexNode> roots);
 
  private:
   // Returns kNone for non-indexable items.
@@ -223,7 +246,7 @@ class UnitIndexer {
 
   // Adds the entry at the given index. If the entry is not in the current compilation unit, this
   // will fall back to the slow path: AddStandaloneEntryToIndex().
-  void AddEntryToIndex(uint32_t index_me, IndexNode* root);
+  void AddEntryToIndex(uint32_t index_me, std::span<IndexNode> roots);
 
   // Slow path for adding an entry.
   //
@@ -234,7 +257,7 @@ class UnitIndexer {
   // This is used for the uncommon case of cross-unit references, where the declaration might be
   // in a different unit from the implementation. This means that the scanner's parent tree
   // doesn't cover the object we want. Walk the parent chain directly in that unit.
-  void AddStandaloneEntryToIndex(uint32_t index_me, IndexNode* root);
+  void AddStandaloneEntryToIndex(uint32_t index_me, std::span<IndexNode> roots);
 
   const DwarfUnit& unit_;
   int32_t dwo_index_ = IndexNode::SymbolRef::kMainBinary;
@@ -387,18 +410,18 @@ void UnitIndexer::IndexFunctionNames(FunctionNameIndex& names, const DwarfDie& d
     names.AddLinkageName(linkage, ref, ref.name());
 }
 
-void UnitIndexer::Index(IndexNode* root) {
+void UnitIndexer::Index(std::span<IndexNode> roots) {
   if (force_slow_path_) {
     // Index everything with the slow path for testing purposes.
     for (uint32_t i = 0; i < indexable_.size(); i++) {
       if (indexable_[i].should_index())
-        AddStandaloneEntryToIndex(i, root);
+        AddStandaloneEntryToIndex(i, roots);
     }
   } else {
     // Normal fast-path. This is about 6x faster than the slow path for large programs.
     for (uint32_t i = 0; i < indexable_.size(); i++) {
       if (indexable_[i].should_index())
-        AddEntryToIndex(i, root);
+        AddEntryToIndex(i, roots);
     }
   }
 }
@@ -459,7 +482,7 @@ const char* UnitIndexer::GetDieName(uint32_t index) {
 }
 
 // NOTE: Changes in this function may require updates in the slow path: AddStandaloneEntryToIndex().
-void UnitIndexer::AddEntryToIndex(uint32_t index_me, IndexNode* root) {
+void UnitIndexer::AddEntryToIndex(uint32_t index_me, std::span<IndexNode> roots) {
   // The path to index always ends with the last thing being indexed (the path_ is in reverse).
   path_.clear();
   path_.push_back(&indexable_[index_me]);
@@ -468,7 +491,7 @@ void UnitIndexer::AddEntryToIndex(uint32_t index_me, IndexNode* root) {
   if (const auto& declaration = indexable_[index_me].declaration()) {
     // The declaration supplies the name. Most declarations belong to the current unit.
     if (declaration.unit != unit_.GetUnitIndex()) {
-      AddStandaloneEntryToIndex(index_me, root);
+      AddStandaloneEntryToIndex(index_me, roots);
       return;
     }
     cur = declaration.index;
@@ -501,7 +524,7 @@ void UnitIndexer::AddEntryToIndex(uint32_t index_me, IndexNode* root) {
     auto origin_index = unit_.GetIndexForDie(origin);
     if (!origin_index) {
       // The slow path handles an absent origin or an origin in another unit.
-      AddStandaloneEntryToIndex(index_me, root);
+      AddStandaloneEntryToIndex(index_me, roots);
       return;
     }
     cur = *origin_index;
@@ -513,42 +536,43 @@ void UnitIndexer::AddEntryToIndex(uint32_t index_me, IndexNode* root) {
 
   // Start indexing from here. We may find a cached one that will prevent us from having to
   // go to the root.
-  IndexNode* index_from = root;
+  IndexNode* index_from = roots.data();
 
   // Collect the path from the current item (path_[0]) to its ultimate parent (path_.back()).
   while (cur != DwarfDieScanner::kNoParent && indexable_[cur].should_index()) {
     if (path_.size() > kMaxParentPath)
       return;  // Too many components, consider this item corrupt and don't index.
 
-    if (indexable_[cur].index_node()) {
-      // Already indexed this node (for example, this is a namespace that was already referenced).
-      // so we can start inserting the path from this node.
-      index_from = indexable_[cur].index_node();
+    if (auto* cached = indexable_[cur].index_node()) {
+      index_from = cached;
+      if (cached == roots.data())
+        path_.push_back(&indexable_[cur]);
       break;
     }
     path_.push_back(&indexable_[cur]);
     cur = scanner_.GetParentIndex(cur);
   }
 
-  // Add the path to the index (walk in reverse to start from the root).
-  for (int path_i = static_cast<int>(path_.size()) - 1; path_i >= 0; path_i--) {
-    NamedSymbolRef* named_ref = path_[path_i];
-
-    // Only save the DIE reference for the thing we're attempting to index (the leaf node at
-    // path_[0]). Intermediate things like the namespaces and classes along the path don't need DIE
-    // references unless Scan() independently decided those need indexing (should_index()). Not only
-    // is adding these DIEs unnecessary, it can create unnamed type entries for things like
-    // anonymous enums which we don't want.
-    if (path_i == 0)
-      index_from = index_from->AddChild(named_ref->kind(), named_ref->name(), *named_ref);
-    else
-      index_from = index_from->AddChild(named_ref->kind(), named_ref->name());
-    named_ref->set_index_node(index_from);
+  if (roots.size() > 1 && index_from == roots.data()) {
+    index_from = ShardRoot(roots, path_.size(), [&](size_t i) { return path_[i]->component(); });
+    // A top-level scope can live in several shards. Cache a root marker so its children can
+    // recover the resolved prefix even when its declaration gave it a different lexical parent.
+    auto* first = path_.back();
+    first->set_index_node(roots.data());
+    index_from = index_from->AddChild(first->kind(), first->name());
+    path_.pop_back();
   }
+
+  for (auto* part : Reversed(path_)) {
+    index_from = index_from->AddChild(part->kind(), part->name());
+    part->set_index_node(index_from);
+  }
+  // Only the entry itself contributes a reference. Intermediate scopes may be anonymous.
+  index_from->AddDie(indexable_[index_me]);
 }
 
 // NOTE: Changes in this function may require updates in the fast path: AddEntryToIndex().
-void UnitIndexer::AddStandaloneEntryToIndex(uint32_t index_me, IndexNode* index_root) {
+void UnitIndexer::AddStandaloneEntryToIndex(uint32_t index_me, std::span<IndexNode> roots) {
   // The declaration and its parent DIEs can belong to another unit.
 
   // Thing to add to the index.
@@ -588,20 +612,9 @@ void UnitIndexer::AddStandaloneEntryToIndex(uint32_t index_me, IndexNode* index_
   if (DwarfDie origin = die.abstract_origin())
     die = std::move(origin);
 
-  // Stores the reverse path to the node we're inserting. This includes all scopes like namespaces
-  // and classes in reverse order, but does not include the thing we're inserting itself.
-  // So when insertng std::vector::vector this will be { "vector" (type), "std" (namespace) }.
-  struct NameKind {
-    NameKind(std::string_view n, IndexNode::Kind k) : name(n), kind(k) {}
-
-    std::string_view name;
-    IndexNode::Kind kind = IndexNode::Kind::kNone;
-  };
-  std::vector<NameKind> path;
-
-  // Walk the path upward saving the path. Don't include the leaf DIE.
+  std::vector<PathComponent> parents;
   while ((die = die.parent())) {
-    if (path.size() > kMaxParentPath)
+    if (parents.size() > kMaxParentPath)
       return;  // Too deep nesting, give up.
 
     auto kind = GetKindForDie(die);
@@ -609,16 +622,125 @@ void UnitIndexer::AddStandaloneEntryToIndex(uint32_t index_me, IndexNode* index_
       break;  // Hit the top of what we want to index (like the unit).
 
     const char* n = die.short_name();
-    path.emplace_back(n ? n : "", kind);
+    parents.emplace_back(n ? n : "", kind);
   }
 
-  // Insert the containing elements (in reverse order to start from the top level and work inwards).
-  IndexNode* cur_index = index_root;
-  for (const auto& name_kind : Reversed(path))
-    cur_index = cur_index->AddChild(name_kind.kind, name_kind.name);
+  IndexNode* node = roots.data();
+  if (roots.size() > 1)
+    node = ShardRoot(roots, parents.size() + 1,
+                     [&](size_t i) { return i == 0 ? named_ref.component() : parents[i - 1]; });
+  for (const auto& part : Reversed(parents))
+    node = node->AddChild(part.kind, part.name);
+  node->AddChild(named_ref.kind(), named_ref.name(), named_ref);
+}
 
-  // Add the leaf item (holding the DIE reference) to the index.
-  cur_index->AddChild(named_ref.kind(), named_ref.name(), named_ref);
+// Bound both phases of the combine by the unit worker limit, including work on the caller.
+void RunJobs(WorkerPool& pool, size_t workers, size_t count, auto job) {
+  std::atomic<size_t> next = 0;
+  auto run = [&] {
+    for (;;) {
+      size_t i = next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= count)
+        return;
+      job(i);
+    }
+  };
+  WorkerPool::TaskGroup group(pool);
+  for (size_t i = 1; i < std::min(workers, count); ++i)
+    group.PostTask(run);
+  run();
+}
+
+using Map = IndexNode::Map;
+using Kind = IndexNode::Kind;
+constexpr size_t kKinds = static_cast<size_t>(Kind::kEndPhysical);
+
+// Each input has disjoint keys. One task streams them into the destination with ordered hints.
+struct MapJoin {
+  Map& dest;
+  std::vector<Map> inputs;
+  size_t keys = 0;
+
+  void Take(Map& source) {
+    keys += source.size();
+    inputs.emplace_back().swap(source);
+  }
+
+  void Run() {
+    if (inputs.size() == 1) {
+      dest.swap(inputs.front());
+      return;
+    }
+    auto later = [](Map* a, Map* b) { return a->begin()->first > b->begin()->first; };
+    std::priority_queue<Map*, std::vector<Map*>, decltype(later)> queue(later);
+    for (auto& input : inputs)
+      queue.push(&input);
+    while (!queue.empty()) {
+      Map* source = queue.top();
+      queue.pop();
+      auto node = source->extract(source->begin());
+      dest.insert(dest.end(), std::move(node));
+      FX_DCHECK(!node);
+      if (!source->empty())
+        queue.push(source);
+    }
+  }
+};
+
+void JoinShards(WorkerPool& pool, size_t workers, std::span<IndexNode> shards, IndexNode& root) {
+  if (shards.size() == 1) {
+    root.MergeFrom(shards.front());
+    return;
+  }
+  std::map<Map*, MapJoin> joins;
+  auto collect = [&](Map& dest, Map& source) {
+    auto& job = joins.try_emplace(&dest, dest).first->second;
+    if (!dest.empty())
+      job.Take(dest);
+    job.Take(source);
+  };
+
+  // A top-level name's own shard holds all its references. Other shards can contain that
+  // name only as a parent. Gather their child maps at the canonical node and erase the copies.
+  // Each child key belongs to just one shard because its first two typed components are fixed.
+  for (auto& shard : shards) {
+    for (size_t k = 0; k < kKinds; ++k) {
+      auto kind = static_cast<Kind>(k);
+      auto& map = shard.MapForKind(kind);
+      for (auto it = map.begin(); it != map.end();) {
+        auto entry = it++;
+        auto& [name, node] = *entry;
+        if (!node.dies().empty())
+          continue;
+        auto& owner = shards[PathComponent{name, kind}.Hash() % shards.size()];
+        if (&owner == &shard)
+          continue;
+        auto* parent = owner.AddChild(kind, name);
+        for (size_t c = 0; c < kKinds; ++c) {
+          auto child_kind = static_cast<Kind>(c);
+          if (!std::as_const(node).MapForKind(child_kind).empty())
+            collect(parent->MapForKind(child_kind), node.MapForKind(child_kind));
+        }
+        map.erase(entry);
+      }
+    }
+  }
+
+  // The root keys are now disjoint too. Moving a root map node keeps its separately allocated
+  // child maps alive, so jobs can fill those maps while other jobs move their parents.
+  for (size_t k = 0; k < kKinds; ++k) {
+    auto kind = static_cast<Kind>(k);
+    for (auto& shard : shards) {
+      auto& source = shard.MapForKind(kind);
+      if (!source.empty())
+        collect(root.MapForKind(kind), source);
+    }
+  }
+  std::vector<MapJoin*> jobs;
+  for (auto& [dest, job] : joins)
+    jobs.push_back(&job);
+  std::ranges::sort(jobs, std::greater{}, &MapJoin::keys);
+  RunJobs(pool, workers, jobs.size(), [&](size_t i) { jobs[i]->Run(); });
 }
 
 void RecursiveFindExact(const IndexNode* node, const Identifier& input, size_t input_index,
@@ -664,29 +786,39 @@ void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index
   }
   std::ranges::sort(units, std::greater{}, &WorkItem::bytes);
 
-  // Beyond eight workers the final merge rounds dominate (87 ms of a 170 ms Debug zxdb index).
-  // The last round runs alone, so more workers mostly add memory and merge work.
+  // Measured only up to eight CPUs. Raise it after measuring on a larger machine.
   constexpr size_t kMaxUnitWorkers = 8;
   size_t worker_count = std::min({units.size(), pool.max_threads(), kMaxUnitWorkers,
                                   options.max_workers.value_or(kMaxUnitWorkers)});
   if (worker_count == 0 || total_bytes < options.min_parallel_bytes)
     worker_count = 1;
 
+  // On Debug zxdb two workers combined fastest with two shards. Four and eight workers
+  // indexed fastest with 32 shards.
+  size_t shard_count = worker_count < 4 ? worker_count : 32;
+  if (worker_count > 1 && options.shard_count_for_testing)
+    shard_count = options.shard_count_for_testing;
+  std::vector<IndexNode> shards(worker_count == 1 ? 0 : worker_count * shard_count);
   std::vector<std::unique_ptr<Index>> partials;
-  for (size_t i = 0; i < worker_count; ++i)
-    partials.push_back(std::make_unique<Index>(function_names_.function_name_parser()));
+  if (worker_count > 1) {
+    for (size_t i = 0; i < worker_count; ++i)
+      partials.push_back(std::make_unique<Index>(function_names_.function_name_parser()));
+  }
   {
     SourceFileIndexer source_files(binary);
     std::vector<LineFilePathResolver> resolvers(worker_count);
     std::atomic<size_t> next = 0;
     auto run = [&](size_t worker) {
+      Index& partial = worker_count == 1 ? *this : *partials[worker];
+      auto roots = worker_count == 1 ? std::span(&root_, 1)
+                                     : std::span(shards).subspan(worker * shard_count, shard_count);
       for (;;) {
         size_t i = next.fetch_add(1, std::memory_order_relaxed);
         if (i >= units.size())
           return;
         UnitIndex unit = units[i].unit;
-        partials[worker]->IndexCompileUnit(*binary.GetUnitAtIndex(unit), dwo_index,
-                                           options.force_slow_path);
+        partial.IndexCompileUnit(*binary.GetUnitAtIndex(unit), dwo_index, options.force_slow_path,
+                                 roots);
         source_files.ScanUnit(unit, resolvers[worker]);
       }
     };
@@ -701,18 +833,15 @@ void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index
     source_files.MergeInto(&files_);
   }
 
-  WorkerPool::TaskGroup group(pool);
-  // Each pair has one surviving partial at the same position in the next round.
-  for (size_t stride = 1; stride < worker_count; stride *= 2) {
-    for (size_t i = 0; i + stride < worker_count; i += 2 * stride) {
-      group.PostTask([&, i, stride] {
-        partials[i]->MergeFrom(*partials[i + stride]);
-        partials[i + stride].reset();
-      });
-    }
-    group.Wait();
+  if (worker_count > 1) {
+    RunJobs(pool, worker_count, shard_count, [&](size_t shard) {
+      for (size_t worker = 1; worker < worker_count; ++worker)
+        shards[shard].MergeFrom(shards[worker * shard_count + shard]);
+    });
+    JoinShards(pool, worker_count, std::span(shards).first(shard_count), partials.front()->root_);
+    for (auto& partial : partials)
+      MergeFrom(*partial);
   }
-  MergeFrom(*partials.front());
   IndexFileNames();
 }
 
@@ -785,6 +914,11 @@ const std::vector<UnitIndex>* Index::FindFileUnitIndices(const std::string& name
 size_t Index::CountSymbolsIndexed() const { return RecursiveCountDies(root_); }
 
 void Index::IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool force_slow_path) {
+  IndexCompileUnit(unit, dwo_index, force_slow_path, std::span(&root_, 1));
+}
+
+void Index::IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool force_slow_path,
+                             std::span<IndexNode> roots) {
   DwarfDie unit_die = unit.GetUnitDie(DwarfDie::Load::kRootOnly);
   if (!unit_die.is_valid())
     return;
@@ -809,7 +943,7 @@ void Index::IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool forc
     indexer.set_force_slow_path(force_slow_path);
 
     indexer.Scan(&main_functions_, &function_names_);
-    indexer.Index(&root_);
+    indexer.Index(roots);
   }
 
   // Evict the unit's DIE table immediately after indexing so transient parse structures do not
