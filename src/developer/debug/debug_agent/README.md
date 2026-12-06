@@ -107,9 +107,22 @@ Callers and implementations must preserve these invariants:
   credentials or a non-dumpable target can also deny the attach.
 - Linux x87 registers use the Fuchsia widths: FCW, FSW, and FOP have 2 bytes,
   FTW has 1 byte (the abridged tag word), FIP and FDP have 8 bytes, and ST0 to
-  ST7 have 16 bytes. A write changes a copy of the whole FXSAVE state. It keeps
-  the reserved high byte of FTW, the reserved bytes of each ST slot, MXCSR, and
-  the XMM registers.
+  ST7 have 16 bytes. The agent edits x87 and vector registers in one copy of
+  the thread's complete regset, preserving unrelated and reserved fields.
+- On x86-64 the Linux agent reads MXCSR and the native SSE, AVX, or AVX-512
+  register width from `NT_X86_XSTATE`. It uses CPUID component offsets and
+  the kernel's enabled-feature mask, including for threads with initial-state
+  registers. AVX-512 adds ZMM16–31 and K0–7. The agent falls back to FXSAVE
+  on systems without the extended regset.
+- The little-endian arm64 vector regset implementation handles FPSIMD, inactive and live SVE,
+  and streaming SVE. Vector and predicate widths follow the stopped thread's
+  vector length. A V-register write preserves live upper Z lanes. VG reports
+  the vector length in 64-bit granules and is read-only. Unchanged snapshots
+  skip the kernel write. Edits that fit an inactive SVE thread's FPSIMD state
+  use `NT_PRFPREG`. Writing a full SVE or streaming SVE regset reapplies the
+  current vector length and can cancel a length change the thread requested
+  for its next exec. Linux does not expose that pending length through ptrace.
+  The standalone Linux agent build currently targets x86-64.
 - Linux debug register writes validate the DR7 slot settings first. They clear
   DR7 before they change an address, and set it last. A failed write restores
   the previous values. The kernel keeps debug registers after a detach, so

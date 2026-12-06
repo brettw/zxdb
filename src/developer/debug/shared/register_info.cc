@@ -10,6 +10,8 @@
 #include <iterator>
 #include <map>
 
+#include "src/developer/debug/shared/arch_x86.h"
+
 namespace debug {
 namespace {
 
@@ -234,39 +236,39 @@ const RegisterInfo kRegisterInfo[] = {
     {.id = RegisterID::kARMv8_w29, .name = "w29", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_x29, .bits = 32},
     {.id = RegisterID::kARMv8_w30, .name = "w30", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_x30, .bits = 32},
 
-    // SVE vector register aliases (for 128-bit SVE, Z0-Z31 alias V0-V31).
-    {.id = RegisterID::kARMv8_z0,  .name = "z0",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v0,  .bits = 128, .dwarf_id = 96,  .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z1,  .name = "z1",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v1,  .bits = 128, .dwarf_id = 97,  .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z2,  .name = "z2",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v2,  .bits = 128, .dwarf_id = 98,  .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z3,  .name = "z3",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v3,  .bits = 128, .dwarf_id = 99,  .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z4,  .name = "z4",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v4,  .bits = 128, .dwarf_id = 100, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z5,  .name = "z5",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v5,  .bits = 128, .dwarf_id = 101, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z6,  .name = "z6",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v6,  .bits = 128, .dwarf_id = 102, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z7,  .name = "z7",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v7,  .bits = 128, .dwarf_id = 103, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z8,  .name = "z8",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v8,  .bits = 128, .dwarf_id = 104, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z9,  .name = "z9",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v9,  .bits = 128, .dwarf_id = 105, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z10, .name = "z10", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v10, .bits = 128, .dwarf_id = 106, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z11, .name = "z11", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v11, .bits = 128, .dwarf_id = 107, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z12, .name = "z12", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v12, .bits = 128, .dwarf_id = 108, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z13, .name = "z13", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v13, .bits = 128, .dwarf_id = 109, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z14, .name = "z14", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v14, .bits = 128, .dwarf_id = 110, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z15, .name = "z15", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v15, .bits = 128, .dwarf_id = 111, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z16, .name = "z16", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v16, .bits = 128, .dwarf_id = 112, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z17, .name = "z17", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v17, .bits = 128, .dwarf_id = 113, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z18, .name = "z18", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v18, .bits = 128, .dwarf_id = 114, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z19, .name = "z19", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v19, .bits = 128, .dwarf_id = 115, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z20, .name = "z20", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v20, .bits = 128, .dwarf_id = 116, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z21, .name = "z21", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v21, .bits = 128, .dwarf_id = 117, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z22, .name = "z22", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v22, .bits = 128, .dwarf_id = 118, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z23, .name = "z23", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v23, .bits = 128, .dwarf_id = 119, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z24, .name = "z24", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v24, .bits = 128, .dwarf_id = 120, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z25, .name = "z25", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v25, .bits = 128, .dwarf_id = 121, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z26, .name = "z26", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v26, .bits = 128, .dwarf_id = 122, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z27, .name = "z27", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v27, .bits = 128, .dwarf_id = 123, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z28, .name = "z28", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v28, .bits = 128, .dwarf_id = 124, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z29, .name = "z29", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v29, .bits = 128, .dwarf_id = 125, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z30, .name = "z30", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v30, .bits = 128, .dwarf_id = 126, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kARMv8_z31, .name = "z31", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v31, .bits = 128, .dwarf_id = 127, .format = RegisterFormat::kVector},
+    // SVE vector registers. Their native width starts at 128 bits.
+    {.id = RegisterID::kARMv8_z0,  .name = "z0",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z0,  .bits = 128, .dwarf_id = 96,  .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z1,  .name = "z1",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z1,  .bits = 128, .dwarf_id = 97,  .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z2,  .name = "z2",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z2,  .bits = 128, .dwarf_id = 98,  .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z3,  .name = "z3",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z3,  .bits = 128, .dwarf_id = 99,  .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z4,  .name = "z4",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z4,  .bits = 128, .dwarf_id = 100, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z5,  .name = "z5",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z5,  .bits = 128, .dwarf_id = 101, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z6,  .name = "z6",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z6,  .bits = 128, .dwarf_id = 102, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z7,  .name = "z7",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z7,  .bits = 128, .dwarf_id = 103, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z8,  .name = "z8",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z8,  .bits = 128, .dwarf_id = 104, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z9,  .name = "z9",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z9,  .bits = 128, .dwarf_id = 105, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z10, .name = "z10", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z10, .bits = 128, .dwarf_id = 106, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z11, .name = "z11", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z11, .bits = 128, .dwarf_id = 107, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z12, .name = "z12", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z12, .bits = 128, .dwarf_id = 108, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z13, .name = "z13", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z13, .bits = 128, .dwarf_id = 109, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z14, .name = "z14", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z14, .bits = 128, .dwarf_id = 110, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z15, .name = "z15", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z15, .bits = 128, .dwarf_id = 111, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z16, .name = "z16", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z16, .bits = 128, .dwarf_id = 112, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z17, .name = "z17", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z17, .bits = 128, .dwarf_id = 113, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z18, .name = "z18", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z18, .bits = 128, .dwarf_id = 114, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z19, .name = "z19", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z19, .bits = 128, .dwarf_id = 115, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z20, .name = "z20", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z20, .bits = 128, .dwarf_id = 116, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z21, .name = "z21", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z21, .bits = 128, .dwarf_id = 117, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z22, .name = "z22", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z22, .bits = 128, .dwarf_id = 118, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z23, .name = "z23", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z23, .bits = 128, .dwarf_id = 119, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z24, .name = "z24", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z24, .bits = 128, .dwarf_id = 120, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z25, .name = "z25", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z25, .bits = 128, .dwarf_id = 121, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z26, .name = "z26", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z26, .bits = 128, .dwarf_id = 122, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z27, .name = "z27", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z27, .bits = 128, .dwarf_id = 123, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z28, .name = "z28", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z28, .bits = 128, .dwarf_id = 124, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z29, .name = "z29", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z29, .bits = 128, .dwarf_id = 125, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z30, .name = "z30", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z30, .bits = 128, .dwarf_id = 126, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kARMv8_z31, .name = "z31", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_z31, .bits = 128, .dwarf_id = 127, .format = RegisterFormat::kVector},
 
     // Double-precision floating point (low 64 bits of the vector registers).
     {.id = RegisterID::kARMv8_d0, .name = "d0", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_v0, .bits = 64, .format = RegisterFormat::kFloat},
@@ -519,15 +521,24 @@ const RegisterInfo kRegisterInfo[] = {
     {.id = RegisterID::kX64_ymm30, .name = "ymm30", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_zmm30, .bits = 256, .format = RegisterFormat::kVector},
     {.id = RegisterID::kX64_ymm31, .name = "ymm31", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_zmm31, .bits = 256, .format = RegisterFormat::kVector},
 
-    // The old-style MMX registers are the low 64-bits of the FP registers.
-    {.id = RegisterID::kX64_mm0, .name = "mm0", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_st0, .bits = 64, .dwarf_id = 41, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kX64_mm1, .name = "mm1", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_st1, .bits = 64, .dwarf_id = 42, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kX64_mm2, .name = "mm2", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_st2, .bits = 64, .dwarf_id = 43, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kX64_mm3, .name = "mm3", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_st3, .bits = 64, .dwarf_id = 44, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kX64_mm4, .name = "mm4", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_st4, .bits = 64, .dwarf_id = 45, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kX64_mm5, .name = "mm5", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_st5, .bits = 64, .dwarf_id = 46, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kX64_mm6, .name = "mm6", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_st6, .bits = 64, .dwarf_id = 47, .format = RegisterFormat::kVector},
-    {.id = RegisterID::kX64_mm7, .name = "mm7", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_st7, .bits = 64, .dwarf_id = 48, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kX64_k0, .name = "k0", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_k0, .bits = 64, .dwarf_id = 118, .format = RegisterFormat::kSpecial},
+    {.id = RegisterID::kX64_k1, .name = "k1", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_k1, .bits = 64, .dwarf_id = 119, .format = RegisterFormat::kSpecial},
+    {.id = RegisterID::kX64_k2, .name = "k2", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_k2, .bits = 64, .dwarf_id = 120, .format = RegisterFormat::kSpecial},
+    {.id = RegisterID::kX64_k3, .name = "k3", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_k3, .bits = 64, .dwarf_id = 121, .format = RegisterFormat::kSpecial},
+    {.id = RegisterID::kX64_k4, .name = "k4", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_k4, .bits = 64, .dwarf_id = 122, .format = RegisterFormat::kSpecial},
+    {.id = RegisterID::kX64_k5, .name = "k5", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_k5, .bits = 64, .dwarf_id = 123, .format = RegisterFormat::kSpecial},
+    {.id = RegisterID::kX64_k6, .name = "k6", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_k6, .bits = 64, .dwarf_id = 124, .format = RegisterFormat::kSpecial},
+    {.id = RegisterID::kX64_k7, .name = "k7", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_k7, .bits = 64, .dwarf_id = 125, .format = RegisterFormat::kSpecial},
+
+    // MMX register IDs are writable directly. The corresponding ST slot depends on FSW.TOP.
+    {.id = RegisterID::kX64_mm0, .name = "mm0", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_mm0, .bits = 64, .dwarf_id = 41, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kX64_mm1, .name = "mm1", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_mm1, .bits = 64, .dwarf_id = 42, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kX64_mm2, .name = "mm2", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_mm2, .bits = 64, .dwarf_id = 43, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kX64_mm3, .name = "mm3", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_mm3, .bits = 64, .dwarf_id = 44, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kX64_mm4, .name = "mm4", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_mm4, .bits = 64, .dwarf_id = 45, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kX64_mm5, .name = "mm5", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_mm5, .bits = 64, .dwarf_id = 46, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kX64_mm6, .name = "mm6", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_mm6, .bits = 64, .dwarf_id = 47, .format = RegisterFormat::kVector},
+    {.id = RegisterID::kX64_mm7, .name = "mm7", .arch = Arch::kX64, .canonical_id = RegisterID::kX64_mm7, .bits = 64, .dwarf_id = 48, .format = RegisterFormat::kVector},
 
     // Debug.
 
@@ -869,18 +880,23 @@ std::span<const uint8_t> GetRegisterData(const std::vector<RegisterValue>& regs,
   if (!info)
     return std::span<uint8_t>();
 
-  const RegisterValue* found_canonical = nullptr;
-  for (const auto& reg : regs) {
-    if (reg.id == id)
-      return reg.data;  // Prefer an exact match.
-    if (reg.id == info->canonical_id) {
-      found_canonical = &reg;
-      break;
-    }
-  }
+  auto exact = std::ranges::find(regs, id, &RegisterValue::id);
+  if (exact != regs.end())
+    return exact->data;
 
-  if (!found_canonical)
-    return std::span<uint8_t>();
+  RegisterID storage = info->canonical_id;
+  if (IsMmxRegister(id)) {
+    auto fsw = std::ranges::find(regs, RegisterID::kX64_fsw, &RegisterValue::id);
+    if (fsw == regs.end() || fsw->data.size() != sizeof(uint16_t))
+      return {};
+    storage = static_cast<RegisterID>(std::to_underlying(RegisterID::kX64_st0) +
+                                      MmxStackIndex(id, fsw->GetValue()));
+  }
+  if (storage == id)
+    return {};
+  auto found_canonical = std::ranges::find(regs, storage, &RegisterValue::id);
+  if (found_canonical == regs.end())
+    return {};
 
   // Here we found a canonical register match that's not the exact register being requested. Extract
   // the correct number of bits.
@@ -894,7 +910,11 @@ std::span<const uint8_t> GetRegisterData(const std::vector<RegisterValue>& regs,
   std::span<const uint8_t> result = found_canonical->data;
 
   // The shift is a trim from the left because we assume little-endian.
-  return result.subspan(info->shift / 8, info->bits / 8);
+  size_t offset = info->shift / 8;
+  size_t size = info->bits / 8;
+  if (offset > result.size() || size > result.size() - offset)
+    return {};
+  return result.subspan(offset, size);
 }
 
 }  // namespace debug

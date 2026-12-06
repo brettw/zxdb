@@ -5,7 +5,7 @@
 // The asm statements keep y on the x87 stack, so the debug info gives y a register location.
 __attribute__((noinline)) long double Scale(long double x) {
   long double y = x * 3.0L;
-  __asm__ volatile("nop" : "+t"(y));
+  __asm__ volatile("movd %1, %%xmm15" : "+t"(y) : "r"(12345) : "xmm15");
   __asm__ volatile("nop" : "+t"(y));  // Breakpoint line.
   return y + 1.0L;
 }

@@ -520,6 +520,16 @@ enum class RegisterID : uint32_t {
   kX64_ymm30 = 2494,
   kX64_ymm31 = 2495,
 
+  // AVX-512 opmask registers.
+  kX64_k0 = 2496,
+  kX64_k1 = 2497,
+  kX64_k2 = 2498,
+  kX64_k3 = 2499,
+  kX64_k4 = 2500,
+  kX64_k5 = 2501,
+  kX64_k6 = 2502,
+  kX64_k7 = 2503,
+
   // Debug.
 
   kX64_dr0 = 2600,

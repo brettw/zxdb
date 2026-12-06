@@ -215,39 +215,31 @@ void FormatFPRegisters(const std::vector<debug::RegisterValue>& registers, Outpu
 void FormatVectorRegistersX64(const FormatRegisterOptions& options,
                               const std::vector<debug::RegisterValue>& registers,
                               OutputBuffer* out) {
-  // This uses the standard vector register formatting, but converts from AVX-512 to AVX. Zircon
-  // doesn't currently support AVX-512 but our canonical registers use this format. Unnecessarily
-  // displaying all those 0's makes things more difficult to follow. If AVX-512 is supported in
-  // the future we can show the zmm and xmm/ymm registers >= 16 when the target CPU has them.
-  std::vector<debug::RegisterValue> non_vect;  // Control registers.
+  std::vector<debug::RegisterValue> non_vect;
   std::vector<debug::RegisterValue> filtered;
-  filtered.reserve(registers.size());
-
-  for (auto& r : registers) {
-    uint32_t id = static_cast<uint32_t>(r.id);
-    // Filter out all vector registers >= 16 (these are additions in AVX-512).
-    if (id >= static_cast<uint32_t>(RegisterID::kX64_zmm16) &&
-        id <= static_cast<uint32_t>(RegisterID::kX64_zmm31))
-      continue;
-
-    if (id >= static_cast<uint32_t>(RegisterID::kX64_zmm0) &&
-        id <= static_cast<uint32_t>(RegisterID::kX64_zmm15) && r.data.size() == 64) {
-      // Convert 512-bit zmm0-15 to 256-bit "ymm" registers.
-      RegisterID ymm_id =
-          static_cast<RegisterID>(id - static_cast<uint32_t>(RegisterID::kX64_zmm0) +
-                                  static_cast<uint32_t>(RegisterID::kX64_ymm0));
-      filtered.emplace_back(ymm_id, std::vector<uint8_t>(r.data.begin(), r.data.begin() + 32));
-    } else if ((id >= static_cast<uint32_t>(RegisterID::kX64_xmm0) &&
-                id <= static_cast<uint32_t>(RegisterID::kX64_xmm15)) ||
-               (id >= static_cast<uint32_t>(RegisterID::kX64_ymm0) &&
-                id <= static_cast<uint32_t>(RegisterID::kX64_ymm15))) {
-      // All other vector registers that happen to be in the list. We don't expect to have other
-      // vector registers here, but pass the rest through unchanged if they appear.
-      filtered.push_back(r);
-    } else {
-      // Control registers get a separate section.
+  for (const auto& r : registers) {
+    auto info = debug::InfoForRegister(r.id);
+    if (!info || info->format != debug::RegisterFormat::kVector) {
       non_vect.push_back(r);
+      continue;
     }
+    if (r.id < RegisterID::kX64_zmm0 || r.id > RegisterID::kX64_zmm31) {
+      filtered.push_back(r);
+      continue;
+    }
+    // Zircon reports a padded ZMM bank. Linux supplies each register's native width.
+    unsigned index = std::to_underlying(r.id) - std::to_underlying(RegisterID::kX64_zmm0);
+    size_t width = r.data.size();
+    if (options.platform != debug::Platform::kLinux) {
+      if (index >= 16)
+        continue;
+      width = std::min<size_t>(width, 32);
+    }
+    RegisterID base = width == 16   ? RegisterID::kX64_xmm0
+                      : width == 32 ? RegisterID::kX64_ymm0
+                                    : RegisterID::kX64_zmm0;
+    filtered.emplace_back(static_cast<RegisterID>(std::to_underlying(base) + index), width,
+                          r.data.data());
   }
 
   // Start with any control registers.

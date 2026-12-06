@@ -225,6 +225,7 @@ TEST(ArchArm64, ReadAndWriteVectorCategoryRegistersLiveThread) {
 
   EXPECT_NE(find_reg(initial_regs, debug::RegisterID::kARMv8_v0), nullptr);
   if (!has_sve) {
+    EXPECT_EQ(find_reg(initial_regs, debug::RegisterID::kARMv8_z0), nullptr);
     EXPECT_EQ(find_reg(initial_regs, debug::RegisterID::kARMv8_vg), nullptr);
     EXPECT_EQ(find_reg(initial_regs, debug::RegisterID::kARMv8_ffr), nullptr);
     EXPECT_EQ(find_reg(initial_regs, debug::RegisterID::kARMv8_p0), nullptr);
@@ -285,6 +286,9 @@ TEST(ArchArm64, ReadAndWriteVectorCategoryRegistersLiveThread) {
       find_reg(after_valid_write, debug::RegisterID::kARMv8_p15);
   const debug::RegisterValue* ffr_after =
       find_reg(after_valid_write, debug::RegisterID::kARMv8_ffr);
+  const auto* z0_after = find_reg(after_valid_write, debug::RegisterID::kARMv8_z0);
+  ASSERT_NE(z0_after, nullptr);
+  EXPECT_EQ(z0_after->data, new_z0);
   ASSERT_NE(v0_after, nullptr);
   ASSERT_NE(p0_after, nullptr);
   ASSERT_NE(p15_after, nullptr);

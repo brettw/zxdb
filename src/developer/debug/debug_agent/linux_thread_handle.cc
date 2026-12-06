@@ -11,6 +11,7 @@
 #include "src/developer/debug/debug_agent/arch.h"
 #include "src/developer/debug/debug_agent/linux_suspend_handle.h"
 #include "src/developer/debug/debug_agent/linux_utils.h"
+#include "src/developer/debug/debug_agent/linux_vector_registers.h"
 #include "src/developer/debug/shared/logging/logging.h"
 #include "src/lib/fxl/strings/string_printf.h"
 
@@ -106,73 +107,6 @@ uint64_t* GetDebugRegisterField(zx_thread_state_debug_regs_t& regs, debug::Regis
   }
 }
 
-// Each x87 stack register has 10 bytes of data in a 16-byte FXSAVE slot.
-constexpr size_t kStackRegisterSlotSize = 16;
-constexpr size_t kStackRegisterDataSize = 10;
-
-// Appends the x87 registers with the same widths that Fuchsia reports. The abridged tag word is the
-// low byte of ftw, and the high byte is reserved.
-void AppendFloatingPointRegisters(const user_fpregs_struct& fp,
-                                  std::vector<debug::RegisterValue>& out) {
-  out.emplace_back(debug::RegisterID::kX64_fcw, static_cast<uint16_t>(fp.cwd));
-  out.emplace_back(debug::RegisterID::kX64_fsw, static_cast<uint16_t>(fp.swd));
-  out.emplace_back(debug::RegisterID::kX64_ftw, static_cast<uint8_t>(fp.ftw));
-  out.emplace_back(debug::RegisterID::kX64_fop, static_cast<uint16_t>(fp.fop));
-  out.emplace_back(debug::RegisterID::kX64_fip, static_cast<uint64_t>(fp.rip));
-  out.emplace_back(debug::RegisterID::kX64_fdp, static_cast<uint64_t>(fp.rdp));
-  for (int i = 0; i < 8; i++) {
-    out.emplace_back(
-        static_cast<debug::RegisterID>(static_cast<int>(debug::RegisterID::kX64_st0) + i),
-        kStackRegisterSlotSize, &fp.st_space[i * kStackRegisterSlotSize / 4]);
-  }
-}
-
-// Copies a value of the exact size into a register field.
-debug::Status CopyRegisterValue(const debug::RegisterValue& value, void* dest, size_t size) {
-  if (value.data.size() != size) {
-    return debug::Status(fxl::StringPrintf("The %s register needs a %zu-byte value.",
-                                           debug::RegisterIDToString(value.id), size));
-  }
-  memcpy(dest, value.data.data(), size);
-  return debug::Status();
-}
-
-// Sets an x87 register. The value must have the width that AppendFloatingPointRegisters() reports.
-// The reserved bytes of ftw and of the stack register slots don't change.
-debug::Status SetFloatingPointRegister(user_fpregs_struct& fp, const debug::RegisterValue& value) {
-  int stack_index = static_cast<int>(value.id) - static_cast<int>(debug::RegisterID::kX64_st0);
-  if (stack_index >= 0 && stack_index < 8) {
-    uint8_t slot[kStackRegisterSlotSize];
-    if (debug::Status status = CopyRegisterValue(value, slot, sizeof(slot)); status.has_error())
-      return status;
-    memcpy(&fp.st_space[stack_index * kStackRegisterSlotSize / 4], slot, kStackRegisterDataSize);
-    return debug::Status();
-  }
-
-  switch (value.id) {
-    case debug::RegisterID::kX64_fcw:
-      return CopyRegisterValue(value, &fp.cwd, sizeof(fp.cwd));
-    case debug::RegisterID::kX64_fsw:
-      return CopyRegisterValue(value, &fp.swd, sizeof(fp.swd));
-    case debug::RegisterID::kX64_ftw: {
-      uint8_t tag = 0;
-      debug::Status status = CopyRegisterValue(value, &tag, sizeof(tag));
-      if (status.ok())
-        fp.ftw = static_cast<unsigned short>((fp.ftw & 0xff00) | tag);
-      return status;
-    }
-    case debug::RegisterID::kX64_fop:
-      return CopyRegisterValue(value, &fp.fop, sizeof(fp.fop));
-    case debug::RegisterID::kX64_fip:
-      return CopyRegisterValue(value, &fp.rip, sizeof(fp.rip));
-    case debug::RegisterID::kX64_fdp:
-      return CopyRegisterValue(value, &fp.rdp, sizeof(fp.rdp));
-    default:
-      return debug::Status(fxl::StringPrintf("Linux can't write the %s register.",
-                                             debug::RegisterIDToString(value.id)));
-  }
-}
-
 }  // namespace
 
 LinuxThreadHandle::LinuxThreadHandle(fxl::RefPtr<LinuxTask> task) : task_(std::move(task)) {}
@@ -252,10 +186,16 @@ std::vector<debug::RegisterValue> LinuxThreadHandle::ReadRegisters(
     if (auto regs = GetGeneralRegisters())
       regs->CopyTo(result);
   }
-  if (std::ranges::find(cats_to_get, debug::RegisterCategory::kFloatingPoint) !=
-      cats_to_get.end()) {
-    if (std::optional<user_fpregs_struct> regs = linux::ReadFloatingPointRegisters(task_->pid()))
-      AppendFloatingPointRegisters(*regs, result);
+  bool want_fp = std::ranges::contains(cats_to_get, debug::RegisterCategory::kFloatingPoint);
+  bool want_vector = std::ranges::contains(cats_to_get, debug::RegisterCategory::kVector);
+  if (want_fp || want_vector) {
+    auto regs = linux::VectorRegset::Read(task_->pid(), arch::GetCurrentArch());
+    if (regs.ok()) {
+      if (want_fp)
+        regs.value().Append(debug::RegisterCategory::kFloatingPoint, result);
+      if (want_vector)
+        regs.value().Append(debug::RegisterCategory::kVector, result);
+    }
   }
   if (std::ranges::find(cats_to_get, debug::RegisterCategory::kDebug) != cats_to_get.end()) {
     if (std::optional<zx_thread_state_debug_regs_t> regs = task_->ReadDebugRegisters()) {
@@ -274,22 +214,25 @@ debug::Result<std::vector<debug::RegisterValue>, debug::Status> LinuxThreadHandl
     const std::vector<debug::RegisterValue>& regs) {
   // Validate the entire request before changing the kernel.
   std::optional<GeneralRegisters> general;
-  std::optional<user_fpregs_struct> floating_point;
+  std::optional<linux::VectorRegset> fp_before, fp;
+  std::vector<debug::RegisterCategory> written_categories;
   std::optional<zx_thread_state_debug_regs_t> debug_regs;
   for (const auto& value : regs) {
     const char* name = debug::RegisterIDToString(value.id);
     debug::RegisterCategory category = debug::RegisterIDToCategory(value.id);
-    if (category == debug::RegisterCategory::kFloatingPoint) {
-      if (!floating_point) {
-        floating_point = linux::ReadFloatingPointRegisters(task_->pid());
-        if (!floating_point) {
-          return debug::Status(fxl::StringPrintf(
-              "Can't read the floating-point registers of thread %d.", task_->pid()));
-        }
+    if (category == debug::RegisterCategory::kFloatingPoint ||
+        category == debug::RegisterCategory::kVector) {
+      if (!fp) {
+        auto read = linux::VectorRegset::Read(task_->pid(), arch::GetCurrentArch());
+        if (!read)
+          return read.err();
+        fp_before = read.take_value();
+        fp = fp_before;
       }
-      if (debug::Status status = SetFloatingPointRegister(*floating_point, value);
-          status.has_error())
+      if (auto status = fp->Set(value); status.has_error())
         return status;
+      if (!std::ranges::contains(written_categories, category))
+        written_categories.push_back(category);
       continue;
     }
 
@@ -321,37 +264,32 @@ debug::Result<std::vector<debug::RegisterValue>, debug::Status> LinuxThreadHandl
     }
   }
 
-  // The debug registers are written first because only they can fail validation, and their write
-  // validates before it changes anything. A failure after the first write restores the register
-  // sets that were already written, so a failed request changes nothing.
-  std::vector<debug::RegisterCategory> written_categories;
+  // x87 and vector edits use one regset transaction because they share the FXSAVE area.
   std::optional<zx_thread_state_debug_regs_t> debug_before;
-  std::optional<user_fpregs_struct> floating_point_before;
-  auto restore = [&]() {
-    if (floating_point_before)
-      linux::WriteFloatingPointRegisters(task_->pid(), *floating_point_before);
+  auto restore_debug = [&] {
     if (debug_before)
       task_->WriteDebugRegisters(*debug_before);
   };
   if (debug_regs) {
     debug_before = task_->ReadDebugRegisters();
-    if (debug::Status status = task_->WriteDebugRegisters(*debug_regs); status.has_error())
+    if (!debug_before)
+      return debug::Status("Could not save the debug registers.");
+    if (auto status = task_->WriteDebugRegisters(*debug_regs); status.has_error())
       return status;
     written_categories.push_back(debug::RegisterCategory::kDebug);
   }
-  if (floating_point) {
-    floating_point_before = linux::ReadFloatingPointRegisters(task_->pid());
-    if (debug::Status status = linux::WriteFloatingPointRegisters(task_->pid(), *floating_point);
-        status.has_error()) {
-      floating_point_before.reset();  // The failed write changed nothing.
-      restore();
+  if (fp) {
+    if (auto status = fp->Store(task_->pid(), *fp_before); status.has_error()) {
+      fp_before->Store(task_->pid(), *fp);
+      restore_debug();
       return status;
     }
-    written_categories.push_back(debug::RegisterCategory::kFloatingPoint);
   }
   if (general) {
     if (!SetGeneralRegisters(*general)) {
-      restore();
+      if (fp_before)
+        fp_before->Store(task_->pid(), *fp);
+      restore_debug();
       return debug::Status(
           fxl::StringPrintf("Can't write the general registers of thread %d.", task_->pid()));
     }

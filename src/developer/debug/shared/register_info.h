@@ -95,10 +95,8 @@ bool IsGeneralRegister(RegisterID);
 // of a 64 bit register), the relevant bits will be extracted.
 //
 // If found, the return value will be the range of data within the data owned by |regs|
-// corresponding to the requested register. If the source data is truncated, the result will be
-// truncated also so it may have less data than expected.
-//
-// If the register is not found, the returned view will be empty.
+// corresponding to the requested register. An exact match has the width supplied by the agent.
+// The view is empty if the requested register or any part of an alias is unavailable.
 std::span<const uint8_t> GetRegisterData(const std::vector<RegisterValue>& regs, RegisterID id);
 
 // These ranges permit to make transformation from registerID to category and

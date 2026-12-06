@@ -233,7 +233,11 @@ zx_status_t WriteFloatingPointRegisters(const std::vector<debug::RegisterValue>&
                                         zx_thread_state_fp_regs_t* regs) {
   for (const auto& reg : updates) {
     zx_status_t status = ZX_OK;
-    if (reg.id >= RegisterID::kX64_st0 && reg.id <= RegisterID::kX64_st7) {
+    if (debug::IsMmxRegister(reg.id)) {
+      if (reg.data.size() != sizeof(uint64_t))
+        return ZX_ERR_INVALID_ARGS;
+      memcpy(&regs->st[debug::MmxStackIndex(reg.id, regs->fsw)], reg.data.data(), sizeof(uint64_t));
+    } else if (reg.id >= RegisterID::kX64_st0 && reg.id <= RegisterID::kX64_st7) {
       // FP stack value.
       uint32_t stack_index =
           static_cast<uint32_t>(reg.id) - static_cast<uint32_t>(RegisterID::kX64_st0);

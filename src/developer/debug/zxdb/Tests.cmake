@@ -15,6 +15,7 @@ add_executable(zxdb_tests
   ../shared/logging/logging_unittest.cc
   client/analytics_event_unittest.cc
   client/breakpoint_impl_unittest.cc
+  client/call_function_thread_controller_arm64_unittest.cc
   client/call_site_symbol_data_provider_unittest.cc
   client/client_eval_context_impl_unittest.cc
   client/disassembler_unittest.cc
@@ -718,6 +719,7 @@ add_executable(debug_agent_tests
   ../debug_agent/elf_utils_unittest.cc
   ../debug_agent/filter_unittest.cc
   ../debug_agent/linux_utils_unittest.cc
+  ../debug_agent/linux_vector_registers_unittest.cc
   ../debug_agent/linux_process_handle_unittest.cc
   ../debug_agent/linux_task_unittest.cc
   ../debug_agent/software_breakpoint_unittest.cc

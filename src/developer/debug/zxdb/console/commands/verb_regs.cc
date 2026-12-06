@@ -170,6 +170,7 @@ void RunVerbRegs(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context) {
 
   FormatRegisterOptions options;
   options.arch = cmd.thread()->session()->arch();
+  options.platform = cmd.thread()->session()->platform();
 
   std::string vec_fmt = cmd.target()->settings().GetString(ClientSettings::Target::kVectorFormat);
   if (auto found = StringToVectorRegisterFormat(vec_fmt))

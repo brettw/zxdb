@@ -521,10 +521,12 @@ TEST(RegisterDesc, GetRegisterData) {
   ASSERT_EQ(1u, found.size());
   EXPECT_EQ(2, found[0]);
 
-  // SVE z0 aliases v0 (128-bit vector register).
+  // FPSIMD alone supplies V0. Only an SVE snapshot also supplies Z0.
   register_list.emplace_back(
       RegisterID::kARMv8_v0,
       std::vector<uint8_t>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+  EXPECT_TRUE(GetRegisterData(register_list, RegisterID::kARMv8_z0).empty());
+  register_list.emplace_back(RegisterID::kARMv8_z0, register_list.back().data);
   found = GetRegisterData(register_list, RegisterID::kARMv8_z0);
   ASSERT_EQ(16u, found.size());
   EXPECT_EQ(1, found[0]);

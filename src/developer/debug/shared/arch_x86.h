@@ -9,10 +9,23 @@
 
 #include <string>
 
+#include "src/developer/debug/shared/register_id.h"
+
 namespace debug {
 
 // Overall functionality for interpreting x86 specific information. Both the client and the debug
 // agent need to access this information.
+
+constexpr bool IsMmxRegister(RegisterID id) {
+  return id >= RegisterID::kX64_mm0 && id <= RegisterID::kX64_mm7;
+}
+
+// MMn names physical register n. FXSAVE presents the x87 slots in logical ST(i) order.
+constexpr unsigned MmxStackIndex(RegisterID id, uint16_t fsw) {
+  unsigned physical = static_cast<unsigned>(id) - static_cast<unsigned>(RegisterID::kX64_mm0);
+  unsigned top = (fsw >> 11) & 7;
+  return (physical + 8 - top) % 8;
+}
 
 // Macros for obtaining the mask of an x86 flag.
 // Usage:

@@ -109,6 +109,17 @@ TEST(ArchX64, WriteFPRegs) {
   EXPECT_EQ(out.fdp, 0x0000000c0000000bu);
 }
 
+TEST(ArchX64, WriteMmxWithNonzeroTop) {
+  using ID = debug::RegisterID;
+  zx_thread_state_fp_regs_t out = {};
+  std::vector<uint8_t> slot(16, 0x11);
+  ASSERT_EQ(WriteFloatingPointRegisters({{ID::kX64_st1, slot}, {ID::kX64_fsw, uint16_t{7 << 11}},
+                                         {ID::kX64_mm0, std::vector<uint8_t>(8, 0x22)}}, &out),
+            ZX_OK);
+  std::fill_n(slot.begin(), 8, 0x22);
+  EXPECT_EQ(0, memcmp(&out.st[1], slot.data(), slot.size()));
+}
+
 TEST(ArchX64, WriteVectorRegs) {
   std::vector<debug::RegisterValue> regs;
 

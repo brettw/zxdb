@@ -12,6 +12,7 @@
 #include "src/developer/debug/zxdb/expr/local_expr_value.h"
 #include "src/developer/debug/zxdb/expr/mock_eval_context.h"
 #include "src/developer/debug/zxdb/expr/mock_expr_node.h"
+#include "src/developer/debug/zxdb/expr/register_utils.h"
 #include "src/developer/debug/zxdb/expr/x87_float.h"
 #include "src/developer/debug/zxdb/symbols/array_type.h"
 #include "src/developer/debug/zxdb/symbols/base_type.h"
@@ -219,12 +220,12 @@ TEST_F(EvalOperators, AssignmentVectorRegister) {
 }
 
 TEST_F(EvalOperators, AssignmentNonCanonicalRegister) {
-  // Assign to a full non-canonical register (e.g., SVE z0 which aliases v0).
+  // A 128-bit SVE register keeps its Z identity when assigned.
   auto uint128_type = fxl::MakeRefCounted<BaseType>(BaseType::kBaseTypeUnsigned, 16, "uint128_t");
-  ExprValue dest(uint128_type, std::vector<uint8_t>(16, 0), ExprValueSource(RegisterID::kARMv8_z0));
-
-  std::vector<uint8_t> original(16, 0xaa);
-  eval_context()->data_provider()->AddRegisterValue(RegisterID::kARMv8_v0, false, original);
+  auto z0 = RegisterDataToValue(ExprLanguage::kC, RegisterID::kARMv8_z0,
+                                VectorRegisterFormat::kUnsigned128, std::vector<uint8_t>(16));
+  ASSERT_TRUE(z0.ok());
+  ExprValue dest(uint128_type, std::vector<uint8_t>(16), z0.value().source());
 
   std::vector<uint8_t> new_data{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   ExprValue source(uint128_type, new_data);
@@ -235,7 +236,7 @@ TEST_F(EvalOperators, AssignmentNonCanonicalRegister) {
 
   auto reg_writes = eval_context()->data_provider()->GetRegisterWrites();
   ASSERT_EQ(1u, reg_writes.size());
-  EXPECT_EQ(RegisterID::kARMv8_v0, reg_writes[0].first);
+  EXPECT_EQ(RegisterID::kARMv8_z0, reg_writes[0].first);
   EXPECT_EQ(new_data, reg_writes[0].second);
 
   // Assign to a sub-width non-canonical register alias (w0 aliases the low 32 bits of x0),
@@ -257,6 +258,22 @@ TEST_F(EvalOperators, AssignmentNonCanonicalRegister) {
   EXPECT_EQ(RegisterID::kARMv8_x0, reg_writes[0].first);
   std::vector<uint8_t> x0_expected{0x11, 0x22, 0x33, 0x44, 0xcc, 0xcc, 0xcc, 0xcc};
   EXPECT_EQ(x0_expected, reg_writes[0].second);
+}
+
+TEST_F(EvalOperators, ScalableRegisterAssignment) {
+  std::vector<uint8_t> bytes(48, 0x11);
+  auto z0 = RegisterDataToValue(ExprLanguage::kC, RegisterID::kARMv8_z0,
+                                VectorRegisterFormat::kUnsigned8, bytes);
+  ASSERT_TRUE(z0.ok());
+  EXPECT_EQ(RegisterID::kARMv8_z0, z0.value().source().register_id());
+  eval_context()->data_provider()->AddRegisterValue(RegisterID::kARMv8_z0, false, bytes);
+  ExprValue last(uint8_t{0x11}, {}, ExprValueSource(z0.value().source().register_id(), 8, 47 * 8));
+  ASSERT_TRUE(SyncEvalBinaryOperator(last, ExprTokenType::kEquals, ExprValue(uint8_t{0xaa})).ok());
+  auto writes = eval_context()->data_provider()->GetRegisterWrites();
+  ASSERT_EQ(1u, writes.size());
+  bytes.back() = 0xaa;
+  EXPECT_EQ(RegisterID::kARMv8_z0, writes[0].first);
+  EXPECT_EQ(bytes, writes[0].second);
 }
 
 TEST_F(EvalOperators, AssignmentLocal) {

@@ -231,6 +231,26 @@ TEST(FormatRegisters, VectorRegistersX64) {
       FormatRegisters(options, registers).AsString());
 }
 
+TEST(FormatRegisters, LinuxVectorWidthsX64) {
+  FormatRegisterOptions options;
+  options.arch = debug::Arch::kX64;
+  options.platform = debug::Platform::kLinux;
+  options.vector_format = VectorRegisterFormat::kUnsigned8;
+  for (auto [width, name] : {std::pair{16, "xmm0"}, {32, "ymm0"}, {64, "zmm0"}}) {
+    std::vector<debug::RegisterValue> regs{{RegisterID::kX64_zmm0, std::vector<uint8_t>(width)}};
+    regs[0].data.back() = 0xba;
+    if (width == 64) {
+      regs.emplace_back(RegisterID::kX64_zmm31, std::vector<uint8_t>(64));
+      regs.emplace_back(RegisterID::kX64_k7, uint64_t{0});
+    }
+    std::string output = FormatRegisters(options, regs).AsString();
+    EXPECT_TRUE(output.contains(name));
+    EXPECT_TRUE(output.contains("0xba"));
+    EXPECT_EQ(width == 64, output.contains("zmm31"));
+    EXPECT_EQ(width == 64, output.contains("k7"));
+  }
+}
+
 #if __x86_64__
 // This test involves formatting long doubles, which are not supported on ARM
 // where sizeof(long double) == sizeof(double)

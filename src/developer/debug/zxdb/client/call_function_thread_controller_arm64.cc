@@ -41,6 +41,9 @@ void CallFunctionThreadControllerArm64::InitWithThread(Thread* thread,
           return cb(Err("thread disappeared."));
         }
 
+        if (err.has_error())
+          return cb(err);
+
         // This will be the new PC of the stack frame we create.
         uint64_t function_start_addr = weak_this->address_ranges_.begin()->begin();
 
@@ -99,22 +102,22 @@ void CallFunctionThreadControllerArm64::CollectAllRegisterCategories(
   }
 
   joiner->Ready([weak_this = weak_factory_.GetWeakPtr(),
-                 cb = std::move(cb)](const std::vector<RegisterCollection>& results) mutable {
-    for (auto result : results) {
+                 cb = std::move(cb)](std::vector<RegisterCollection> results) mutable {
+    if (!weak_this)
+      return cb(Err("CallFunctionThreadControllerArm64 disappeared."));
+    for (auto& result : results) {
       if (result.err.has_error()) {
         return cb(result.err);
       }
 
       // Remove non-writeable registers from the register set.
       std::erase_if(result.registers, [](const debug::RegisterValue& rv) {
-        return rv.id == debug::RegisterID::kARMv8_tpidr;
+        return rv.id == debug::RegisterID::kARMv8_tpidr || rv.id == debug::RegisterID::kARMv8_vg;
       });
 
       weak_this->SetRegisterCategory(result.category, result.registers);
-
-      if (cb)
-        cb(Err());
     }
+    cb(Err());
   });
 }
 

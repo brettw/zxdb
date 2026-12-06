@@ -292,7 +292,7 @@ TEST_F(LinuxTaskTest, AttachExistingWorkersAndRegisters) {
       auto unsupported = thread->WriteRegisters(
           {debug::RegisterValue(debug::RegisterID::kX64_mxcsr, uint64_t{0})});
       ASSERT_TRUE(unsupported.has_error());
-      EXPECT_EQ("Linux can't write the mxcsr register.", unsupported.err().message());
+      EXPECT_EQ("The mxcsr register needs a 4-byte value.", unsupported.err().message());
     }
     observer.process->Detach();
     for (const auto& thread : threads)
@@ -484,6 +484,31 @@ TEST_F(LinuxTaskTest, FloatingPointRegisters) {
       EXPECT_EQ(1u, sizes[debug::RegisterID::kX64_ftw]);
       EXPECT_EQ(8u, sizes[debug::RegisterID::kX64_fip]);
       EXPECT_EQ(16u, sizes[debug::RegisterID::kX64_st7]);
+
+      // Exercise the native vector width and the low XMM alias on each stopped thread.
+      using ID = debug::RegisterID;
+      auto vectors = thread.ReadRegisters({debug::RegisterCategory::kVector});
+      auto saved = debug::GetRegisterData(vectors, ID::kX64_zmm1);
+      ASSERT_TRUE(saved.size() == 16 || saved.size() == 32 || saved.size() == 64);
+      std::vector<uint8_t> pattern(saved.size(), 0x30 + i);
+      ASSERT_TRUE(thread.WriteRegisters({{ID::kX64_zmm1, pattern}}).ok());
+      std::vector<uint8_t> low(16, 0x80 + i);
+      uint32_t mxcsr = original->mxcsr ^ (1u << 13);  // Change the rounding mode.
+      auto edited = thread.WriteRegisters({{ID::kX64_xmm1, low},
+                                           {ID::kX64_mxcsr, mxcsr},
+                                           {ID::kX64_fcw, static_cast<uint16_t>(original->cwd)}});
+      ASSERT_TRUE(edited.ok()) << edited.err().message();
+      std::copy(low.begin(), low.end(), pattern.begin());
+      EXPECT_TRUE(
+          std::ranges::equal(pattern, debug::GetRegisterData(edited.value(), ID::kX64_zmm1)));
+      auto native = linux::ReadFloatingPointRegisters(thread.GetKoid());
+      ASSERT_TRUE(native);
+      EXPECT_EQ(mxcsr, native->mxcsr);
+      EXPECT_EQ(0, memcmp(low.data(), &native->xmm_space[4], low.size()));
+      ASSERT_TRUE(thread
+                      .WriteRegisters({{ID::kX64_zmm1, {saved.begin(), saved.end()}},
+                                       {ID::kX64_mxcsr, original->mxcsr}})
+                      .ok());
 
       // Each thread gets different values.
       uint16_t fcw = static_cast<uint16_t>(0x27f + i);

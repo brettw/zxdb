@@ -4,6 +4,8 @@
 
 #include "src/developer/debug/zxdb/expr/register_utils.h"
 
+#include <bit>
+
 #include "src/developer/debug/shared/register_info.h"
 #include "src/developer/debug/zxdb/expr/builtin_types.h"
 #include "src/developer/debug/zxdb/expr/find_name.h"
@@ -40,6 +42,11 @@ ErrOrValue RegisterDataToValue(ExprLanguage lang, debug::RegisterID id,
   switch (info->format) {
     case debug::RegisterFormat::kGeneral:
     case debug::RegisterFormat::kSpecial: {
+      // Scalable predicate registers can be wider than the largest scalar type.
+      if (id >= debug::RegisterID::kARMv8_ffr && id <= debug::RegisterID::kARMv8_p15 &&
+          (data.size() > 16 || !std::has_single_bit(data.size())))
+        return VectorRegisterToValue(id, VectorRegisterFormat::kUnsigned8,
+                                     std::vector<uint8_t>(data.begin(), data.end()));
       return ExprValue(GetBuiltinUnsignedType(lang, data.size()),
                        std::vector<uint8_t>(data.begin(), data.end()), source);
     }
@@ -50,6 +57,11 @@ ErrOrValue RegisterDataToValue(ExprLanguage lang, debug::RegisterID id,
     }
 
     case debug::RegisterFormat::kVector: {
+      // The x86 agent stores the native bank under the canonical ZMM IDs. A shorter
+      // bank supplies XMM/YMM aliases but cannot satisfy an explicit ZMM expression.
+      if (id >= debug::RegisterID::kX64_zmm0 && id <= debug::RegisterID::kX64_zmm31 &&
+          data.size() != 64)
+        return GetUnavailableRegisterErr(id);
       return VectorRegisterToValue(id, vector_fmt, std::vector<uint8_t>(data.begin(), data.end()));
     }
 

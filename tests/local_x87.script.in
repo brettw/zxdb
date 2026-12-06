@@ -9,10 +9,27 @@ on bp 1
 7.5
 [zxdb] print y * 2
 15
+[zxdb] set vector-format = u32
+[zxdb] print xmm15[0] == 12345
+true
+[zxdb] print xmm15[1] = 6789
+6789
+[zxdb] print xmm15[1] == 6789
+true
+[zxdb] print xmm15[0] == 12345
+true
+[zxdb] regs -v
+mxcsr
 [zxdb] print -x fcw
 0x37f
 [zxdb] regs -f
 st0  7.500000000000000000e+00
+[zxdb] print mm7[1] == 0xf0000000
+true
+[zxdb] print mm7[1] = 0xc0000000
+3221225472
+[zxdb] print y == 6
+true
 [zxdb] print st0 = 10
 10
 [zxdb] print y

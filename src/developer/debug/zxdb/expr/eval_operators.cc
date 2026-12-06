@@ -78,8 +78,12 @@ void AssignRegisterWithExistingValue(const fxl::RefPtr<EvalContext>& context,
     // Do these computations in signed numbers because weird symbol data could give
     // data.size() - offset => negative number.
     int byte_shift = static_cast<int>((dest.bit_shift() + info.shift) / 8);
+    // Canonical registers can have a per-thread width (arm64 SVE).
+    int register_bits =
+        info.id == info.canonical_id ? static_cast<int>(existing_data.size() * 8) : info.bits;
     int byte_length =
-        (dest.is_bitfield() ? std::min(static_cast<int>(dest.bit_size()), info.bits) : info.bits) /
+        (dest.is_bitfield() ? std::min(static_cast<int>(dest.bit_size()), register_bits)
+                            : register_bits) /
         8;
 
     // Clamp the range to within the buffer in case anything is corrupted.

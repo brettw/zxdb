@@ -103,8 +103,13 @@ zx_status_t ReadVectorRegs(const zx::thread& thread, std::vector<debug::Register
   }
 
   uint32_t base = std::to_underlying(RegisterID::kARMv8_v0);
-  for (size_t i = 0; i < 32; i++)
+  for (size_t i = 0; i < 32; i++) {
     out.emplace_back(static_cast<RegisterID>(base + i), 16u, &vec_regs.v[i]);
+    if (have_sve_regs) {
+      auto z = static_cast<RegisterID>(std::to_underlying(RegisterID::kARMv8_z0) + i);
+      out.emplace_back(z, sizeof(vec_regs.v[i]), &vec_regs.v[i]);
+    }
+  }
 
   return ZX_OK;
 }

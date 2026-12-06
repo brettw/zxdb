@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "src/developer/debug/shared/arch.h"
+#include "src/developer/debug/shared/platform.h"
 #include "src/developer/debug/shared/register_value.h"
 #include "src/developer/debug/zxdb/expr/vector_register_format.h"
 #include "src/developer/debug/zxdb/format/output_buffer.h"
@@ -21,6 +22,8 @@ namespace zxdb {
 struct FormatRegisterOptions {
   // What arch this FormatRegisters call belongs to.
   debug::Arch arch = debug::Arch::kUnknown;
+
+  debug::Platform platform = debug::Platform::kUnknown;
 
   // Whether to print extra information about the registers.
   bool extended = false;

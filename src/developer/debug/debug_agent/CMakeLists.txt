@@ -31,6 +31,7 @@ add_library(debug_agent STATIC
   linux_task.cc
   linux_thread_handle.cc
   linux_utils.cc
+  linux_vector_registers.cc
   posix/file_descriptor_shuffle.cc
   arch_x64.cc
   debug_registers_x64.cc
