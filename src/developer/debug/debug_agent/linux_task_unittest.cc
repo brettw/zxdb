@@ -88,6 +88,9 @@ class ProcessObserver : public ProcessHandleObserver {
   void OnThreadExiting(std::unique_ptr<ExceptionHandle>) override { ++thread_exits; }
   void OnException(std::unique_ptr<ExceptionHandle> exception) override {
     ++signals;
+    auto owner = exception->GetProcessHandle();
+    ASSERT_TRUE(owner);
+    EXPECT_EQ(process->GetKoid(), owner->GetKoid());
     auto record = exception->GetRecord();
     EXPECT_NE(0, record.linux_signal);
     if (record.linux_signal == SIGSTOP) {
@@ -128,9 +131,13 @@ class LinuxTaskTest : public testing::Test {
   }
   void TearDown() override { loop.Cleanup(); }
   void RunInferior(const char* mode, int expected_threads = 0, int expected_children = 0) {
+    ProcessObserver observer(loop);
+    RunInferior(observer, mode, expected_threads, expected_children);
+  }
+  void RunInferior(ProcessObserver& observer, const char* mode, int expected_threads,
+                   int expected_children = 0) {
     LinuxBinaryLauncher launcher;
     ASSERT_TRUE(launcher.Setup({LINUX_LIFECYCLE_INFERIOR, mode}).ok());
-    ProcessObserver observer(loop);
     observer.process = launcher.GetProcess();
     ASSERT_TRUE(observer.process->Attach(&observer, {}).ok());
     int pid = observer.process->GetKoid();
@@ -166,13 +173,50 @@ TEST_F(LinuxTaskTest, VforkExit) { RunInferior("vfork-exit"); }
 TEST_F(LinuxTaskTest, LeaderExec) { RunInferior("exec", 2); }
 TEST_F(LinuxTaskTest, WorkerExec) { RunInferior("worker-exec", 3); }
 
-TEST_F(LinuxTaskTest, CloneAndFinalReap) { RunInferior("threads", 2); }
+TEST_F(LinuxTaskTest, CloneAndFinalReap) {
+  struct Observer : ProcessObserver {
+    using ProcessObserver::ProcessObserver;
+    std::unique_ptr<ProcessHandle> retained;
+
+    void OnThreadStarting(std::unique_ptr<ExceptionHandle> exception) override {
+      if (!retained) {
+        retained = exception->GetProcessHandle();
+        ASSERT_TRUE(retained);
+        EXPECT_EQ(process->GetKoid(), retained->GetKoid());
+        EXPECT_FALSE(retained->IsAttached());
+        EXPECT_TRUE(retained->Attach(this, {}).has_error());
+      }
+      ProcessObserver::OnThreadStarting(std::move(exception));
+    }
+    void OnThreadExiting(std::unique_ptr<ExceptionHandle> exception) override {
+      EXPECT_EQ(process->GetKoid(), exception->GetPid());
+      EXPECT_NE(exception->GetTid(), exception->GetPid());
+      auto handle = exception->GetProcessHandle();
+      ASSERT_TRUE(handle);
+      EXPECT_EQ(process->GetKoid(), handle->GetKoid());
+      EXPECT_EQ(-1, handle->GetReturnCode());
+      ProcessObserver::OnThreadExiting(std::move(exception));
+    }
+  } observer(loop);
+
+  RunInferior(observer, "threads", 2);
+  observer.process.reset();
+  ASSERT_TRUE(observer.retained);
+  EXPECT_EQ(7, observer.retained->GetReturnCode());
+}
 TEST_F(LinuxTaskTest, LeaderExitWaitsForWorker) { RunInferior("leader-exit", 1); }
 TEST_F(LinuxTaskTest, CloneProcessUsesItsOwnTgid) { RunInferior("clone-process", 0, 1); }
 TEST_F(LinuxTaskTest, ForkCollectsInitialStop) { RunInferior("fork", 0, 1); }
 TEST_F(LinuxTaskTest, GroupStopAndContinue) { RunInferior("group-stop"); }
 TEST_F(LinuxTaskTest, ForwardSignal) { RunInferior("signal"); }
 TEST_F(LinuxTaskTest, ForwardProgramTraps) { RunInferior("trap"); }
+
+TEST_F(LinuxTaskTest, MissingLaunchInput) {
+  LinuxBinaryLauncher launcher({.stdin_path = "/dev/null/missing"});
+  auto status = launcher.Setup({LINUX_LIFECYCLE_INFERIOR, "output"});
+  ASSERT_TRUE(status.has_error());
+  EXPECT_NE(std::string::npos, status.message().find("/dev/null/missing"));
+}
 
 TEST_F(LinuxTaskTest, ExceptionStrategySettings) {
   using Strategy = debug_ipc::ExceptionStrategy;

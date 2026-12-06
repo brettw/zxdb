@@ -30,7 +30,8 @@ const char kRunHelp[] = R"(
   Alias: "r"
 
   Run the given binary with the given arguments. This command is supported only
-  when debugging programs running on Linux.
+  when debugging programs running on Linux. To supply standard input to local
+  programs, start zxdb with --inferior-stdin=<file or separate terminal path>.
 
 Why "run" is not supported on Fuchsia
 

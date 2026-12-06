@@ -162,14 +162,6 @@ Sources: [Linux thread registers][linux-thread], [Linux general-register mapping
   [Linux thread handle][linux-thread], [Linux task decoding][linux-task],
   [Fuchsia ARM64 backend][zircon-arm64].
 
-- [ ] **L16 · P3 · Report the Linux system version.**
-  Linux `GetSystemVersion()` always returns `Unknown`; Fuchsia supplies its
-  system version. CPU count and physical memory are already implemented on Linux.
-  **Complete when:** `SysInfo` and its console consumer show a meaningful Linux
-  version with a defined failure fallback and test coverage.
-  Sources: [Linux system interface][linux-system],
-  [Fuchsia system interface][zircon-system].
-
 ## Platform-specific decisions
 
 - [ ] **L17 · P2 · Define observation-only attachment.**
@@ -362,8 +354,6 @@ implementation changes or full test-suite run were made.
 [cmake]: ../CMakeLists.txt
 [linux-arm64]: ../src/developer/debug/debug_agent/linux_arch_arm64.cc
 [zircon-arm64]: ../src/developer/debug/debug_agent/zircon_arch_arm64.cc
-[linux-system]: ../src/developer/debug/debug_agent/linux_system_interface.h
-[zircon-system]: ../src/developer/debug/debug_agent/zircon_system_interface.cc
 [linux-exception]: ../src/developer/debug/debug_agent/linux_exception_handle.cc
 [zircon-exception]: ../src/developer/debug/debug_agent/zircon_exception_handle.cc
 [system]: ../src/developer/debug/zxdb/client/system.cc

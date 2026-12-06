@@ -147,7 +147,7 @@ int ConsoleMain(int argc, const char* argv[]) {
 #if SUPPORTS_LOCAL_AGENT
   // Fork before initializing the message loop or starting any threads.
   if (options.local) {
-    auto result = ForkLocalAgent(inherited_sigpipe_ignored, options.debug_mode);
+    auto result = ForkLocalAgent(inherited_sigpipe_ignored, options);
     if (!result.connection)
       return result.exit_code;
     local_connection = std::move(result.connection);

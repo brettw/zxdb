@@ -5,17 +5,24 @@
 #ifndef SRC_DEVELOPER_DEBUG_DEBUG_AGENT_LINUX_BINARY_LAUNCHER_H_
 #define SRC_DEVELOPER_DEBUG_DEBUG_AGENT_LINUX_BINARY_LAUNCHER_H_
 
+#include <string>
+#include <utility>
+
 #include "src/developer/debug/debug_agent/binary_launcher.h"
 #include "src/developer/debug/debug_agent/linux_suspend_handle.h"
 #include "src/developer/debug/debug_agent/linux_task.h"
 
 namespace debug_agent {
 
+struct LinuxLaunchOptions {
+  // Signal disposition inherited by the frontend before it set up its own handlers.
+  bool inherited_sigpipe_ignored = false;
+  std::string stdin_path = "/dev/null";
+};
+
 class LinuxBinaryLauncher : public BinaryLauncher {
  public:
-  // Preserve ignored SIGPIPE inherited by the frontend, not its own ignored setting.
-  explicit LinuxBinaryLauncher(bool inherited_sigpipe_ignored = false)
-      : inherited_sigpipe_ignored_(inherited_sigpipe_ignored) {}
+  explicit LinuxBinaryLauncher(LinuxLaunchOptions options = {}) : options_(std::move(options)) {}
   ~LinuxBinaryLauncher() override;
 
   // BinaryLauncher implementation:
@@ -25,8 +32,9 @@ class LinuxBinaryLauncher : public BinaryLauncher {
   debug::Status Start() override;
 
  private:
+  LinuxLaunchOptions options_;
+
   // These are valid after Setup().
-  bool inherited_sigpipe_ignored_;
   int pid_ = 0;
   fxl::RefPtr<LinuxTask> task_;
 

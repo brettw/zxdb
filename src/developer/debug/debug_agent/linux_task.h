@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <zircon/syscalls/debug.h>
 
+#include <memory>
 #include <optional>
 
 #include "src/developer/debug/debug_agent/arch_types.h"
@@ -38,11 +39,17 @@ class ProcessHandleObserver;
 class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
  public:
   int pid() const { return pid_; }
+  int tgid() const { return process_->tgid; }
+  int process_exit_code() const { return process_->exit_code; }
+
+  // Open an unattached task in this thread group. Process identity and exit status
+  // outlive individual tasks, while each attachment owns its own ptrace events.
+  fxl::RefPtr<LinuxTask> OpenTaskInGroup(int tid) const;
 
   // Registers/unregisters this task with ptrace for getting exceptions. Attach() and Detach() can
   // be called multiple times without side effects.
   bool is_attached() const { return is_attached_; }
-  debug::Status Attach();
+  debug::Status Attach(bool adopt_traced_worker = false);
   debug::Status Detach();
   debug::Status ResumeIfReady() { return suspend_count_ == 0 ? Resume() : debug::Status(); }
   bool single_step() const { return single_step_; }
@@ -80,7 +87,6 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
     ++generation_;
     process_watch_handle_.StopWatching();
   }
-  int exit_code() const { return exit_code_; }
 
  private:
   FRIEND_REF_COUNTED_THREAD_SAFE(LinuxTask);
@@ -107,9 +113,15 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   friend LinuxExceptionHandle;
   friend LinuxSuspendHandle;
 
+  struct ProcessState {
+    const int tgid;
+    int exit_code = -1;
+  };
+
   // Depending on how a task is created, it might already be attached via ptrace. If so, set
   // is_attached to prevent re-attempting to attach.
-  explicit LinuxTask(uint64_t pid, bool is_attached = false);
+  explicit LinuxTask(int pid, bool is_attached = false);
+  LinuxTask(int tid, bool is_attached, std::shared_ptr<ProcessState> process);
   ~LinuxTask();
 
   void OnPidReady(int pid, int status);
@@ -141,6 +153,7 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   void RecordSuspendError(debug::Status error);
 
   int pid_ = 0;
+  std::shared_ptr<ProcessState> process_;
 
   bool is_attached_ = false;
 
@@ -182,7 +195,6 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   std::optional<zx_thread_state_debug_regs_t> original_debug_regs_;
 
   bool exiting_ = false;
-  int exit_code_ = -1;
 
   fxl::WeakPtrFactory<LinuxTask> weak_factory_;
 };

@@ -10,6 +10,7 @@
 
 #include "src/developer/debug/debug_agent/debug_registers.h"
 #include "src/developer/debug/debug_agent/linux_arch.h"
+#include "src/developer/debug/debug_agent/linux_process_handle.h"
 #include "src/developer/debug/debug_agent/linux_task.h"
 #include "src/developer/debug/debug_agent/linux_thread_handle.h"
 #include "src/developer/debug/debug_agent/linux_utils.h"
@@ -83,8 +84,7 @@ std::unique_ptr<ThreadHandle> LinuxExceptionHandle::GetThreadHandle() const {
 }
 
 std::unique_ptr<ProcessHandle> LinuxExceptionHandle::GetProcessHandle() const {
-  // not implemented yet.
-  return nullptr;
+  return std::make_unique<LinuxProcessHandle>(task_->OpenTaskInGroup(task_->tgid()));
 }
 
 debug_ipc::ExceptionType LinuxExceptionHandle::GetType(const ThreadHandle& thread) const {
@@ -125,11 +125,7 @@ debug_ipc::ExceptionRecord LinuxExceptionHandle::GetRecord() const {
   return record;
 }
 
-uint64_t LinuxExceptionHandle::GetPid() const {
-  auto status = linux::GetStatus(task_->pid());
-  auto found = status.find("Tgid");
-  return found == status.end() ? 0 : strtoull(found->second.c_str(), nullptr, 10);
-}
+uint64_t LinuxExceptionHandle::GetPid() const { return task_->tgid(); }
 
 uint64_t LinuxExceptionHandle::GetTid() const { return task_->pid(); }
 }  // namespace debug_agent

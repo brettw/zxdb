@@ -60,7 +60,8 @@ debug::Status PtraceWriteWrapper(pid_t pid, uintptr_t word_address, uintptr_t da
 
 LinuxProcessHandle::LinuxProcessHandle(fxl::RefPtr<LinuxTask> task) : task_(std::move(task)) {
   tasks_[task_->pid()] = task_;
-  task_->SetObserver(this);
+  if (task_->is_attached())
+    task_->SetObserver(this);
 }
 
 LinuxProcessHandle::~LinuxProcessHandle() {
@@ -108,7 +109,7 @@ std::vector<std::unique_ptr<ThreadHandle>> LinuxProcessHandle::GetChildThreads()
     for (int pid : linux::GetDirectoryPids(fxl::StringPrintf("/proc/%d/task", task_->pid()))) {
       auto found = tasks_.find(pid);
       result.push_back(std::make_unique<LinuxThreadHandle>(
-          found == tasks_.end() ? fxl::MakeRefCounted<LinuxTask>(pid) : found->second));
+          found == tasks_.end() ? task_->OpenTaskInGroup(pid) : found->second));
     }
   }
 
@@ -118,7 +119,7 @@ std::vector<std::unique_ptr<ThreadHandle>> LinuxProcessHandle::GetChildThreads()
 debug::Status LinuxProcessHandle::Kill() {
   if (kill(task_->pid(), SIGKILL) != 0)
     return debug::ErrnoStatus(errno);
-  if (!observer_) {
+  if (task_->is_attached() && !observer_) {
     // A failed fork setup has no frontend owner to consume terminal events.
     int status;
     pid_t result;
@@ -153,8 +154,9 @@ debug::Status LinuxProcessHandle::Attach(ProcessHandleObserver* observer, Attach
       if (found != tasks_.end() && found->second->is_attached() &&
           (found->second->is_suspended() || found->second->is_exiting()))
         continue;
-      auto task = found == tasks_.end() ? fxl::MakeRefCounted<LinuxTask>(pid) : found->second;
-      auto status = task->Attach();
+      auto task = found == tasks_.end() ? task_->OpenTaskInGroup(pid) : found->second;
+      // Only a process we already trace can have created an auto-attached worker.
+      auto status = task->Attach(pid != task_->pid() && IsAttached());
       if (status.has_error()) {
         if (linux::GetStatus(pid).empty())
           continue;  // Thread exited during enumeration.

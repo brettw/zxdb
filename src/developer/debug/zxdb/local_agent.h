@@ -11,6 +11,8 @@
 
 namespace zxdb {
 
+struct CommandLineOptions;
+
 struct LocalAgentResult {
   // The parent owns the connection. The child and failure paths return an exit code instead.
   std::unique_ptr<debug::BufferedStream> connection;
@@ -19,7 +21,7 @@ struct LocalAgentResult {
 
 // Creates a debug_agent by forking this process and running the agent code in the resulting
 // process. The signal flag records the disposition before the frontend ignores SIGPIPE.
-LocalAgentResult ForkLocalAgent(bool inherited_sigpipe_ignored, bool debug_mode = false);
+LocalAgentResult ForkLocalAgent(bool inherited_sigpipe_ignored, const CommandLineOptions& options);
 
 }  // namespace zxdb
 

@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "src/developer/debug/debug_agent/linux_binary_launcher.h"
 #include "src/developer/debug/debug_agent/linux_component_manager.h"
 #include "src/developer/debug/debug_agent/linux_limbo_provider.h"
 #include "src/developer/debug/debug_agent/system_interface.h"
@@ -15,7 +16,7 @@ namespace debug_agent {
 
 class LinuxSystemInterface final : public SystemInterface {
  public:
-  explicit LinuxSystemInterface(bool inherited_sigpipe_ignored = false);
+  explicit LinuxSystemInterface(LinuxLaunchOptions options = {});
 
   // SystemInterface implementation:
   uint32_t GetNumCpus() const override;
@@ -24,10 +25,10 @@ class LinuxSystemInterface final : public SystemInterface {
   std::unique_ptr<BinaryLauncher> GetLauncher() const override;
   ComponentManager& GetComponentManager() override { return component_manager_; }
   LimboProvider& GetLimboProvider() override { return limbo_provider_; }
-  std::string GetSystemVersion() override { return "Unknown"; }
+  std::string GetSystemVersion() override;
 
  private:
-  bool inherited_sigpipe_ignored_;
+  LinuxLaunchOptions launch_options_;
   LinuxComponentManager component_manager_;
   LinuxLimboProvider limbo_provider_;
 };

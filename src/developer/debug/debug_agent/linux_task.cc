@@ -133,15 +133,22 @@ debug::Status AttachPermissionError(int tid, std::map<std::string, std::string> 
 
 }  // namespace
 
-LinuxTask::LinuxTask(uint64_t pid, bool is_attached)
-    : pid_(pid), is_attached_(is_attached), weak_factory_(this) {}
+LinuxTask::LinuxTask(int pid, bool is_attached)
+    : LinuxTask(pid, is_attached, std::make_shared<ProcessState>(pid)) {}
+
+LinuxTask::LinuxTask(int tid, bool is_attached, std::shared_ptr<ProcessState> process)
+    : pid_(tid), process_(std::move(process)), is_attached_(is_attached), weak_factory_(this) {}
+
+fxl::RefPtr<LinuxTask> LinuxTask::OpenTaskInGroup(int tid) const {
+  return fxl::MakeRefCounted<LinuxTask>(tid, false, process_);
+}
 
 LinuxTask::~LinuxTask() {
   if (is_attached_)
     Detach();
 }
 
-debug::Status LinuxTask::Attach() {
+debug::Status LinuxTask::Attach(bool adopt_traced_worker) {
   if (is_attached_)
     return debug::Status();
 
@@ -155,7 +162,7 @@ debug::Status LinuxTask::Attach() {
     // A worker created during attachment may already have been traced by a
     // parent's CLONE option. Adopt it only when this tracer owns it.
     std::map<std::string, std::string> status = linux::GetStatus(pid_);
-    if (status["TracerPid"] != std::to_string(getpid()))
+    if (!adopt_traced_worker || status["TracerPid"] != std::to_string(getpid()))
       return AttachPermissionError(pid_, std::move(status));
     initial_stop_pending_ = true;
   }
@@ -296,8 +303,10 @@ void LinuxTask::DispatchEvent(const SignalRecord& record) {
     is_attached_ = false;
     ++generation_;
     process_watch_handle_.StopWatching();
-    exit_code_ =
-        WIFEXITED(record.status) ? WEXITSTATUS(record.status) : 128 + WTERMSIG(record.status);
+    if (pid_ == tgid()) {
+      process_->exit_code =
+          WIFEXITED(record.status) ? WEXITSTATUS(record.status) : 128 + WTERMSIG(record.status);
+    }
     ++suspend_count_;
     if (vfork_parent_) {
       --suspend_count_;
@@ -397,12 +406,12 @@ void LinuxTask::CollectChild(int pid, int status) {
     auto exception =
         std::make_unique<LinuxExceptionHandle>(debug_ipc::ExceptionType::kThreadStarting, child);
     auto child_status = linux::GetStatus(pid);
-    auto parent_status = linux::GetStatus(pid_);
     if (child->vfork_parent_) {
       observer_->OnVforkStarting(std::move(exception));
       return;  // Hold the parent's event token until the shared image is released.
     }
-    if (!child_status["Tgid"].empty() && child_status["Tgid"] == parent_status["Tgid"]) {
+    if (child_status["Tgid"] == std::to_string(tgid())) {
+      child->process_ = process_;
       child->inherited_instructions_.clear();  // A thread shares the parent's instructions.
       child->unknown_clone_parent_.reset();
       observer_->OnThreadStarting(std::move(exception));

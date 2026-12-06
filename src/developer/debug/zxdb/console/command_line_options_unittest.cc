@@ -26,6 +26,8 @@ class CommandLineMode : public testing::Test {
 TEST_F(CommandLineMode, Local) {
   EXPECT_FALSE(Parse({}).has_error());
   EXPECT_TRUE(options.local);
+  ASSERT_FALSE(Parse({"--inferior-stdin=/dev/pts/123"}).has_error());
+  EXPECT_EQ("/dev/pts/123", options.inferior_stdin);
   for (const auto& args : std::vector<std::vector<const char*>>{
            {"--", "program", "-x"}, {"--local", "--", "program", "-x"}}) {
     ASSERT_FALSE(Parse(args).has_error());
@@ -40,6 +42,7 @@ TEST_F(CommandLineMode, OtherModes) {
     SCOPED_TRACE(mode);
     ASSERT_FALSE(Parse({mode}).has_error());
     EXPECT_FALSE(options.local);
+    EXPECT_TRUE(Parse({mode, "--inferior-stdin=input"}).has_error());
     EXPECT_THAT(Parse({"--local", mode}).error_message(), testing::HasSubstr("--local cannot"));
     EXPECT_THAT(Parse({mode, "program"}).error_message(), testing::HasSubstr("program arguments"));
   }

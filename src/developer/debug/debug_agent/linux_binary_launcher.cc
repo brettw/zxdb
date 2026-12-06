@@ -44,7 +44,7 @@ size_t GetMaxFds() {
   return static_cast<size_t>(max_fds);
 }
 
-void CloseSuperfluousFds(const posix::InjectiveMultimap& saved_mapping) {
+void CloseSuperfluousFds() {
   // DANGER: no calls to malloc or locks are allowed from now on:
   // http://crbug.com/36678
 
@@ -58,15 +58,6 @@ void CloseSuperfluousFds(const posix::InjectiveMultimap& saved_mapping) {
       const int fd = static_cast<int>(i);
       if (fd == STDIN_FILENO || fd == STDOUT_FILENO || fd == STDERR_FILENO)
         continue;
-      // Cannot use STL iterators here, since debug iterators use locks.
-      size_t j;
-      for (j = 0; j < saved_mapping.size(); j++) {
-        if (fd == saved_mapping[j].dest)
-          break;
-      }
-      if (j < saved_mapping.size())
-        continue;
-
       // Since we're just trying to close anything we can find, ignore any error return values of
       // close().
       close(fd);
@@ -89,14 +80,6 @@ void CloseSuperfluousFds(const posix::InjectiveMultimap& saved_mapping) {
       continue;
     }
     if (fd == STDIN_FILENO || fd == STDOUT_FILENO || fd == STDERR_FILENO)
-      continue;
-    // Cannot use STL iterators here, since debug iterators use locks.
-    size_t i;
-    for (i = 0; i < saved_mapping.size(); i++) {
-      if (fd == saved_mapping[i].dest)
-        break;
-    }
-    if (i < saved_mapping.size())
       continue;
     if (fd == dir_fd)
       continue;
@@ -125,6 +108,16 @@ debug::Status LinuxBinaryLauncher::Setup(const std::vector<std::string>& argv) {
   if (argv.empty())
     return debug::Status("No program specified");
 
+  // Opening a FIFO must not block the agent. The inferior gets normal blocking reads.
+  fbl::unique_fd input(HANDLE_EINTR(
+      open(options_.stdin_path.c_str(), O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC)));
+  if (!input.is_valid() || fcntl(input.get(), F_SETFL, 0) == -1) {
+    int error = errno;
+    return debug::ErrnoStatus(
+        error, fxl::StringPrintf("Cannot open inferior stdin '%s': %s", options_.stdin_path.c_str(),
+                                 strerror(error)));
+  }
+
   // Create the pipes to redirect stdout and stderr. Note: [0] = read, [1] = write
   int stdout_pipe[2] = {0, 0};
   if (pipe2(stdout_pipe, 0) != 0) {
@@ -146,12 +139,10 @@ debug::Status LinuxBinaryLauncher::Setup(const std::vector<std::string>& argv) {
   }
   fbl::unique_fd gate_read(gate[0]), gate_write(gate[1]);
 
-  // For redirecting stdin, stdout, and stderr. This needs to be allocated before forking to avoid
-  // allocating in the child. We need two copies because one will be destructively modified.
-  posix::InjectiveMultimap fd_shuffle1;
-  posix::InjectiveMultimap fd_shuffle2;
-  fd_shuffle1.reserve(3);
-  fd_shuffle2.reserve(3);
+  // Allocate the descriptor mapping before fork.
+  posix::InjectiveMultimap shuffle{{input.get(), STDIN_FILENO, false},
+                                   {stdout_pipe[1], STDOUT_FILENO, false},
+                                   {stderr_pipe[1], STDERR_FILENO, false}};
 
   // Construct the parameter array.
   std::vector<char*> ptrs;
@@ -162,7 +153,7 @@ debug::Status LinuxBinaryLauncher::Setup(const std::vector<std::string>& argv) {
   sigset_t target_mask = debug::MessageLoopLinux::Current()->original_signal_mask();
   struct sigaction pipe_action{};
   // Exec preserves ignored dispositions and resets caught signals to default.
-  pipe_action.sa_handler = inherited_sigpipe_ignored_ ? SIG_IGN : SIG_DFL;
+  pipe_action.sa_handler = options_.inherited_sigpipe_ignored ? SIG_IGN : SIG_DFL;
   sigemptyset(&pipe_action.sa_mask);
 
   pid_ = fork();
@@ -183,33 +174,12 @@ debug::Status LinuxBinaryLauncher::Setup(const std::vector<std::string>& argv) {
     // parent) exit handlers, which might do things like block waiting for threads that don't even
     // exist in the child.
 
-    // Map /dev/null to stdin so programs waiting for input (as for readline) don't hang.
-    {
-      int null_fd = HANDLE_EINTR(open("/dev/null", O_RDONLY));
-      if (null_fd == -1) {
-        _exit(127);
-      }
-
-      int new_null_fd = HANDLE_EINTR(dup2(null_fd, STDIN_FILENO));
-      if (new_null_fd != STDIN_FILENO) {
-        _exit(127);
-      }
-      if (null_fd != STDIN_FILENO)
-        IGNORE_EINTR(close(null_fd));
-    }
-
-    // Redirect output to our pipes (for both copies of the shuffle structure).
-    fd_shuffle1.push_back(posix::InjectionArc(stdout_pipe[1], STDOUT_FILENO, false));
-    fd_shuffle2.push_back(posix::InjectionArc(stdout_pipe[1], STDOUT_FILENO, false));
-    fd_shuffle1.push_back(posix::InjectionArc(stderr_pipe[1], STDERR_FILENO, false));
-    fd_shuffle2.push_back(posix::InjectionArc(stderr_pipe[1], STDERR_FILENO, false));
-
-    // NOTE: fd_shuffle1 is destructively mutated by this call: it can not be used after this.
-    if (!posix::ShuffleFileDescriptors(&fd_shuffle1)) {
+    if (!posix::ShuffleFileDescriptors(&shuffle))
       _exit(127);
-    }
-
-    CloseSuperfluousFds(fd_shuffle2);
+    // An identity mapping does not call dup2 to clear close-on-exec.
+    if (input.get() == STDIN_FILENO && fcntl(STDIN_FILENO, F_SETFD, 0) == -1)
+      _exit(127);
+    CloseSuperfluousFds();
 
     if (sigprocmask(SIG_SETMASK, &target_mask, nullptr) == -1 ||
         sigaction(SIGPIPE, &pipe_action, nullptr) == -1)

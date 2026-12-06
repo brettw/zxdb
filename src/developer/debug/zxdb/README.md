@@ -45,10 +45,10 @@ Top-level host entry points in `//src/developer/debug/zxdb` include:
 - `zxdb::ConsoleMain(int argc, const char* argv[])` (`main.cc`): Host entry
   point that parses CLI flags, initializes `MessageLoopPoll` and `Session`, and
   runs the console or DAP server.
-- `zxdb::ForkLocalAgent(bool inherited_sigpipe_ignored, bool debug_mode)` and `zxdb::LocalAgentResult` (`local_agent.h`,
+- `zxdb::ForkLocalAgent(bool inherited_sigpipe_ignored, const CommandLineOptions& options)` and `zxdb::LocalAgentResult` (`local_agent.h`,
   `local_agent.cc`): Forks a local Linux `debug_agent` over a
   `debug::BufferedBidiPipe` by default on Linux x86-64 and little-endian arm64 hosts.
-- `zxdb::RunLocalAgent(read_pipe, write_pipe, inherited_sigpipe_ignored, debug_mode)`
+- `zxdb::RunLocalAgent(read_pipe, write_pipe, inherited_sigpipe_ignored, options)`
   (`local_agent.cc`): Runs the child `debug_agent::DebugAgent` backed by
   `debug_agent::LinuxSystemInterface` on a `debug::MessageLoopPoll`.
 
@@ -77,6 +77,7 @@ Callers and entry points must preserve these invariants:
   the pipes and waits for the child. It kills and reaps a stuck agent after five seconds.
   Restart zxdb to start another built-in agent.
   Both communication pipes use CLOEXEC, and all failure paths release owned FDs.
+- `--inferior-stdin=PATH` selects a separate input file or terminal for local launches.
 - `--debug-mode` enables frontend and local-agent logs.
 
 ## Side Effects

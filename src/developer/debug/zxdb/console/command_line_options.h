@@ -24,6 +24,7 @@ struct CommandLineOptions {
   std::optional<std::string> connect;
   std::optional<std::string> unix_connect;
   bool local = false;
+  std::optional<std::string> inferior_stdin;
   bool debug_mode = false;
   std::optional<std::string> console_mode;
   std::optional<std::string> embedded_mode_context;

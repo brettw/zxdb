@@ -84,15 +84,18 @@ else()
 endif()
 
 foreach(LIFECYCLE_MODE IN ITEMS threads leader-exit exec worker-exec output stepi vfork vfork-exit)
+  set(input_option)
   if(LIFECYCLE_MODE STREQUAL "stepi")
     configure_file(local_stepi.script.in local_${LIFECYCLE_MODE}.script @ONLY)
   elseif(LIFECYCLE_MODE STREQUAL "output")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/inferior-input.txt" CONTENT "inferior stdin sentinel\n")
+    set(input_option "--inferior-stdin=${CMAKE_CURRENT_BINARY_DIR}/inferior-input.txt")
     configure_file(local_output.script.in local_${LIFECYCLE_MODE}.script @ONLY)
   else()
     configure_file(local_lifecycle.script.in local_${LIFECYCLE_MODE}.script @ONLY)
   endif()
   add_test(NAME local_${LIFECYCLE_MODE}
-    COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0
+    COMMAND zxdb --local ${input_option} --enable-debug-adapter --debug-adapter-port=0
       --symbol-cache=${CMAKE_CURRENT_BINARY_DIR}/symbol-cache
       --symbol-path=$<TARGET_FILE:linux_lifecycle_inferior>
       --script-file=${CMAKE_CURRENT_BINARY_DIR}/local_${LIFECYCLE_MODE}.script)

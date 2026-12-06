@@ -180,6 +180,14 @@ Callers and implementations must preserve these invariants:
   whose clone, fork, or vfork event is still pending delivery. A private fork
   child restores the original instructions saved when the agent collected its
   parent's fork event, including when detach cancels delivery of that event.
+- Linux system information reports the kernel name and release from `uname`.
+  An exception identifies its process by the thread group ID. Opening a handle
+  to inspect that process leaves ptrace event delivery with its owner. The
+  handle retains the thread group ID and shares the leader's final wait status.
+- The Linux launcher opens the configured stdin path for each launch.
+  The default is `/dev/null`. Stdout and stderr use the usual capture pipes.
+  Opening a named pipe returns immediately. Start the writer before launch
+  so the program can read its input before EOF.
 - Linux launch holds the initial exec stop through the launch reply and the first
   module notification. The client can install pending breakpoints before the
   first instruction, including for executables without an interpreter. Linux

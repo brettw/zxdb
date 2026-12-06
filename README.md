@@ -60,6 +60,21 @@ continue
 quit
 ```
 
+For interactive program input, run `tty; sleep infinity` in a second terminal.
+Start zxdb with the terminal path it printed, for example
+`./build/zxdb --inferior-stdin=/dev/pts/4`. Type program input in that terminal
+and debugger commands in zxdb. Program output still appears in zxdb. Use
+Ctrl-C in the second terminal to return to its shell when finished.
+
+For repeatable input, use `--inferior-stdin=/path/to/input.txt`. Each local
+launch opens the path afresh. Without the option, the program reads EOF from
+`/dev/null`.
+
+For a named pipe, start the writer before each launch. For example, create the
+pipe with `mkfifo input.fifo`, run `printf 'answer\n' >input.fifo &` in the
+shell, then launch the program with `--inferior-stdin=input.fifo`. If the
+program reads an empty pipe before a writer connects, it receives EOF.
+
 Compile the program with debug information (`-g`) for source-level debugging.
 In local mode, zxdb checks each module's directory first. It looks for a matching
 `.build-id/xx/yyyy.debug`, then the `.gnu_debuglink` file beside the module or

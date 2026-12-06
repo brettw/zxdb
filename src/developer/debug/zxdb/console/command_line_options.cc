@@ -35,6 +35,12 @@ const char kLocalHelp[] = R"(  --local
       In this mode, any non-switch parameters (or anything after '--') will be
       treated as the program to debug and its parameters.)";
 
+const char kInferiorStdinHelp[] = R"(  --inferior-stdin=<path>
+      Open this file or terminal for standard input each time the local agent launches a
+      program. The default is /dev/null. Use a separate terminal for interactive input.
+      For a named pipe, start the writer before launch. Reading an empty pipe with no
+      writer returns EOF.)";
+
 const char kNoLocalHelp[] = R"(  --no-local
       Starts without the built-in local agent. With no other connection options,
       zxdb starts disconnected. Program arguments require local debugging.)";
@@ -175,6 +181,10 @@ ErrOr<bool> SelectLocalMode(bool supports_local_agent, bool local, bool no_local
   if (local && !supports_local_agent)
     return Err("Local debugging is not supported on this platform.");
   bool use_local = supports_local_agent && !other_mode;
+  if (options.inferior_stdin && !use_local)
+    return Err("--inferior-stdin requires local debugging.");
+  if (options.inferior_stdin && options.inferior_stdin->empty())
+    return Err("--inferior-stdin requires an input path.");
   if (has_program && !use_local)
     return Err("Positional program arguments require local debugging.");
   return use_local;
@@ -195,6 +205,7 @@ cmdline::Status ParseCommandLine(int argc, const char* argv[], bool supports_loc
   bool no_local = false;
   parser.AddGeneralSwitch("local", 'l', kLocalHelp, [&local] { local = true; });
   parser.AddGeneralSwitch("no-local", 0, kNoLocalHelp, [&no_local] { no_local = true; });
+  parser.AddSwitch("inferior-stdin", 0, kInferiorStdinHelp, &CommandLineOptions::inferior_stdin);
   parser.AddSwitch("core", 0, kCoreHelp, &CommandLineOptions::core);
   parser.AddSwitch("debug-mode", 'd', kDebugModeHelp, &CommandLineOptions::debug_mode);
   parser.AddSwitch("console-mode", 0, kConsoleModeHelp, &CommandLineOptions::console_mode);

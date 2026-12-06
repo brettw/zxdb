@@ -5,15 +5,20 @@
 #include "src/developer/debug/debug_agent/linux_system_interface.h"
 
 #include <sys/sysinfo.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
-#include "src/developer/debug/debug_agent/linux_binary_launcher.h"
 #include "src/developer/debug/debug_agent/linux_job_handle.h"
 
 namespace debug_agent {
 
-LinuxSystemInterface::LinuxSystemInterface(bool inherited_sigpipe_ignored)
-    : inherited_sigpipe_ignored_(inherited_sigpipe_ignored), component_manager_(this) {}
+LinuxSystemInterface::LinuxSystemInterface(LinuxLaunchOptions options)
+    : launch_options_(std::move(options)), component_manager_(this) {}
+
+std::string LinuxSystemInterface::GetSystemVersion() {
+  utsname info{};
+  return uname(&info) == 0 ? std::string(info.sysname) + " " + info.release : "Unknown";
+}
 
 uint32_t LinuxSystemInterface::GetNumCpus() const {
   long count = sysconf(_SC_NPROCESSORS_ONLN);
@@ -31,7 +36,7 @@ std::unique_ptr<JobHandle> LinuxSystemInterface::GetRootJob() const {
 }
 
 std::unique_ptr<BinaryLauncher> LinuxSystemInterface::GetLauncher() const {
-  return std::make_unique<LinuxBinaryLauncher>(inherited_sigpipe_ignored_);
+  return std::make_unique<LinuxBinaryLauncher>(launch_options_);
 }
 
 }  // namespace debug_agent
