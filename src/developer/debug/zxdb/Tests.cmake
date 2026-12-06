@@ -721,6 +721,7 @@ add_executable(debug_agent_tests
   ../debug_agent/linux_process_handle_unittest.cc
   ../debug_agent/linux_task_unittest.cc
   ../debug_agent/software_breakpoint_unittest.cc
+  ../debug_agent/watchpoint_unittest.cc
   ../debug_agent/mock_thread.cc
   ../debug_agent/mock_process.cc
   ../debug_agent/mock_process_handle.cc

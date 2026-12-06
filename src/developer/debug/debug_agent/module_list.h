@@ -18,7 +18,7 @@ class ModuleList {
  public:
   using ModuleVector = std::vector<debug_ipc::Module>;
 
-  // Returns true if there were any changes, false if there were none.
+  // Returns true when a successful refresh changes the list. On error, keeps the last snapshot.
   bool Update(const ProcessHandle& process);
 
   // This vector will always be sorted by load address.

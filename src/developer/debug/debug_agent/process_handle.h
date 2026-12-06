@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "src/developer/debug/ipc/records.h"
+#include "src/developer/debug/shared/result.h"
 #include "src/developer/debug/shared/status.h"
 
 #if defined(__Fuchsia__)
@@ -150,11 +151,11 @@ class ProcessHandle {
   // returns the shared address space from the process, if present.
   virtual std::optional<debug_ipc::AddressRegion> GetSharedAddressSpace() const = 0;
 
-  // Returns the modules (shared libraries and the main binary) for the process. Will be empty on
-  // failure.
+  // Returns the modules (shared libraries and the main binary) for the process, or an inspection
+  // error.
   //
   // Prefer this version to calling the elf_utils variant because this one allows mocking.
-  virtual std::vector<debug_ipc::Module> GetModules() const = 0;
+  virtual debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetModules() const = 0;
 
   // Returns the handles opened by the process.
   virtual fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> GetHandles() const = 0;

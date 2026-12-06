@@ -216,8 +216,16 @@ uint64_t LinuxProcessHandle::GetLoaderBreakpointAddress() {
 }
 
 std::vector<debug_ipc::AddressRegion> LinuxProcessHandle::GetAddressSpace(uint64_t address) const {
+  return ReadAddressSpace(address).take_value_or_empty();
+}
+
+debug::Result<std::vector<debug_ipc::AddressRegion>, debug::Status>
+LinuxProcessHandle::ReadAddressSpace(uint64_t address) const {
+  auto maps = linux::GetMapsChecked(task_->pid());
+  if (maps.has_error())
+    return maps.err();
   std::vector<debug_ipc::AddressRegion> result;
-  for (auto& entry : linux::GetMaps(task_->pid())) {
+  for (auto& entry : maps.value()) {
     if (address && !entry.range.InRange(address))
       continue;  // Asking for a specific range this address isn't in.
 
@@ -251,18 +259,22 @@ std::optional<debug_ipc::AddressRegion> LinuxProcessHandle::GetSharedAddressSpac
   return std::nullopt;
 }
 
-std::vector<debug_ipc::Module> LinuxProcessHandle::GetModules() const {
+debug::Result<std::vector<debug_ipc::Module>, debug::Status> LinuxProcessHandle::GetModules()
+    const {
   std::vector<std::unique_ptr<LinuxSuspendHandle>> stops;
   for (auto& [pid, task] : tasks_) {
     if (!task->is_attached())
       continue;
     stops.push_back(std::make_unique<LinuxSuspendHandle>(task));
     if (!task->is_suspended() && !task->is_exiting()) {
-      LOGS(Error) << "Cannot stop task for module inspection: " << task->last_error().message();
-      return {};
+      return debug::Status(fxl::StringPrintf("Cannot stop thread %d for module inspection: %s", pid,
+                                             task->last_error().message().c_str()));
     }
   }
-  return GetElfModulesForProcess(*this, linux::GetLdSoDebugAddress(task_->pid()));
+  auto regions = ReadAddressSpace(0);
+  if (regions.has_error())
+    return regions.err();
+  return GetElfModulesForProcess(*this, linux::GetLdSoDebugAddress(task_->pid()), regions.value());
 }
 
 fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> LinuxProcessHandle::GetHandles()

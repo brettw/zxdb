@@ -9,6 +9,8 @@
 
 #include "src/developer/debug/debug_agent/arch.h"
 #include "src/developer/debug/debug_agent/breakpoint.h"
+#include "src/developer/debug/debug_agent/mock_debug_agent_harness.h"
+#include "src/developer/debug/debug_agent/mock_exception_handle.h"
 #include "src/developer/debug/debug_agent/mock_process.h"
 #include "src/developer/debug/debug_agent/mock_thread.h"
 
@@ -63,10 +65,75 @@ bool ContainsKoids(const Watchpoint& watchpoint, const std::vector<zx_koid_t>& k
 
 // Tests -------------------------------------------------------------------------------------------
 
+// Keep the mock process outside the Linux PID range during loader discovery.
+constexpr zx_koid_t kProcessKoid = 0x40000000;
 const AddressRange kAddressRange = {0x1000, 0x2000};
 
+TEST(Watchpoint, RemoveOneLogicalOwner) {
+  MockDebugAgentHarness harness;
+  auto* process = harness.AddProcess(kProcessKoid);
+  auto* thread = process->AddThread(101);
+  const AddressRange range(0x1000, 0x1004);
+  for (uint32_t id : {1, 2})
+    ASSERT_TRUE(
+        harness
+            .AddOrChangeBreakpoint(id, process->koid(), 0, range, debug_ipc::BreakpointType::kWrite)
+            .ok());
+
+  debug_ipc::RemoveBreakpointReply reply;
+  harness.debug_agent()->OnRemoveBreakpoint({.breakpoint_id = 1}, &reply);
+  auto* watchpoint = process->FindWatchpoint(range);
+  ASSERT_TRUE(watchpoint);
+  ASSERT_EQ(1u, watchpoint->breakpoints().size());
+  EXPECT_EQ(2u, watchpoint->breakpoints().front()->settings().id);
+  EXPECT_EQ(1u, thread->mock_thread_handle().WatchpointInstallCount(range));
+  EXPECT_EQ(0u, thread->mock_thread_handle().WatchpointUninstallCount(range));
+  harness.debug_agent()->OnRemoveBreakpoint({.breakpoint_id = 2}, &reply);
+  EXPECT_FALSE(process->FindWatchpoint(range));
+  EXPECT_EQ(1u, thread->mock_thread_handle().WatchpointUninstallCount(range));
+}
+
+#if defined(__linux__)
+TEST(Watchpoint, ReusedThreadIdGetsFreshInstallation) {
+  MockDebugAgentHarness harness;
+  auto* process = harness.AddProcess(kProcessKoid);
+  auto* peer = process->AddThread(101);
+  constexpr zx_koid_t tid = 102;
+  process->AddThread(tid);
+  const AddressRange range(0x1000, 0x1004);
+  ASSERT_TRUE(
+      harness.AddOrChangeBreakpoint(1, process->koid(), 0, range, debug_ipc::BreakpointType::kWrite)
+          .ok());
+  constexpr uint64_t code_address = 0x2000;
+  ASSERT_TRUE(harness
+                  .AddOrChangeBreakpoint(2, process->koid(), code_address,
+                                         debug_ipc::BreakpointType::kHardware)
+                  .ok());
+  auto* watchpoint = process->FindWatchpoint(range);
+  ASSERT_TRUE(watchpoint);
+  ProcessHandleObserver& observer = *process;
+  for (bool enumerate : {false, true}) {
+    observer.OnThreadExiting(std::make_unique<MockExceptionHandle>(tid));
+    EXPECT_FALSE(watchpoint->Installed(tid));
+    if (enumerate) {
+      process->mock_process_handle().set_threads({MockThreadHandle(tid)});
+      process->PopulateCurrentThreads();
+    }
+    observer.OnThreadStarting(std::make_unique<MockExceptionHandle>(tid));
+    auto* thread = process->GetThread(tid);
+    ASSERT_TRUE(thread);
+    auto& handle = static_cast<const MockThreadHandle&>(thread->thread_handle());
+    EXPECT_EQ(1u, handle.WatchpointInstallCount(range));
+    EXPECT_EQ(1u, handle.BreakpointInstallCount(code_address));
+    EXPECT_TRUE(watchpoint->Installed(tid));
+  }
+  EXPECT_EQ(1u, peer->mock_thread_handle().WatchpointInstallCount(range));
+  EXPECT_EQ(1u, peer->mock_thread_handle().BreakpointInstallCount(code_address));
+}
+#endif
+
 TEST(Watchpoint, SimpleInstallAndRemove) {
-  MockProcess process(nullptr, 0x1, "process");
+  MockProcess process(nullptr, kProcessKoid, "process");
   MockThread* thread1 = process.AddThread(0x1001);
 
   MockProcessDelegate process_delegate;
@@ -210,7 +277,7 @@ TEST(Watchpoint, SimpleInstallAndRemove) {
 }
 
 TEST(Watchpoint, InstalledRanges) {
-  MockProcess process(nullptr, 0x1, "process");
+  MockProcess process(nullptr, kProcessKoid, "process");
   MockThread* thread1 = process.AddThread(0x1001);
 
   MockProcessDelegate process_delegate;
@@ -255,7 +322,7 @@ TEST(Watchpoint, InstalledRanges) {
 }
 
 TEST(Watchpoint, MatchesException) {
-  MockProcess process(nullptr, 0x1, "process");
+  MockProcess process(nullptr, kProcessKoid, "process");
   MockThread* thread1 = process.AddThread(0x1001);
   MockThread* thread2 = process.AddThread(0x1002);
 
@@ -313,7 +380,7 @@ TEST(Watchpoint, MatchesException) {
 }
 
 TEST(Watchpoint, DifferentTypes) {
-  MockProcess process(nullptr, 0x1, "process");
+  MockProcess process(nullptr, kProcessKoid, "process");
   MockThread* thread1 = process.AddThread(0x1001);
 
   MockProcessDelegate process_delegate;

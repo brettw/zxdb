@@ -202,11 +202,14 @@ std::optional<debug_ipc::AddressRegion> ZirconProcessHandle::GetSharedAddressSpa
   return std::nullopt;
 }
 
-std::vector<debug_ipc::Module> ZirconProcessHandle::GetModules() const {
+debug::Result<std::vector<debug_ipc::Module>, debug::Status> ZirconProcessHandle::GetModules()
+    const {
   uintptr_t dl_debug_addr;
-  FX_CHECK(process_.get_property(ZX_PROP_PROCESS_DEBUG_ADDR, &dl_debug_addr,
-                                 sizeof(dl_debug_addr)) == ZX_OK);
-  return GetElfModulesForProcess(*this, dl_debug_addr);
+  zx_status_t status =
+      process_.get_property(ZX_PROP_PROCESS_DEBUG_ADDR, &dl_debug_addr, sizeof(dl_debug_addr));
+  if (status != ZX_OK)
+    return debug::ZxStatus(status);
+  return GetElfModulesForProcess(*this, dl_debug_addr, GetAddressSpace(0));
 }
 
 fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> ZirconProcessHandle::GetHandles()

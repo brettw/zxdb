@@ -8,7 +8,8 @@
 
 #include <gtest/gtest.h>
 
-#include "src/developer/debug/debug_agent/mock_process_handle.h"
+#include "src/developer/debug/debug_agent/mock_debug_agent_harness.h"
+#include "src/developer/debug/debug_agent/mock_process.h"
 
 #if defined(__Fuchsia__)
 #include "src/developer/debug/debug_agent/zircon_process_handle.h"
@@ -45,7 +46,7 @@ TEST(ElfUtils, GetElfModulesForProcess) {
   ASSERT_EQ(ZX_OK, zx::process::self()->get_property(ZX_PROP_PROCESS_DEBUG_ADDR, &dl_debug_addr,
                                                      sizeof(dl_debug_addr)));
 
-  ValidateModules(GetElfModulesForProcess(self, dl_debug_addr));
+  ValidateModules(GetElfModulesForProcess(self, dl_debug_addr, self.GetAddressSpace(0)));
 }
 
 TEST(ElfUtils, GetElfModulesForProcessNoDebugAddr) {
@@ -53,10 +54,40 @@ TEST(ElfUtils, GetElfModulesForProcessNoDebugAddr) {
   zx::process::self()->duplicate(ZX_RIGHT_SAME_RIGHTS, &handle);
   ZirconProcessHandle self(std::move(handle));
 
-  ValidateModules(GetElfModulesForProcess(self, 0));
+  ValidateModules(GetElfModulesForProcess(self, 0, self.GetAddressSpace(0)));
 }
 
 #endif
+
+TEST(ModuleList, FailedRefreshPreservesLastModules) {
+  class ModuleProcessHandle : public MockProcessHandle {
+   public:
+    ModuleProcessHandle() : MockProcessHandle(0x40000000) {}
+    debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetModules() const override {
+      return result;
+    }
+    debug::Result<std::vector<debug_ipc::Module>, debug::Status> result =
+        std::vector<debug_ipc::Module>{{.name = "main", .base = 0x1000}};
+  };
+  MockDebugAgentHarness harness;
+  auto handle = std::make_unique<ModuleProcessHandle>();
+  auto* target = handle.get();
+  MockProcess process(harness.debug_agent(), DebuggedProcessCreateInfo(std::move(handle)));
+  target->result = debug::Status("Failed to stop thread");
+  EXPECT_TRUE(process.HandleLoaderBreakpoint(MockProcessHandle::kLoaderBreakpointAddress));
+  EXPECT_TRUE(harness.stream_backend()->modules().empty());
+  debug_ipc::ModulesReply reply;
+  process.OnModules(&reply);
+  ASSERT_EQ(1u, reply.modules.size());
+  EXPECT_EQ("main", reply.modules[0].name);
+  target->result = std::vector<debug_ipc::Module>();
+  EXPECT_TRUE(process.HandleLoaderBreakpoint(MockProcessHandle::kLoaderBreakpointAddress));
+  auto notifications = harness.stream_backend()->modules();
+  ASSERT_EQ(1u, notifications.size());
+  EXPECT_TRUE(notifications.front().modules.empty());
+  process.OnModules(&reply);
+  EXPECT_TRUE(reply.modules.empty());
+}
 
 TEST(ElfUtils, MergeMmapedModules) {
   const char kBinaryName[] = "/home/me/a.out";

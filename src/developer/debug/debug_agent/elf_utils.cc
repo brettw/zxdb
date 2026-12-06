@@ -105,8 +105,9 @@ debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_add
   return debug::Status();
 }
 
-std::vector<debug_ipc::Module> GetElfModulesForProcess(const ProcessHandle& process,
-                                                       uint64_t dl_debug_addr) {
+std::vector<debug_ipc::Module> GetElfModulesForProcess(
+    const ProcessHandle& process, uint64_t dl_debug_addr,
+    const std::vector<debug_ipc::AddressRegion>& address_regions) {
   std::vector<debug_ipc::Module> modules;
 
   // Method 1: Use the dl_debug_addr, which should be the address of a |r_debug| struct.
@@ -139,7 +140,6 @@ std::vector<debug_ipc::Module> GetElfModulesForProcess(const ProcessHandle& proc
 
   // Method 2: Read the memory map and probe the ELF magic. This is secondary because it cannot
   // obtain the debug_address, which is used for resolving TLS location.
-  std::vector<debug_ipc::AddressRegion> address_regions = process.GetAddressSpace(0);
 
   auto get_elf_info = [&](uint64_t base) -> std::optional<internal::ElfSegInfo> {
     auto elf = elflib::ElfLib::Create(GetElfLibReader(process, base), base);

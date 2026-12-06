@@ -316,6 +316,7 @@ std::vector<DebuggedThread*> DebuggedProcess::GetThreads() const {
 }
 
 void DebuggedProcess::PopulateCurrentThreads() {
+  const size_t previous_count = threads_.size();
   for (auto& thread : process_handle_->GetChildThreads()) {
     // We should never populate the same thread twice.
     zx_koid_t thread_koid = thread->GetKoid();
@@ -326,9 +327,10 @@ void DebuggedProcess::PopulateCurrentThreads() {
     DebuggedThread* new_thread_ptr = new_thread.get();  // Save for notification.
     threads_.emplace(thread_koid, std::move(new_thread));
 
-    // Notify the client.
     new_thread_ptr->SendThreadNotification();
   }
+  if (threads_.size() != previous_count)
+    UpdateHardwareBreakpoints();
 }
 
 std::vector<debug_ipc::ThreadRecord> DebuggedProcess::GetThreadRecords() const {
@@ -485,9 +487,8 @@ void DebuggedProcess::UnregisterWatchpoint(Breakpoint* bp, const debug::AddressR
     for (auto& [thread_koid, thread] : threads_) {
       thread->WillDeleteProcessBreakpoint(watchpoint);
     }
+    watchpoints_.erase(it);
   }
-
-  watchpoints_.erase(it);
 }
 
 void DebuggedProcess::EnqueueStepOver(ProcessBreakpoint* process_breakpoint,
@@ -669,6 +670,10 @@ void DebuggedProcess::OnThreadStarting(std::unique_ptr<ExceptionHandle> exceptio
 
   threads_.emplace(thread_id, std::move(new_thread));
 
+  UpdateHardwareBreakpoints();
+}
+
+void DebuggedProcess::UpdateHardwareBreakpoints() {
 #if defined(__linux__)
   // A new Linux thread starts without debug registers. Update() installs the hardware breakpoints
   // and watchpoints that apply to all threads.
@@ -690,6 +695,10 @@ void DebuggedProcess::OnThreadExiting(std::unique_ptr<ExceptionHandle> exception
     found_thread->second->FinishStepOver();
     PruneStepOverQueue(found_thread->second.get());
     threads_.erase(thread_id);
+    for (auto& [address, breakpoint] : hardware_breakpoints_)
+      breakpoint->ForgetThread(thread_id);
+    for (auto& [range, watchpoint] : watchpoints_)
+      watchpoint->ForgetThread(thread_id);
   }
 
   // The thread will currently be in a "Dying" state. For it to complete its

@@ -24,6 +24,7 @@ class Watchpoint : public ProcessBreakpoint {
 
   debug_ipc::BreakpointType Type() const override { return type_; }
   bool Installed(zx_koid_t thread_koid) const override;
+  void ForgetThread(zx_koid_t thread_koid) { installed_threads_.erase(thread_koid); }
 
   bool MatchesException(zx_koid_t thread_koid, uint64_t watchpoint_address, int slot);
 

@@ -218,6 +218,8 @@ class DebuggedProcess : public ProcessHandleObserver {
   void OnProcessStarting(std::unique_ptr<ProcessHandle> new_process_handle) override;
 
  private:
+  void UpdateHardwareBreakpoints();
+
   void OnStdout(bool close);
   void OnStderr(bool close);
 

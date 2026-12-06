@@ -10,12 +10,35 @@
 
 #include <gtest/gtest.h>
 
+#include "src/developer/debug/debug_agent/linux_arch.h"
 #include "src/developer/debug/debug_agent/linux_process_handle.h"
 #include "src/developer/debug/debug_agent/linux_task.h"
 #include "src/developer/debug/shared/message_loop_linux.h"
 
 namespace debug_agent {
 namespace linux {
+
+TEST(LinuxUtils, DecodeSignalOriginAndFaultCode) {
+  using Type = debug_ipc::ExceptionType;
+  for (int signal : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP}) {
+    for (int code : {SI_USER, SI_TKILL, SI_QUEUE})
+      EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(signal, code));
+  }
+  EXPECT_EQ(Type::kPageFault, arch::DecodeExceptionType(SIGSEGV, SEGV_MAPERR));
+  EXPECT_EQ(Type::kPageFault, arch::DecodeExceptionType(SIGSEGV, SEGV_ACCERR));
+#ifdef SEGV_PKUERR
+  EXPECT_EQ(Type::kPageFault, arch::DecodeExceptionType(SIGSEGV, SEGV_PKUERR));
+#endif
+#ifdef SEGV_BNDERR
+  EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGSEGV, SEGV_BNDERR));
+#endif
+  EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGSEGV, SI_KERNEL));
+  EXPECT_EQ(Type::kUnalignedAccess, arch::DecodeExceptionType(SIGBUS, BUS_ADRALN));
+  EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGBUS, BUS_ADRERR));
+  EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGBUS, BUS_OBJERR));
+  EXPECT_EQ(Type::kUndefinedInstruction, arch::DecodeExceptionType(SIGILL, ILL_ILLOPC));
+  EXPECT_EQ(Type::kSoftwareBreakpoint, arch::DecodeExceptionType(SIGTRAP, SI_KERNEL));
+}
 
 TEST(LinuxUtils, ParseMaps) {
   // Empty input.

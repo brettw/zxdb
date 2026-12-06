@@ -21,6 +21,7 @@ class HardwareBreakpoint : public ProcessBreakpoint {
 
   debug_ipc::BreakpointType Type() const override { return debug_ipc::BreakpointType::kHardware; }
   bool Installed(zx_koid_t thread_koid) const override;
+  void ForgetThread(zx_koid_t thread_koid) { installed_threads_.erase(thread_koid); }
 
   const std::set<zx_koid_t>& installed_threads() const { return installed_threads_; }
 

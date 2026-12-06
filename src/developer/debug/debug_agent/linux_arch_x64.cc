@@ -46,7 +46,9 @@ void SaveGeneralRegs(const PlatformGeneralRegisters& input,
 }
 
 debug_ipc::ExceptionType DecodeExceptionType(int signal, int sig_code) {
-  // TODO(brettw) fill out different singal types. See bits/siginfo-consts.h
+  // kill(), raise(), and queued signals carry sender information instead of a fault code.
+  if (sig_code <= 0)
+    return debug_ipc::ExceptionType::kGeneral;
   switch (signal) {
     case SIGTRAP:
       switch (sig_code) {
@@ -63,11 +65,21 @@ debug_ipc::ExceptionType DecodeExceptionType(int signal, int sig_code) {
       }
       return debug_ipc::ExceptionType::kGeneral;
     case SIGSEGV:
-      return debug_ipc::ExceptionType::kPageFault;
+      switch (sig_code) {
+        case SEGV_MAPERR:
+        case SEGV_ACCERR:
+#ifdef SEGV_PKUERR
+        case SEGV_PKUERR:
+#endif
+          return debug_ipc::ExceptionType::kPageFault;
+        default:
+          return debug_ipc::ExceptionType::kGeneral;
+      }
     case SIGILL:
       return debug_ipc::ExceptionType::kUndefinedInstruction;
     case SIGBUS:
-      return debug_ipc::ExceptionType::kUnalignedAccess;
+      return sig_code == BUS_ADRALN ? debug_ipc::ExceptionType::kUnalignedAccess
+                                    : debug_ipc::ExceptionType::kGeneral;
     default:
       return debug_ipc::ExceptionType::kGeneral;
   }

@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "src/developer/debug/debug_agent/process_handle.h"
+#include "src/developer/debug/shared/logging/logging.h"
 
 namespace debug_ipc {
 
@@ -21,7 +22,13 @@ bool operator==(const Module& a, const Module& b) {
 namespace debug_agent {
 
 bool ModuleList::Update(const ProcessHandle& process) {
-  ModuleVector new_ones = process.GetModules();
+  auto result = process.GetModules();
+  if (result.has_error()) {
+    LOGS(Warn) << "Could not refresh modules for process " << process.GetKoid() << ": "
+               << result.err().message();
+    return false;
+  }
+  ModuleVector new_ones = result.take_value();
   std::sort(new_ones.begin(), new_ones.end(), [](auto& a, auto& b) { return a.base < b.base; });
 
   if (modules_ == new_ones)

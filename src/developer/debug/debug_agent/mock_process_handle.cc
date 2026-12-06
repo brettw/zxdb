@@ -72,9 +72,8 @@ std::optional<debug_ipc::AddressRegion> MockProcessHandle::GetSharedAddressSpace
   return std::nullopt;
 }
 
-std::vector<debug_ipc::Module> MockProcessHandle::GetModules() const {
-  // Not currently implemented in this mock.
-  return {};
+debug::Result<std::vector<debug_ipc::Module>, debug::Status> MockProcessHandle::GetModules() const {
+  return std::vector<debug_ipc::Module>();
 }
 
 fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> MockProcessHandle::GetHandles()

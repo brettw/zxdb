@@ -182,6 +182,23 @@ TEST_F(LinuxTaskTest, UnattachedSuspensionIsNotKernelStop) {
   EXPECT_TRUE(task->last_error().has_error());
 }
 
+TEST_F(LinuxTaskTest, ModuleInspectionReportsFailedStop) {
+  pid_t pid = fork();
+  ASSERT_GE(pid, 0);
+  if (pid == 0) {
+    for (;;)
+      pause();
+  }
+  ChildGuard cleanup(pid);
+  // Simulate lost ptrace ownership while the child is still alive.
+  auto task = fxl::MakeRefCounted<LinuxTask>(pid, true);
+  LinuxProcessHandle process(task);
+  auto forget = fit::defer([&] { task->Forget(); });
+  auto modules = process.GetModules();
+  ASSERT_TRUE(modules.has_error());
+  EXPECT_NE(std::string::npos, modules.err().message().find("Cannot stop thread"));
+}
+
 TEST_F(LinuxTaskTest, StepOverWithExitingPeer) {
   // Leave the exit status available to the agent. A zombie can't service a ptrace interrupt.
   pid_t pid = fork();

@@ -42,7 +42,7 @@ class LinuxProcessHandle final : public ProcessHandle, public LinuxTaskObserver 
   std::vector<debug_ipc::AddressRegion> GetAddressSpace(uint64_t address) const override;
   std::optional<bool> IsAddressMapped(uint64_t address) const override;
   std::optional<debug_ipc::AddressRegion> GetSharedAddressSpace() const override;
-  std::vector<debug_ipc::Module> GetModules() const override;
+  debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetModules() const override;
   fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> GetHandles() const override;
   debug::Status ReadMemory(uintptr_t address, void* buffer, size_t len,
                            size_t* actual) const override;
@@ -62,7 +62,10 @@ class LinuxProcessHandle final : public ProcessHandle, public LinuxTaskObserver 
                                          size_t* actual);
 
  private:
-  // LinuxTaskObserver implementat.
+  debug::Result<std::vector<debug_ipc::AddressRegion>, debug::Status> ReadAddressSpace(
+      uint64_t address) const;
+
+  // LinuxTaskObserver implementation.
   void OnUnsupportedClone(std::unique_ptr<LinuxExceptionHandle> exception) override;
   void OnVforkStarting(std::unique_ptr<LinuxExceptionHandle> exception) override;
   void OnVforkFinished(fxl::RefPtr<LinuxTask> child, bool exec) override;

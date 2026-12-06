@@ -28,8 +28,9 @@ debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_add
                              std::function<bool(uint64_t base_addr, uint64_t lmap)> cb);
 
 // Computes the modules for the given process.
-std::vector<debug_ipc::Module> GetElfModulesForProcess(const ProcessHandle& process,
-                                                       uint64_t dl_debug_addr);
+std::vector<debug_ipc::Module> GetElfModulesForProcess(
+    const ProcessHandle& process, uint64_t dl_debug_addr,
+    const std::vector<debug_ipc::AddressRegion>& address_regions);
 
 namespace internal {
 

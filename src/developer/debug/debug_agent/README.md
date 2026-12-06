@@ -119,9 +119,17 @@ Callers and implementations must preserve these invariants:
 - A new Linux task reports the DR7 value of its parent, but the kernel doesn't
   copy the breakpoints. `LinuxTask` clears that DR7 when it collects the new
   task. Then `DebuggedProcess` installs the hardware breakpoints and
-  watchpoints that apply to all threads.
+  watchpoints that target the new thread. Thread exit clears their per-thread
+  installation records because Linux can reuse a thread ID. Logical watchpoints
+  of the same type and range share a hardware installation until the last one
+  targeting that thread is removed.
 - A Linux `TRAP_HWBKPT` is a watchpoint when the DR7 access type of the slot
   that DR6 reports is a read or write, and an execution breakpoint otherwise.
+- On Linux x86-64, signals sent by a user process report a general exception.
+  A kernel `SIGBUS` reports unaligned access only for `BUS_ADRALN`.
+- A failed thread stop or mapping read during Linux module enumeration keeps
+  the last successful module list. A loader notification is sent only when a
+  successful refresh changes the list.
 - When a resume leaves no thread suspended by the client, new threads aren't
   suspended. The client continues a process one thread at a time.
 - Linux task suspend tokens express intent. Only a collected ptrace stop
