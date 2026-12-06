@@ -69,6 +69,20 @@ target_link_libraries(linux_lifecycle_inferior PRIVATE pthread ${CMAKE_DL_LIBS})
 target_compile_options(linux_lifecycle_inferior PRIVATE -O0 -g -gdwarf-4 -fno-pie)
 target_link_options(linux_lifecycle_inferior PRIVATE -no-pie)
 
+if(ZXDB_ARCH STREQUAL "arm64")
+  set(watchpoint_before_store 1)
+  set(first_trap "🛑 main")
+  set(breakpoint_code 1)
+  set(ip_register pc)
+  set(instruction_size 4)
+else()
+  set(ip_register rip)
+  set(instruction_size 1)
+  set(watchpoint_before_store 0)
+  set(first_trap "Linux signal 5 (si_code 1)")
+  set(breakpoint_code 128)
+endif()
+
 foreach(LIFECYCLE_MODE IN ITEMS threads leader-exit exec worker-exec output stepi vfork vfork-exit)
   if(LIFECYCLE_MODE STREQUAL "stepi")
     configure_file(local_stepi.script.in local_${LIFECYCLE_MODE}.script @ONLY)
@@ -87,20 +101,31 @@ foreach(LIFECYCLE_MODE IN ITEMS threads leader-exit exec worker-exec output step
     FAIL_REGULAR_EXPRESSION "unexpected process")
 endforeach()
 
-add_executable(x87_inferior x87_inferior.c)
-target_compile_options(x87_inferior PRIVATE -O2 -g)
+if(ZXDB_ARCH STREQUAL "x64")
+  add_executable(x87_inferior x87_inferior.c)
+  target_compile_options(x87_inferior PRIVATE -O2 -g)
 
-configure_file(local_x87.script.in local_x87.script @ONLY)
-add_test(NAME local_x87
-  COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0
-    --symbol-cache=${CMAKE_CURRENT_BINARY_DIR}/symbol-cache
-    --symbol-path=$<TARGET_FILE:x87_inferior>
-    --script-file=${CMAKE_CURRENT_BINARY_DIR}/local_x87.script)
-set_tests_properties(local_x87 PROPERTIES
-  ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1 TIMEOUT 15 LABELS integration)
+  configure_file(local_x87.script.in local_x87.script @ONLY)
+  add_test(NAME local_x87
+    COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0
+      --symbol-cache=${CMAKE_CURRENT_BINARY_DIR}/symbol-cache
+      --symbol-path=$<TARGET_FILE:x87_inferior>
+      --script-file=${CMAKE_CURRENT_BINARY_DIR}/local_x87.script)
+  set_tests_properties(local_x87 PROPERTIES
+    ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1 TIMEOUT 15 LABELS integration)
+
+  set(extra_hardware_test hardware_slots)
+  set(check_debug_registers "[zxdb] print -x dr7
+0x900005")
+endif()
+
+# The same four stores trap before execution on arm64 and after execution on x86.
+foreach(store RANGE 1 4)
+  math(EXPR watched_at_store_${store} "${store} - ${watchpoint_before_store}")
+endforeach()
 
 foreach(SCENARIO IN ITEMS fault_step vfork_breakpoint exec_breakpoint hardware_breakpoints
-                         hardware_slots loader_hook)
+                          ${extra_hardware_test} loader_hook)
   configure_file(local_${SCENARIO}.script.in local_${SCENARIO}.script @ONLY)
   add_test(NAME local_${SCENARIO}
     COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0

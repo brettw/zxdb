@@ -172,7 +172,7 @@ TEST_F(LinuxTaskTest, CloneProcessUsesItsOwnTgid) { RunInferior("clone-process",
 TEST_F(LinuxTaskTest, ForkCollectsInitialStop) { RunInferior("fork", 0, 1); }
 TEST_F(LinuxTaskTest, GroupStopAndContinue) { RunInferior("group-stop"); }
 TEST_F(LinuxTaskTest, ForwardSignal) { RunInferior("signal"); }
-TEST_F(LinuxTaskTest, ProgramIcebpIsNotDebuggerStep) { RunInferior("trap"); }
+TEST_F(LinuxTaskTest, ForwardProgramTraps) { RunInferior("trap"); }
 
 TEST_F(LinuxTaskTest, ExceptionStrategySettings) {
   using Strategy = debug_ipc::ExceptionStrategy;
@@ -235,7 +235,8 @@ TEST_F(LinuxTaskTest, StepOverWithExitingPeer) {
   process->InjectThreadForTest(std::make_unique<DebuggedThread>(
       harness.debug_agent(), process, std::make_unique<LinuxThreadHandle>(peer)));
   constexpr uint64_t kAddress = 0x1234;
-  process->mock_process_handle().mock_memory().AddMemory(kAddress, {0x90});
+  process->mock_process_handle().mock_memory().AddMemory(
+      kAddress, std::vector<uint8_t>(arch::kBreakInstructionSize, 0x90));
   ASSERT_TRUE(harness.AddOrChangeBreakpoint(1, process->koid(), kAddress).ok());
   auto& breakpoint = *process->software_breakpoints().at(kAddress);
   breakpoint.BeginStepOver(stepping);
@@ -301,20 +302,57 @@ TEST_F(LinuxTaskTest, AttachExistingWorkersAndRegisters) {
       ASSERT_TRUE(thread->WaitForSuspension(TickTimePoint::max()));
       auto regs = thread->GetGeneralRegisters();
       ASSERT_TRUE(regs);
-      auto original = regs->GetNativeRegisters().r15;
-      auto written = thread->WriteRegisters(
-          {debug::RegisterValue(debug::RegisterID::kX64_r15, uint64_t{12345})});
+#if defined(__aarch64__)
+      constexpr auto scratch = debug::RegisterID::kARMv8_x19;
+#else
+      constexpr auto scratch = debug::RegisterID::kX64_r15;
+#endif
+      auto original = regs->GetRegister(scratch).value();
+      auto written = thread->WriteRegisters({debug::RegisterValue(scratch, uint64_t{12345})});
       ASSERT_TRUE(written.ok()) << written.err().message();
       EXPECT_FALSE(written.value().empty());
-      EXPECT_EQ(12345u, thread->GetGeneralRegisters()->GetNativeRegisters().r15);
-      EXPECT_TRUE(thread
-                      ->WriteRegisters(
-                          {debug::RegisterValue(debug::RegisterID::kX64_r15, uint64_t{original})})
-                      .ok());
+      EXPECT_EQ(12345u, thread->GetGeneralRegisters()->GetRegister(scratch).value());
+      EXPECT_TRUE(thread->WriteRegisters({debug::RegisterValue(scratch, uint64_t{original})}).ok());
+#if defined(__aarch64__)
+      using ID = debug::RegisterID;
+      EXPECT_NE(0u, regs->GetRegister(ID::kARMv8_tpidr).value());
+      // Two disjoint byte ranges can share the same hardware-aligned address.
+      auto bank = thread->GetDebugRegisters();
+      if (bank && bank->GetNativeRegisters().hw_wps_count >= 2) {
+        auto base = regs->sp() & ~uint64_t{7};
+        debug::AddressRange low(base + 1, base + 2), high(base + 6, base + 7);
+        ASSERT_TRUE(thread->InstallWatchpoint(debug_ipc::BreakpointType::kWrite, low));
+        ASSERT_TRUE(thread->InstallWatchpoint(debug_ipc::BreakpointType::kWrite, high));
+        auto both = thread->GetDebugRegisters();
+        ASSERT_TRUE(both);
+        both->GetNativeRegisters().far = low.begin() | (uint64_t{0xab} << 56);
+        auto tagged_hit = both->DecodeHitWatchpoint();
+        ASSERT_TRUE(tagged_hit);
+        EXPECT_EQ(low, tagged_hit->range);
+        ASSERT_TRUE(thread->UninstallWatchpoint(low));
+        auto active = thread->GetDebugRegisters();
+        ASSERT_TRUE(active);
+        active->GetNativeRegisters().far = high.begin();
+        auto hit = active->DecodeHitWatchpoint();
+        ASSERT_TRUE(hit);
+        EXPECT_EQ(high, hit->range);
+        ASSERT_TRUE(thread->UninstallWatchpoint(high));
+      }
+      auto vectors = thread->ReadRegisters({debug::RegisterCategory::kVector});
+      auto saved = debug::GetRegisterData(vectors, ID::kARMv8_v1);
+      ASSERT_EQ(16u, saved.size());
+      std::vector<uint8_t> pattern(16, 0xa5);
+      auto edited = thread->WriteRegisters({{ID::kARMv8_v1, pattern}});
+      ASSERT_TRUE(edited.ok()) << edited.err().message();
+      EXPECT_TRUE(
+          std::ranges::equal(pattern, debug::GetRegisterData(edited.value(), ID::kARMv8_v1)));
+      ASSERT_TRUE(thread->WriteRegisters({{ID::kARMv8_v1, {saved.begin(), saved.end()}}}).ok());
+#else
       auto unsupported = thread->WriteRegisters(
           {debug::RegisterValue(debug::RegisterID::kX64_mxcsr, uint64_t{0})});
       ASSERT_TRUE(unsupported.has_error());
       EXPECT_EQ("The mxcsr register needs a 4-byte value.", unsupported.err().message());
+#endif
     }
     stops.clear();
     observer.process->Detach();
@@ -328,6 +366,7 @@ TEST_F(LinuxTaskTest, AttachExistingWorkersAndRegisters) {
   EXPECT_EQ(7, WEXITSTATUS(status));
 }
 
+#if defined(__x86_64__)
 // A forked child has this variable at the same address as the test.
 volatile uint64_t g_watched_variable = 0;
 
@@ -603,6 +642,8 @@ TEST_F(LinuxTaskTest, FloatingPointRegisters) {
   EXPECT_EQ(7, WEXITSTATUS(status));
 }
 
+#endif
+
 TEST_F(LinuxTaskTest, PtraceReadsProtectedMemory) {
   size_t page_size = getpagesize();
   void* mapping =
@@ -760,7 +801,7 @@ TEST_F(LinuxTaskTest, KillCollectsLaunchedAndAttachedProcesses) {
 TEST_F(LinuxTaskTest, DetachRestoresPendingForkBreakpoint) {
   // Both generations inherit the same address. The parent waits until the agent
   // has patched it, then the child inspects its private copy after detach.
-  static volatile uint8_t probe = 0x90;
+  static volatile arch::BreakInstructionType probe = 0x90;
   fbl::unique_fd gate(eventfd(0, EFD_CLOEXEC));
   ASSERT_TRUE(gate.is_valid());
   pid_t pid = fork();
@@ -796,6 +837,20 @@ TEST_F(LinuxTaskTest, DetachRestoresPendingForkBreakpoint) {
   agent.OnResume({}, &resume);
   ASSERT_EQ(0, eventfd_write(gate.get(), 1));
   ASSERT_TRUE(HasPendingEvent(pid, PTRACE_EVENT_FORK));
+#ifdef SYS_clone3
+  // The child already has a private copy. Model a clone3 argument block that is
+  // unreadable by the time the debugger inspects the parent's creation event.
+  auto regs = linux::ReadGeneralRegisters(pid);
+  ASSERT_TRUE(regs);
+#if defined(__aarch64__)
+  regs->regs[8] = SYS_clone3;
+  regs->regs[0] = 0;
+#else
+  regs->orig_rax = SYS_clone3;
+  regs->rdi = 0;
+#endif
+  ASSERT_EQ(ZX_OK, linux::WriteGeneralRegisters(pid, *regs));
+#endif
   debug_ipc::DetachReply detach;
   agent.OnDetach({.koid = koid}, &detach);
   ASSERT_TRUE(detach.status.ok()) << detach.status.message();

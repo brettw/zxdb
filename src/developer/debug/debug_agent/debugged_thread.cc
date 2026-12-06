@@ -118,8 +118,16 @@ void DebuggedThread::OnException(std::unique_ptr<ExceptionHandle> exception_hand
   exception.exception = exception_handle_->GetRecord();
   exception.timestamp = GetNowTimestamp();
 
-  if (type != debug_ipc::ExceptionType::kSingleStep)
-    FinishStepOver();
+#if defined(__linux__) && defined(__aarch64__)
+  // A watchpoint at the interrupted instruction hasn't executed it yet. Rearm
+  // the execution breakpoint for peers, then retry its step-over on continue.
+  bool watchpoint = type == debug_ipc::ExceptionType::kWatchpoint;
+  FinishStepOver(watchpoint && current_breakpoint_ && current_breakpoint_->address() == regs->ip());
+  if (!watchpoint)
+    FinishWatchpointStep(type == debug_ipc::ExceptionType::kSingleStep);
+#else
+  FinishStepOver();
+#endif
 
   switch (type) {
     case debug_ipc::ExceptionType::kSingleStep:
@@ -148,6 +156,16 @@ void DebuggedThread::OnException(std::unique_ptr<ExceptionHandle> exception_hand
 }
 
 void DebuggedThread::ResumeFromException() {
+#if defined(__linux__) && defined(__aarch64__)
+  for (const auto& hit : hit_watchpoints_) {
+    if (auto* watch = static_cast<Watchpoint*>(hit.get())) {
+      if (auto status = watch->DisableForStep(this); status.has_error()) {
+        LOGS(Error) << status.message();
+        return;
+      }
+    }
+  }
+#endif
   if (in_exception() && current_breakpoint_) {
     // Resuming from a breakpoint hit. Going over a breakpoint requires removing the breakpoint,
     // single-stepping the thread, and putting the breakpoint back.
@@ -159,8 +177,14 @@ void DebuggedThread::ResumeFromException() {
   } else {
     // Check whether we're resuming from a hardcoded breakpoint exception. If it is, continue from
     // the following instruction since the breakpoint instruction will never go away.
-    if (in_exception() && exception_handle_->GetType(*thread_handle_) ==
-                              debug_ipc::ExceptionType::kSoftwareBreakpoint) {
+    // An arm64 SIGTRAP handler receives the PC of the BRK instruction itself.
+    bool skip_instruction = true;
+#if defined(__linux__) && defined(__aarch64__)
+    skip_instruction = debugger_trap_ || !forward_exception_;
+#endif
+    if (skip_instruction && in_exception() &&
+        exception_handle_->GetType(*thread_handle_) ==
+            debug_ipc::ExceptionType::kSoftwareBreakpoint) {
       auto regs = thread_handle_->GetGeneralRegisters();
       // It's possible that the software breakpoint we see is newly installed, e.g., when a user
       // uninstall and reinstall a breakpoint at the same location. We shouldn't skip the breakpoint
@@ -180,10 +204,6 @@ void DebuggedThread::ResumeFromException() {
 
 void DebuggedThread::HandleSingleStep(debug_ipc::NotifyException* exception,
                                       const GeneralRegisters& regs) {
-  if (current_breakpoint_) {
-    FinishStepOver();
-  }
-
   if (!debug_ipc::ResumeRequest::MakesStep(run_mode_)) {
     // This could be due to a race where the user was previously single stepping and then requested
     // a continue or forward before the single stepping completed. It could also be a breakpoint
@@ -301,6 +321,9 @@ void DebuggedThread::HandleWatchpoint(debug_ipc::NotifyException* exception,
     return;
   }
 
+#if defined(__linux__) && defined(__aarch64__)
+  debug_regs->GetNativeRegisters().far = exception->exception.linux_address;
+#endif
   std::optional<WatchpointInfo> hit = debug_regs->DecodeHitWatchpoint();
   if (!hit) {
     // When no watchpoint matches this watchpoint, send the exception notification and let the
@@ -321,7 +344,13 @@ void DebuggedThread::HandleWatchpoint(debug_ipc::NotifyException* exception,
     return;
   }
 
-#if defined(__linux__)
+#if defined(__linux__) && defined(__aarch64__)
+  hit_watchpoints_.push_back(watchpoint->GetWeakPtr());
+  if (!watchpoint->ShouldHitThread(koid())) {
+    ResumeFromException();
+    return;
+  }
+#elif defined(__linux__)
   bool user_hit = watchpoint->ShouldHitThread(koid());
   bool stepping = debug_ipc::ResumeRequest::MakesStep(run_mode_);
   if (process_->HandleLoaderWatchpoint(hit->range, user_hit || stepping) && !user_hit) {
@@ -517,8 +546,12 @@ debug::Result<std::vector<debug::RegisterValue>, debug::Status> DebuggedThread::
     return written;
   if (rip_change && std::ranges::any_of(written.value(), [rip_id, &ip](const auto& value) {
         return value.id == rip_id && value.GetValue() == ip->GetValue();
-      }))
+      })) {
+#if defined(__linux__) && defined(__aarch64__)
+    FinishWatchpointStep(false);
+#endif
     current_breakpoint_ = nullptr;
+  }
 
   return written;
 }
@@ -532,11 +565,26 @@ void DebuggedThread::SendThreadNotification() const {
   debug_agent_->SendNotification(notify);
 }
 
-void DebuggedThread::FinishStepOver() {
+#if defined(__linux__) && defined(__aarch64__)
+void DebuggedThread::FinishWatchpointStep(bool instruction_completed) {
+  for (const auto& hit : hit_watchpoints_) {
+    if (auto* watch = static_cast<Watchpoint*>(hit.get())) {
+      watch->RestoreAfterStep(this);
+      if (instruction_completed)
+        process_->HandleLoaderWatchpoint(watch->range(),
+                                         debug_ipc::ResumeRequest::MakesStep(run_mode_));
+    }
+  }
+  hit_watchpoints_.clear();
+}
+#endif
+
+void DebuggedThread::FinishStepOver(bool retry_instruction) {
   if (!stepping_over_breakpoint_ || !current_breakpoint_)
     return;
   auto breakpoint = current_breakpoint_;
-  current_breakpoint_ = nullptr;
+  if (!retry_instruction)
+    current_breakpoint_ = nullptr;
   breakpoint->EndStepOver(this);
 }
 
@@ -618,12 +666,15 @@ void DebuggedThread::UpdateForHitProcessBreakpoint(
     debug_ipc::BreakpointType exception_type, ProcessBreakpoint* process_breakpoint,
     std::vector<debug_ipc::BreakpointStats>& hit_breakpoints,
     std::vector<debug_ipc::ThreadRecord>& other_affected_threads) {
+#if defined(__linux__) && defined(__aarch64__)
+  // A data watchpoint can interrupt an execution breakpoint's step-over.
+  if (!debug_ipc::IsWatchpointType(exception_type))
+    current_breakpoint_ = process_breakpoint;
+#elif defined(__x86_64__)
+  // x86 data traps are post-access. Resume with the watchpoint armed.
+  current_breakpoint_ = debug_ipc::IsWatchpointType(exception_type) ? nullptr : process_breakpoint;
+#else
   current_breakpoint_ = process_breakpoint;
-#if defined(__x86_64__)
-  // x86 data breakpoints trap after the access. Resume at the next instruction
-  // with the watchpoint armed so adjacent accesses can trap independently.
-  if (debug_ipc::IsWatchpointType(exception_type))
-    current_breakpoint_ = nullptr;
 #endif
 
   process_breakpoint->OnHit(this, exception_type, hit_breakpoints, other_affected_threads);
@@ -651,8 +702,11 @@ bool DebuggedThread::IsBreakpointInstructionAtAddress(uint64_t address) const {
 
 void DebuggedThread::SetSingleStepForRunMode() {
   // When we're single-stepping over a breakpoint, that overrides the user run mode.
-  thread_handle_->SetSingleStep(stepping_over_breakpoint_ ||
-                                debug_ipc::ResumeRequest::MakesStep(run_mode_));
+  bool step = stepping_over_breakpoint_ || debug_ipc::ResumeRequest::MakesStep(run_mode_);
+#if defined(__linux__) && defined(__aarch64__)
+  step |= !hit_watchpoints_.empty();
+#endif
+  thread_handle_->SetSingleStep(step);
 }
 
 }  // namespace debug_agent

@@ -20,6 +20,24 @@ LinuxExceptionHandle::LinuxExceptionHandle(fxl::RefPtr<LinuxTask> task, const si
     : task_(std::move(task)),
       type_(arch::DecodeExceptionType(info.si_signo, info.si_code)),
       info_(info) {
+#if defined(__aarch64__)
+  if (type_ == debug_ipc::ExceptionType::kHardwareBreakpoint) {
+    // Linux uses TRAP_HWBKPT for both banks. An execution breakpoint reports
+    // its instruction address, and a watchpoint reports the data access.
+    auto regs = task_->ReadDebugRegisters();
+    auto pc = linux::ReadGeneralRegisters(task_->pid());
+    uint64_t address = reinterpret_cast<uint64_t>(info.si_addr);
+    if (regs && pc) {
+      bool instruction = false;
+      for (unsigned i = 0; i < regs->hw_bps_count; ++i) {
+        const auto& slot = regs->hw_bps[i];
+        instruction |= (slot.dbgbcr & 1) && slot.dbgbvr == address && pc->pc == address;
+      }
+      if (!instruction)
+        type_ = debug_ipc::ExceptionType::kWatchpoint;
+    }
+  }
+#else
   // TRAP_BRKPT can also be a program's ICEBP; only a pending debugger step
   // authorizes interpreting it as step completion.
   if (info.si_signo == SIGTRAP && (info.si_code == TRAP_BRKPT || info.si_code == TRAP_TRACE) &&
@@ -38,6 +56,7 @@ LinuxExceptionHandle::LinuxExceptionHandle(fxl::RefPtr<LinuxTask> task, const si
         type_ = debug_ipc::ExceptionType::kGeneral;
     }
   }
+#endif
 }
 
 // This contructor creates thread start/exit exceptions. There is no siginfo_t since it doesn't

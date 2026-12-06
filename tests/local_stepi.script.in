@@ -7,7 +7,7 @@ Created Breakpoint
 on bp 1
 [zxdb] stepi
 StepFirst
-[zxdb] print $reg(rip) == step_first_address + 1
+[zxdb] print $reg(@ip_register@) == step_first_address + @instruction_size@
 true
 [zxdb] continue --forward
 Process 1 exited with code 7.
@@ -22,11 +22,11 @@ Created Breakpoint
 [zxdb] run @CMAKE_CURRENT_BINARY_DIR@/linux_lifecycle_inferior trap
 on bp 2
 [zxdb] continue --forward
-Linux signal 5 (si_code 1)
+@first_trap@
 [zxdb] continue --forward
 🛑 main
 [zxdb] exception-info
-Linux signal 5 (si_code 128)
+Linux signal 5 (si_code @breakpoint_code@)
 [zxdb] continue --forward
 Linux signal 5 (si_code -6)
 [zxdb] continue

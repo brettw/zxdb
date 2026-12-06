@@ -15,13 +15,13 @@ Created Breakpoint
 on bp 2
 [zxdb] until StepFirst
 Linux signal 11 (si_code 2)
-[zxdb] print $reg(rip) == page_fault_address
+[zxdb] print $reg(@ip_register@) == page_fault_address
 true
 [zxdb] set second-chance-exceptions = pf
 Second-chance exceptions require a Fuchsia target.
 [zxdb] continue --forward
 Linux signal 11 (si_code 2)
-[zxdb] print $reg(rip) == page_fault_address
+[zxdb] print $reg(@ip_register@) == page_fault_address
 true
 [zxdb] continue --forward
 exited with code 139.

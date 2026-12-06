@@ -32,7 +32,7 @@
 #include "src/developer/debug/zxdb/format/output_buffer.h"
 #include "src/developer/debug/zxdb/local_agent.h"
 
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 // Indicates that we can support the local built-in debug agent on this platform.
 #define SUPPORTS_LOCAL_AGENT 1
 #else

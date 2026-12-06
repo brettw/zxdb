@@ -72,7 +72,7 @@ FUCHSIA_ANALYTICS_DISABLED=1 ./build-release/zxdb_tests \
 
 ## Manual Feature Verification
 
-On Linux x86-64 the debugger starts the integrated local agent by default.
+On Linux x86-64 and little-endian arm64 the debugger starts the integrated local agent by default.
 Use `--no-local` to start disconnected or `--connect=host:port` for a remote
 agent. To debug a local program with debug information, run:
 

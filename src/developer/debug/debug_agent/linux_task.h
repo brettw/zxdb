@@ -156,7 +156,9 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
 
   // Tokens express intent; stopped_ records a collected kernel stop.
   bool unsupported_abi_ = false;
-  bool shared_vm_clone_ = false;
+  bool possibly_shared_clone_ = false;
+  // Only needed when the clone flags were unreadable and the child may own copied traps.
+  fxl::WeakPtr<LinuxTask> unknown_clone_parent_;
   bool unsupported_shared_clone_ = false;
   bool initial_stop_pending_ = false;
   bool stopped_ = false;
@@ -168,7 +170,7 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   int resume_signal_ = 0;
   debug::Status last_error_;
   std::optional<pid_t> pending_child_pid_;
-  bool pending_child_shares_vm_ = false;
+  std::optional<bool> pending_child_shares_vm_;
   SoftwareBreakpointInstructions pending_child_instructions_;
   // A fork child owns this snapshot until it has restored the copied instructions.
   SoftwareBreakpointInstructions inherited_instructions_;

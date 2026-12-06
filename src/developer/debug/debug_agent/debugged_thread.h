@@ -118,8 +118,8 @@ class DebuggedThread {
   // Sends a notification to the client about the state of this thread.
   void SendThreadNotification() const;
 
+  void FinishStepOver(bool retry_instruction = false);
   // Notification that a ProcessBreakpoint is about to be deleted.
-  void FinishStepOver();
   void WillDeleteProcessBreakpoint(ProcessBreakpoint* bp);
 
   bool in_exception() const { return !!exception_handle_; }
@@ -208,6 +208,12 @@ class DebuggedThread {
   // - When single-stepping over a breakpoint, this will be the breakpoint
   //   being stepped over.
   ProcessBreakpoint* current_breakpoint_ = nullptr;
+
+#if defined(__linux__) && defined(__aarch64__)
+  // A single instruction may trigger both an execution breakpoint and pre-access watchpoints.
+  std::vector<fxl::WeakPtr<ProcessBreakpoint>> hit_watchpoints_;
+  void FinishWatchpointStep(bool instruction_completed);
+#endif
 
   fxl::WeakPtrFactory<DebuggedThread> weak_factory_;
 

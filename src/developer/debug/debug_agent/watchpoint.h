@@ -24,7 +24,14 @@ class Watchpoint : public ProcessBreakpoint {
 
   debug_ipc::BreakpointType Type() const override { return type_; }
   bool Installed(zx_koid_t thread_koid) const override;
-  void ForgetThread(zx_koid_t thread_koid) { installed_threads_.erase(thread_koid); }
+  void ForgetThread(zx_koid_t thread_koid) {
+    installed_threads_.erase(thread_koid);
+    current_stepping_over_threads_.erase(thread_koid);
+  }
+
+  // A data watchpoint only needs to be disabled on the thread executing the access.
+  debug::Status DisableForStep(DebuggedThread* thread);
+  void RestoreAfterStep(DebuggedThread* thread);
 
   bool MatchesException(zx_koid_t thread_koid, uint64_t watchpoint_address, int slot);
 

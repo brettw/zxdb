@@ -9,17 +9,21 @@ on bp 1
 Created Breakpoint 2
 [zxdb] break --type execute HardwareTarget
 Created Breakpoint 3
+[zxdb] break *first_watched_store_address
+Created Breakpoint 4
+[zxdb] continue
+on bp 4
 [zxdb] continue
 on bp 2
-[zxdb] print watched == 1
+[zxdb] print watched == @watched_at_store_1@
 true
 [zxdb] stepi 2
 on bp 2
-[zxdb] print watched == 2
+[zxdb] print watched == @watched_at_store_2@
 true
 [zxdb] continue
 on bp 2
-[zxdb] print watched == 3
+[zxdb] print watched == @watched_at_store_3@
 true
 [zxdb] continue --forward
 on bp 3
@@ -27,10 +31,9 @@ on bp 3
 on bp 3
 [zxdb] continue
 thread 2 on bp 2
-[zxdb] print watched == 4
+[zxdb] print watched == @watched_at_store_4@
 true
-[zxdb] print -x dr7
-0x900005
+@check_debug_registers@
 [zxdb] continue
 on bp 3
 [zxdb] continue

@@ -8,6 +8,6 @@ PHDRS {
 SECTIONS {
   . = 0x400000 + SIZEOF_HEADERS;
   .note.gnu.build-id : { *(.note.gnu.build-id) } :headers :note
-  . = ALIGN(0x1000);
+  . = ALIGN(CONSTANT(MAXPAGESIZE));
   .text : { *(.text*) } :text
 }

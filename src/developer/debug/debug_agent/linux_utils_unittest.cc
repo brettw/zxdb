@@ -113,7 +113,11 @@ TEST(LinuxUtils, DecodeSignalOriginAndFaultCode) {
   EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGBUS, BUS_ADRERR));
   EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGBUS, BUS_OBJERR));
   EXPECT_EQ(Type::kUndefinedInstruction, arch::DecodeExceptionType(SIGILL, ILL_ILLOPC));
+#if defined(__aarch64__)
+  EXPECT_EQ(Type::kSoftwareBreakpoint, arch::DecodeExceptionType(SIGTRAP, TRAP_BRKPT));
+#else
   EXPECT_EQ(Type::kSoftwareBreakpoint, arch::DecodeExceptionType(SIGTRAP, SI_KERNEL));
+#endif
 }
 
 TEST(LinuxUtils, ParseMaps) {
@@ -148,6 +152,7 @@ TEST(LinuxUtils, ParseMaps) {
   EXPECT_EQ("/usr/bin/zsh", result[1].path);
 }
 
+#if defined(__x86_64__)
 TEST(LinuxUtils, ValidateDebugRegisters) {
   // Slot 0 is enabled for writes. The length code 0b11 is 4 bytes.
   zx_thread_state_debug_regs_t regs{};
@@ -205,6 +210,8 @@ TEST(LinuxUtils, DecodeHitWatchpoint) {
   native.dr7 |= (0b10 << 24);  // Read/write watchpoint.
   EXPECT_EQ(hit, regs.DecodeHitWatchpoint());
 }
+
+#endif
 
 TEST(LinuxUtils, ParsePtraceScope) {
   EXPECT_EQ(ParsePtraceScope("1\n"), 1);
@@ -440,9 +447,14 @@ TEST(LinuxMemory, PartialReadAndInvalidRanges) {
 }
 
 TEST(LinuxCapabilities, HardwareSlots) {
+#if defined(__x86_64__)
   // x86-64 has four debug address registers.
   EXPECT_EQ(4u, arch::GetHardwareBreakpointCount());
   EXPECT_EQ(4u, arch::GetHardwareWatchpointCount());
+#else
+  EXPECT_LE(arch::GetHardwareBreakpointCount(), 16u);
+  EXPECT_LE(arch::GetHardwareWatchpointCount(), 16u);
+#endif
 }
 }  // namespace debug_agent
 

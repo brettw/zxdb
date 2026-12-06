@@ -31,24 +31,24 @@ namespace linux {
 // Wrapper around pidfd_open.
 fbl::unique_fd OpenPidfd(int pid);
 
-std::optional<user_regs_struct> ReadGeneralRegisters(int pid);
-zx_status_t WriteGeneralRegisters(int pid, const user_regs_struct& regs);
+std::optional<arch::PlatformGeneralRegisters> ReadGeneralRegisters(int pid);
+zx_status_t WriteGeneralRegisters(int pid, const arch::PlatformGeneralRegisters& regs);
 
+#if defined(__x86_64__)
 // Reads and writes the x87 and SSE state of a stopped, traced task. The kernel uses the FXSAVE
 // layout. A write replaces the whole state, so callers change a copy of the state that they read.
 std::optional<user_fpregs_struct> ReadFloatingPointRegisters(int pid);
 debug::Status WriteFloatingPointRegisters(int pid, const user_fpregs_struct& regs);
 
-// Reads the x86-64 debug registers DR0 to DR3, DR6, and DR7 of a stopped, traced task.
-std::optional<zx_thread_state_debug_regs_t> ReadDebugRegisters(int pid);
-
 // Checks the slots that DR7 enables. Each one must use a supported access type and length, and its
 // address must be aligned to the length. The error names the first invalid slot.
 debug::Status ValidateDebugRegisters(const zx_thread_state_debug_regs_t& regs);
+#endif
 
-// Changes the debug registers of a stopped, traced task from |current| to |updated|. The kernel
-// checks an address against the DR7 settings of its slot, so the function writes the registers in
-// an order that the kernel accepts. On failure, it restores |current| and returns the error.
+std::optional<zx_thread_state_debug_regs_t> ReadDebugRegisters(int pid);
+
+// Changes the debug registers of a stopped, traced task from |current| to |updated|. On failure,
+// attempts to restore |current| before returning the kernel error.
 debug::Status WriteDebugRegisters(int pid, const zx_thread_state_debug_regs_t& current,
                                   const zx_thread_state_debug_regs_t& updated);
 

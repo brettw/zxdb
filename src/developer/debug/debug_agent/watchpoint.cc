@@ -113,6 +113,22 @@ bool Watchpoint::MatchesException(zx_koid_t thread_koid, uint64_t watchpoint_add
   return false;
 }
 
+debug::Status Watchpoint::DisableForStep(DebuggedThread* thread) {
+  auto tid = thread->koid();
+  if (!Installed(tid))
+    return {};
+  if (auto status = Uninstall(thread); status.has_error())
+    return status;
+  installed_threads_.erase(tid);
+  current_stepping_over_threads_.insert(tid);
+  return {};
+}
+
+void Watchpoint::RestoreAfterStep(DebuggedThread* thread) {
+  if (current_stepping_over_threads_.erase(thread->koid()))
+    Install(thread);
+}
+
 // ProcessBreakpoint Implementation ----------------------------------------------------------------
 
 void Watchpoint::ExecuteStepOver(DebuggedThread* thread) {
@@ -120,11 +136,12 @@ void Watchpoint::ExecuteStepOver(DebuggedThread* thread) {
   FX_DCHECK(!thread->stepping_over_breakpoint());
 
   DEBUG_LOG(Watchpoint) << LogPreamble(this) << "Thread " << thread->koid() << " is stepping over.";
+  if (auto status = DisableForStep(thread); status.has_error()) {
+    thread->ClientSuspend(true);
+    process_->OnBreakpointFinishedSteppingOver();
+    return;
+  }
   thread->set_stepping_over_breakpoint(true);
-  current_stepping_over_threads_.insert(thread->koid());
-
-  // HW breakpoints don't need to suspend any threads.
-  Uninstall(thread);
 
   // The thread now can continue with the step over.
   thread->InternalResumeException();
@@ -132,15 +149,11 @@ void Watchpoint::ExecuteStepOver(DebuggedThread* thread) {
 
 void Watchpoint::EndStepOver(DebuggedThread* thread) {
   FX_DCHECK(thread->stepping_over_breakpoint());
-  FX_DCHECK(current_stepping_over_threads_.count(thread->koid()) > 0);
 
   DEBUG_LOG(Watchpoint) << LogPreamble(this) << "Thread " << thread->koid() << " ending step over.";
 
   thread->set_stepping_over_breakpoint(false);
-  current_stepping_over_threads_.erase(thread->koid());
-
-  // We reinstall this breakpoint for the thread.
-  Install(thread);
+  RestoreAfterStep(thread);
 
   // Tell the process we're done stepping over.
   process_->OnBreakpointFinishedSteppingOver();
@@ -152,6 +165,9 @@ debug::Status Watchpoint::Update() {
   // We get a snapshot of which threads are already installed.
   auto current_installs = installed_threads_;
   auto koids_to_install = ThreadsTargeted(*this);
+  // A breakpoint can be retargeted while a thread is stepping over it.
+  std::erase_if(current_stepping_over_threads_,
+                [&](auto tid) { return !koids_to_install.contains(tid); });
 
   // Uninstall pass.
   for (auto& [thread_koid, installation] : current_installs) {
@@ -171,7 +187,7 @@ debug::Status Watchpoint::Update() {
   // Install pass.
   for (zx_koid_t thread_koid : koids_to_install) {
     // If it's already installed, ignore.
-    if (installed_threads_.count(thread_koid) > 0)
+    if (Installed(thread_koid) || current_stepping_over_threads_.contains(thread_koid))
       continue;
 
     DebuggedThread* thread = process()->GetThread(thread_koid);

@@ -25,7 +25,12 @@ class ThreadHandle;
 
 namespace arch {
 
-#if defined(__linux__)
+#if defined(__linux__) && defined(__aarch64__)
+// Linux supplies the thread pointer in NT_ARM_TLS, separately from NT_PRSTATUS.
+struct PlatformGeneralRegisters : ::user_regs_struct {
+  uint64_t tpidr = 0;
+};
+#elif defined(__linux__)
 using PlatformGeneralRegisters = struct user_regs_struct;
 #else
 using PlatformGeneralRegisters = zx_thread_state_general_regs_t;

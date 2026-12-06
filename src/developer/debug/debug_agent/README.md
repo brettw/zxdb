@@ -99,7 +99,8 @@ Callers and implementations must preserve these invariants:
   by the user before the frontend starts. Auxv ABI validation uses AT_PHENT and
   does not require read permission on the executable.
   Linux x86-64 reports four hardware slots. Execution breakpoints and
-  watchpoints share them.
+  watchpoints share them. Linux arm64 reports independent instruction and
+  data slot counts from `NT_ARM_HW_BREAK` and `NT_ARM_HW_WATCH`.
 - When the kernel denies a Linux attach with EPERM, the error names the
   process that already traces the target, and a worker thread is named with its
   process. If no process traces it, a Yama `ptrace_scope` of 1 to 3 adds a note,
@@ -122,26 +123,27 @@ Callers and implementations must preserve these invariants:
   use `NT_PRFPREG`. Writing a full SVE or streaming SVE regset reapplies the
   current vector length and can cancel a length change the thread requested
   for its next exec. Linux does not expose that pending length through ptrace.
-  The standalone Linux agent build currently targets x86-64.
-- Linux debug register writes validate the DR7 slot settings first. They clear
+- Linux x86-64 debug register writes validate the DR7 slot settings first. They clear
   DR7 before they change an address, and set it last. A failed write restores
   the previous values. The kernel keeps debug registers after a detach, so
   `LinuxTask` saves the values from before its first write and restores them
   in `Detach()`. If the read or write fails, the task stays attached and keeps
   the saved registers for a retry. An exec clears the registers and saved values.
-- A new Linux task reports the DR7 value of its parent, but the kernel doesn't
+- A new x86-64 Linux task reports the DR7 value of its parent, but the kernel doesn't
   copy the breakpoints. `LinuxTask` clears that DR7 when it collects the new
   task. Then `DebuggedProcess` installs the hardware breakpoints and
   watchpoints that target the new thread. Thread exit clears their per-thread
   installation records because Linux can reuse a thread ID. Logical watchpoints
   of the same type and range share a hardware installation until the last one
   targeting that thread is removed.
-- A Linux `TRAP_HWBKPT` is a watchpoint when the DR7 access type of the slot
+- An x86-64 Linux `TRAP_HWBKPT` is a watchpoint when the DR7 access type of the slot
   that DR6 reports is a read or write, and an execution breakpoint otherwise.
   On x86-64, a data watchpoint reports the access after the instruction executes.
   Resuming keeps the watchpoint armed for the following instruction. A data
   watchpoint hit during a counted instruction step interrupts the step.
-- On Linux x86-64, signals sent by a user process report a general exception.
+- An arm64 data watchpoint stops before the access. The agent disables the
+  slot on that thread, steps the instruction, then rearms the slot.
+- On Linux, signals sent by a user process report a general exception.
   A kernel `SIGBUS` reports unaligned access only for `BUS_ADRALN`.
 - The Linux agent reports page faults at the signal-delivery stop. It rejects
   a second-chance strategy before applying any part of a settings update.
@@ -256,7 +258,7 @@ Callers and implementations must preserve these invariants:
 
 In the standalone repository, configure with `cmake -S . -B build -G Ninja`,
 build with `cmake --build build -j 4`, and run
-`ctest --test-dir build --output-on-failure`. The integrated Linux x86-64
+`ctest --test-dir build --output-on-failure`. The integrated Linux
 executable `build/zxdb` starts the local agent by default. See the root `README.md`
 for packages, options, and optional test fixtures.
 

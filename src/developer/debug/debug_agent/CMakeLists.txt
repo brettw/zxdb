@@ -33,9 +33,10 @@ add_library(debug_agent STATIC
   linux_utils.cc
   linux_vector_registers.cc
   posix/file_descriptor_shuffle.cc
-  arch_x64.cc
-  debug_registers_x64.cc
-  linux_arch_x64.cc
+  arch_${ZXDB_ARCH}.cc
+  debug_registers_${ZXDB_ARCH}.cc
+  linux_arch.cc
+  linux_arch_${ZXDB_ARCH}.cc
 )
 target_link_libraries(debug_agent PUBLIC debug_ipc elflib unwinder containers gtest_headers)
 # The debugger code doesn't use RTTI. See the root AGENTS.md.

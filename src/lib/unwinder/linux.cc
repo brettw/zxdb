@@ -50,9 +50,10 @@ unwinder::Registers FromLinuxRegisters(const struct user_regs_struct& regs) {
   res.Set(unwinder::RegisterID::kX64_rip, regs.rip);
 #elif defined(__aarch64__)
   unwinder::Registers res(unwinder::Registers::Arch::kArm64);
-  for (int i = 0; i < static_cast<int>(unwinder::RegisterID::kArm64_last); i++) {
-    res.Set(static_cast<unwinder::RegisterID>(i), regs.regs[i]);
-  }
+  for (size_t i = 0; i < std::size(regs.regs); i++)
+    res.Set(static_cast<RegisterID>(i), regs.regs[i]);
+  res.Set(RegisterID::kArm64_sp, regs.sp);
+  res.Set(RegisterID::kArm64_pc, regs.pc);
 #elif defined(__riscv)
   unwinder::Registers res(unwinder::Registers::Arch::kX64);
   res.Set(unwinder::RegisterID::kRiscv64_pc, regs.pc);

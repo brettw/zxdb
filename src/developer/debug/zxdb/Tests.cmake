@@ -330,13 +330,19 @@ add_custom_target(zxdb_symbol_elf_fixtures
   DEPENDS "${symbol_elf_fixture_dir}/symbols.so" "${symbol_elf_fixture_dir}/symbols.debug")
 add_dependencies(zxdb_tests zxdb_symbol_elf_fixtures)
 
+# The hand-written assembly fixtures use x86-64 instructions and assembler syntax.
+if(ZXDB_ARCH STREQUAL "arm64")
+  set(assembly_target_flags --target=x86_64-linux-gnu -fuse-ld=lld)
+  # Keep the zero-filled .fini at the end of the executable segment under LLD.
+  set(unwind_target_flags ${assembly_target_flags} -Wl,--section-start=.fini=0x812c)
+endif()
 # Keep the executable segment's address distinct from its file offset.
 set(unwind_source "${CMAKE_CURRENT_SOURCE_DIR}/client/unwind_fixture.s")
 set(unwind_fixture "${symbol_elf_fixture_dir}/unwind.so")
 add_custom_command(
   OUTPUT "${unwind_fixture}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${symbol_elf_fixture_dir}"
-  COMMAND "${CMAKE_CXX_COMPILER}" -shared -nostdlib -Wl,-Ttext=0x8000
+  COMMAND "${CMAKE_CXX_COMPILER}" ${unwind_target_flags} -shared -nostdlib -Wl,-Ttext=0x8000
     -o "${unwind_fixture}" "${unwind_source}"
   DEPENDS "${unwind_source}"
   VERBATIM)
@@ -348,7 +354,7 @@ file(GENERATE OUTPUT "${eh_script}" CONTENT
   "SECTIONS { .debug_eh_frame 0x9000 (INFO) : { *(.eh_frame) } } INSERT AFTER .fini;\n")
 add_custom_command(
   OUTPUT "${eh_fixture}"
-  COMMAND "${CMAKE_CXX_COMPILER}" -shared -nostdlib -Wa,-defsym,eh_frame_fixture=1
+  COMMAND "${CMAKE_CXX_COMPILER}" ${unwind_target_flags} -shared -nostdlib -Wa,-defsym,eh_frame_fixture=1
     -Wl,-Ttext=0x8000 "-Wl,-T,${eh_script}" -o "${eh_fixture}" "${unwind_source}"
   DEPENDS "${unwind_source}" "${eh_script}"
   VERBATIM)
@@ -536,7 +542,8 @@ foreach(name specification data_forms function_address)
   add_custom_command(
     OUTPUT "${output}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
-    COMMAND "${CMAKE_CXX_COMPILER}" -shared -nostdlib -Wl,--build-id -o "${output}" "${source}"
+    COMMAND "${CMAKE_CXX_COMPILER}" ${assembly_target_flags} -shared -nostdlib -Wl,--build-id
+      -o "${output}" "${source}"
     DEPENDS "${source}"
     VERBATIM)
   list(APPEND assembly_fixture_outputs "${output}")

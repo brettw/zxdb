@@ -67,6 +67,9 @@ debug::Status SoftwareBreakpoint::Update() {
 debug::Status SoftwareBreakpoint::Install() {
   FX_DCHECK(!installed_);
 
+  if (address() % arch::kBreakInstructionSize)
+    return debug::Status("Software breakpoint address is not instruction-aligned.");
+
   // Read previous instruction contents.
   size_t actual = 0;
   if (debug::Status status = process_->process_handle().ReadMemory(

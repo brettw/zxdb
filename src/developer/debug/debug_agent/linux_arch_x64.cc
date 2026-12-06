@@ -2,88 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <signal.h>
-#include <zircon/status.h>
-
 #include "src/developer/debug/debug_agent/arch.h"
-#include "src/developer/debug/debug_agent/linux_arch.h"
-#include "src/developer/debug/shared/arch_x86.h"
 
-namespace debug_agent {
-namespace arch {
+namespace debug_agent::arch {
 
 // x86-64 has four debug address registers. Execution breakpoints and watchpoints share them.
 uint32_t GetHardwareBreakpointCount() { return 4; }
 
 uint32_t GetHardwareWatchpointCount() { return 4; }
 
-void SaveGeneralRegs(const PlatformGeneralRegisters& input,
-                     std::vector<debug::RegisterValue>& out) {
-  using debug::RegisterID;
-  out.emplace_back(RegisterID::kX64_rax, static_cast<uint64_t>(input.rax));
-  out.emplace_back(RegisterID::kX64_rbx, static_cast<uint64_t>(input.rbx));
-  out.emplace_back(RegisterID::kX64_rcx, static_cast<uint64_t>(input.rcx));
-  out.emplace_back(RegisterID::kX64_rdx, static_cast<uint64_t>(input.rdx));
-  out.emplace_back(RegisterID::kX64_rsi, static_cast<uint64_t>(input.rsi));
-  out.emplace_back(RegisterID::kX64_rdi, static_cast<uint64_t>(input.rdi));
-  out.emplace_back(RegisterID::kX64_rbp, static_cast<uint64_t>(input.rbp));
-  out.emplace_back(RegisterID::kX64_rsp, static_cast<uint64_t>(input.rsp));
-  out.emplace_back(RegisterID::kX64_r8, static_cast<uint64_t>(input.r8));
-  out.emplace_back(RegisterID::kX64_r9, static_cast<uint64_t>(input.r9));
-  out.emplace_back(RegisterID::kX64_r10, static_cast<uint64_t>(input.r10));
-  out.emplace_back(RegisterID::kX64_r11, static_cast<uint64_t>(input.r11));
-  out.emplace_back(RegisterID::kX64_r12, static_cast<uint64_t>(input.r12));
-  out.emplace_back(RegisterID::kX64_r13, static_cast<uint64_t>(input.r13));
-  out.emplace_back(RegisterID::kX64_r14, static_cast<uint64_t>(input.r14));
-  out.emplace_back(RegisterID::kX64_r15, static_cast<uint64_t>(input.r15));
-  out.emplace_back(RegisterID::kX64_rip, static_cast<uint64_t>(input.rip));
-  out.emplace_back(RegisterID::kX64_rflags, static_cast<uint64_t>(input.eflags));
-  out.emplace_back(RegisterID::kX64_fsbase, static_cast<uint64_t>(input.fs_base));
-  out.emplace_back(RegisterID::kX64_gsbase, static_cast<uint64_t>(input.gs_base));
-
-  // The Linux user_regs_struct also contains "cs", "ds", "es", "fs", "gs", and "ss" which we don't
-  // have enums for. They should be added when we have them.
-}
-
-debug_ipc::ExceptionType DecodeExceptionType(int signal, int sig_code) {
-  // kill(), raise(), and queued signals carry sender information instead of a fault code.
-  if (sig_code <= 0)
-    return debug_ipc::ExceptionType::kGeneral;
-  switch (signal) {
-    case SIGTRAP:
-      switch (sig_code) {
-        case SI_KERNEL:
-          return debug_ipc::ExceptionType::kSoftwareBreakpoint;
-        case TRAP_TRACE:
-          return debug_ipc::ExceptionType::kSingleStep;
-        case TRAP_BRKPT:
-          // Single-stepping a syscall.
-          // TODO(brettw) do we need something different here?
-          return debug_ipc::ExceptionType::kSingleStep;
-        case TRAP_HWBKPT:
-          return debug_ipc::ExceptionType::kHardwareBreakpoint;
-      }
-      return debug_ipc::ExceptionType::kGeneral;
-    case SIGSEGV:
-      switch (sig_code) {
-        case SEGV_MAPERR:
-        case SEGV_ACCERR:
-#ifdef SEGV_PKUERR
-        case SEGV_PKUERR:
-#endif
-          return debug_ipc::ExceptionType::kPageFault;
-        default:
-          return debug_ipc::ExceptionType::kGeneral;
-      }
-    case SIGILL:
-      return debug_ipc::ExceptionType::kUndefinedInstruction;
-    case SIGBUS:
-      return sig_code == BUS_ADRALN ? debug_ipc::ExceptionType::kUnalignedAccess
-                                    : debug_ipc::ExceptionType::kGeneral;
-    default:
-      return debug_ipc::ExceptionType::kGeneral;
-  }
-}
-
-}  // namespace arch
-}  // namespace debug_agent
+}  // namespace debug_agent::arch

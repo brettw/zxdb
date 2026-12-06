@@ -19,7 +19,11 @@ void SignalHandler(int) { signals = signals + 1; }
 
 // FaultFirst and PageFault each start with a two-byte instruction.
 void SkipFault(int, siginfo_t*, void* context) {
+#if defined(__aarch64__)
+  static_cast<ucontext_t*>(context)->uc_mcontext.pc += 4;
+#else
   static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_RIP] += 2;
+#endif
   signals = signals + 1;
 }
 }  // namespace
@@ -31,15 +35,25 @@ unsigned long step_first_address = reinterpret_cast<unsigned long>(&StepFirst);
 // Hardware breakpoint and watchpoint targets.
 uintptr_t loader_hook_address = 0;
 volatile unsigned long watched = 0;
+extern "C" char FirstWatchedStore;
+uintptr_t first_watched_store_address = reinterpret_cast<uintptr_t>(&FirstWatchedStore);
 volatile unsigned long watched_slots[5] = {};
 extern "C" __attribute__((noinline)) void WatchStart() { asm volatile(""); }
 extern "C" __attribute__((noinline)) void HardwareTarget() { asm volatile(""); }
 
+#if defined(__aarch64__)
+extern "C" __attribute__((naked, noinline)) void FaultFirst() { asm volatile("udf #0\nret"); }
+extern "C" __attribute__((naked, noinline)) void PageFault(const void*) {
+  asm volatile("ldr w0, [x0]\nret");
+}
+#else
 extern "C" __attribute__((naked, noinline)) void FaultFirst() { asm volatile("ud2\nret"); }
 
 extern "C" __attribute__((naked, noinline)) void PageFault(const void*) {
   asm volatile("movl (%rdi), %eax\nret");
 }
+
+#endif
 
 unsigned long page_fault_address = reinterpret_cast<unsigned long>(&PageFault);
 
@@ -69,7 +83,12 @@ int main(int argc, char** argv) {
     done = true;
     first.join();
     second.join();
-    if (tracer != 0 || *reinterpret_cast<const unsigned char*>(&StepFirst) != 0x90)
+#if defined(__aarch64__)
+    bool restored = *reinterpret_cast<const uint32_t*>(&StepFirst) == 0xd503201f;
+#else
+    bool restored = *reinterpret_cast<const unsigned char*>(&StepFirst) == 0x90;
+#endif
+    if (tracer != 0 || !restored)
       return 6;
     std::ofstream(argv[2]) << "released";
   } else if (!strcmp(argv[1], "fault-step")) {
@@ -163,8 +182,24 @@ int main(int argc, char** argv) {
       return 4;
   } else if (!strcmp(argv[1], "trap")) {
     signal(SIGTRAP, SignalHandler);
+#if defined(__aarch64__)
+    struct sigaction trap{};
+    trap.sa_flags = SA_SIGINFO;
+    trap.sa_sigaction = [](int, siginfo_t* info, void* context) {
+      auto& pc = static_cast<ucontext_t*>(context)->uc_mcontext.pc;
+      if (info->si_code == TRAP_BRKPT) {
+        if (*reinterpret_cast<const uint32_t*>(pc) != 0xd4200000)
+          _exit(5);
+        pc += 4;
+      }
+      signals = signals + 1;
+    };
+    sigaction(SIGTRAP, &trap, nullptr);
+    asm volatile("brk #0\nbrk #0");
+#else
     asm volatile(".byte 0xf1");
     asm volatile("int3");
+#endif
     raise(SIGTRAP);
     if (signals != 3)
       return 5;
@@ -183,7 +218,16 @@ int main(int argc, char** argv) {
   } else if (!strcmp(argv[1], "hardware")) {
     WatchStart();
     // Keep the three stores adjacent regardless of compiler or optimization level.
-    asm volatile("movq $1, %0\nmovq $2, %0\nmovq $3, %0" : "=m"(watched));
+#if defined(__aarch64__)
+    asm volatile(
+        ".globl FirstWatchedStore\nFirstWatchedStore:\nstr %x1, %0\nstr %x2, %0\nstr %x3, %0"
+        : "=m"(watched)
+        : "r"(1ul), "r"(2ul), "r"(3ul));
+#else
+    asm volatile(
+        ".globl FirstWatchedStore\nFirstWatchedStore:\nmovq $1, %0\nmovq $2, %0\nmovq $3, %0"
+        : "=m"(watched));
+#endif
     HardwareTarget();
     HardwareTarget();
     std::thread([] { watched = 4; }).join();

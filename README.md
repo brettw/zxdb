@@ -1,7 +1,7 @@
 # Standalone zxdb
 
-This repository builds the Fuchsia debugger as a standalone Linux x86-64
-executable with an integrated local debug agent. It includes the console,
+This repository builds the Fuchsia debugger as a standalone Linux executable for x86-64
+and little-endian arm64 with an integrated local debug agent. It includes the console,
 Debug Adapter Protocol (DAP) server, ELF/DWARF symbols, expression evaluation,
 symbol downloads, and minidump reading.
 
@@ -30,13 +30,15 @@ ctest --test-dir build --output-on-failure
 ./build/zxdb
 ```
 
+On arm64, install `lld` to link the x86-64 assembly test fixtures.
+
 CMake selects Clang by default because upstream host syslog uses Clang
 builtins. zxdb requires LLVM 19 or newer for the LLVM MC disassembler and the
 C++ and Rust demangler. To choose an LLVM installation, pass
 `-DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm`. Use a fresh build directory when
 changing compilers.
 
-On Linux x86-64, zxdb starts the built-in local agent by default. To set the
+On both supported architectures, zxdb starts the built-in local agent by default. To set the
 program and arguments for `run`, use `./build/zxdb -- /path/to/program arg`.
 Use `--no-local` to start disconnected, `--connect=host:port` or
 `--unix-connect=path` for a remote agent, and `--core=file` to open a dump.
@@ -77,6 +79,10 @@ was interrupted, use `continue --forward` to deliver the signal and resume
 that command. The program's signal handler then runs, or the kernel takes
 the default action. zxdb consumes traps from its own breakpoints and steps.
 The `second-chance-exceptions` setting applies to Fuchsia targets.
+
+The Linux agent follows threads, private forks, and vfork on both architectures.
+If a process creates a non-thread child with `CLONE_VM` outside vfork, zxdb
+stops the parent and child. Use `detach` to release them safely.
 
 To debug a program that is already running, use `attach <pid>` or
 `attach <name>`. A name matches part of the command name or the executable

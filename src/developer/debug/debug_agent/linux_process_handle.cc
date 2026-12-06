@@ -174,7 +174,7 @@ debug::Status LinuxProcessHandle::Attach(ProcessHandleObserver* observer, Attach
       if (!linux::ReadGeneralRegisters(pid)) {
         Detach();
         return debug::Status(
-            "Cannot read native x86-64 registers; inferior ABI is unsupported or task exited.");
+            "Cannot read native general registers; inferior ABI is unsupported or task exited.");
       }
       added = true;
     }

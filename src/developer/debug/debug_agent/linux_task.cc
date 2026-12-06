@@ -51,24 +51,34 @@ bool IsChildEvent(int status) {
          IsPtraceEvent(status, PTRACE_EVENT_VFORK);
 }
 
-bool ChildSharesMemory(int pid, int status) {
+std::optional<bool> ChildSharesMemory(int pid, int status) {
   if (IsPtraceEvent(status, PTRACE_EVENT_VFORK))
     return true;
-  if (auto regs = linux::ReadGeneralRegisters(pid)) {
-    unsigned long flags = 0;
-    if (regs->orig_rax == SYS_clone)
-      flags = regs->rdi;
-#ifdef SYS_clone3
-    else if (regs->orig_rax == SYS_clone3) {
-      errno = 0;
-      auto word = ptrace(PTRACE_PEEKDATA, pid, regs->rdi, nullptr);
-      if (!errno)
-        flags = static_cast<unsigned long>(word);
-    }
+  auto regs = linux::ReadGeneralRegisters(pid);
+  if (!regs)
+    return std::nullopt;
+#if defined(__aarch64__)
+  const auto syscall_number = regs->regs[8];
+  const auto first_arg = regs->regs[0];
+#else
+  const auto syscall_number = regs->orig_rax;
+  const auto first_arg = regs->rdi;
 #endif
-    return flags & CLONE_VM;
+  if (syscall_number == SYS_clone)
+    return (first_arg & CLONE_VM) != 0;
+#ifdef SYS_fork
+  if (syscall_number == SYS_fork)
+    return false;
+#endif
+#ifdef SYS_clone3
+  if (syscall_number == SYS_clone3) {
+    errno = 0;
+    auto flags = ptrace(PTRACE_PEEKDATA, pid, first_arg, nullptr);
+    if (!errno)
+      return (flags & CLONE_VM) != 0;
   }
-  return false;
+#endif
+  return std::nullopt;
 }
 
 // Returns true for all messages that can be used with PTRACE_GETEVENTMSG.
@@ -312,7 +322,7 @@ void LinuxTask::OnExec(const SignalRecord& record) {
   unsupported_abi_ = !linux::ReadGeneralRegisters(pid_).has_value();
   if (unsupported_abi_)
     LOGS(Error)
-        << "Exec did not provide native x86-64 registers; detach to release the unsupported image.";
+        << "Exec did not provide native general registers; detach to release the unsupported image.";
   exiting_ = false;
   single_step_ = false;
   original_debug_regs_.reset();  // The exec cleared the debug registers.
@@ -340,7 +350,9 @@ debug::Status LinuxTask::PreparePendingChild() {
     pending_child_ = fxl::MakeRefCounted<LinuxTask>(pid, true);
     pending_child_->seized_ = seized_;
     pending_child_->initial_stop_pending_ = true;
-    pending_child_->shared_vm_clone_ = pending_child_shares_vm_;
+    pending_child_->possibly_shared_clone_ = pending_child_shares_vm_.value_or(true);
+    if (!pending_child_shares_vm_.has_value() && !pending_child_instructions_.empty())
+      pending_child_->unknown_clone_parent_ = weak_factory_.GetWeakPtr();
     pending_child_->inherited_instructions_ = std::move(pending_child_instructions_);
   }
   pending_child_pid_.reset();
@@ -390,18 +402,21 @@ void LinuxTask::CollectChild(int pid, int status) {
       observer_->OnVforkStarting(std::move(exception));
       return;  // Hold the parent's event token until the shared image is released.
     }
-    if (!child_status["Tgid"].empty() && child_status["Tgid"] == parent_status["Tgid"])
+    if (!child_status["Tgid"].empty() && child_status["Tgid"] == parent_status["Tgid"]) {
+      child->inherited_instructions_.clear();  // A thread shares the parent's instructions.
+      child->unknown_clone_parent_.reset();
       observer_->OnThreadStarting(std::move(exception));
-    else if (child->shared_vm_clone_) {
+    } else if (child->possibly_shared_clone_) {
       unsupported_shared_clone_ = true;
       observer_->OnUnsupportedClone(std::move(exception));
-      LOGS(Error) << "A non-thread CLONE_VM process is unsupported. Both tasks remain stopped; "
+      LOGS(Error) << "The clone may share its parent's memory. Both tasks remain stopped; "
                      "detach to release them safely.";
       observer_->OnStopSignal(
           this, std::make_unique<LinuxExceptionHandle>(fxl::RefPtr<LinuxTask>(this), siginfo_t{}));
       return;
-    } else
+    } else {
       observer_->OnProcessStarting(std::move(exception));
+    }
   } else {
     child->is_attached_ = false;
     child->terminated_ = true;
@@ -410,6 +425,15 @@ void LinuxTask::CollectChild(int pid, int status) {
 }
 
 debug::Status LinuxTask::RestoreInheritedInstructions() {
+  // For an unknown clone, first let detach remove the parent's breakpoints.
+  // A remaining trap can then be restored even if the child has a private copy.
+  if (unknown_clone_parent_ && unknown_clone_parent_->observer_) {
+    for (const auto& entry :
+         unknown_clone_parent_->observer_->GetSoftwareBreakpointInstructions()) {
+      if (inherited_instructions_.contains(entry.first))
+        return debug::Status("Remove parent breakpoints before detaching the clone.");
+    }
+  }
   for (const auto& [address, original] : inherited_instructions_) {
     // PEEK and POKE transfer whole words. Align the read so a breakpoint at
     // the end of a mapping doesn't require access to the next page.
@@ -426,11 +450,10 @@ debug::Status LinuxTask::RestoreInheritedInstructions() {
         continue;
       return error;
     }
-    static_assert(sizeof(arch::BreakInstructionType) == 1);
-    auto& byte = reinterpret_cast<unsigned char*>(&word)[address - aligned];
-    if (byte != arch::kBreakInstruction)
+    auto* instruction = reinterpret_cast<unsigned char*>(&word) + (address - aligned);
+    if (memcmp(instruction, &arch::kBreakInstruction, sizeof(original)) != 0)
       continue;
-    byte = original;
+    memcpy(instruction, &original, sizeof(original));
     if (ptrace(PTRACE_POKETEXT, pid_, aligned, word) == -1)
       return debug::ErrnoStatus(errno);
   }
@@ -439,6 +462,7 @@ debug::Status LinuxTask::RestoreInheritedInstructions() {
 }
 
 void LinuxTask::ClearInheritedDebugRegisters() {
+#if defined(__x86_64__)
   std::optional<zx_thread_state_debug_regs_t> current = linux::ReadDebugRegisters(pid_);
   if (!current || current->dr7 == 0)
     return;
@@ -449,6 +473,7 @@ void LinuxTask::ClearInheritedDebugRegisters() {
     LOGS(Warn) << "Could not clear the inherited debug registers of task " << pid_ << ": "
                << status.message();
   }
+#endif
 }
 
 void LinuxTask::CompleteVfork(bool exec) {
@@ -547,7 +572,7 @@ LinuxTask::SignalRecord LinuxTask::MakeSignalRecord(int pid, int status) {
     // Suspension can collect a fork while the parent is removing its breakpoints.
     // Save the copied instructions before the caller changes the parent's image.
     pending_child_instructions_.clear();
-    if (!pending_child_shares_vm_ && observer_)
+    if (!pending_child_shares_vm_.value_or(false) && observer_)
       pending_child_instructions_ = observer_->GetSoftwareBreakpointInstructions();
   }
 

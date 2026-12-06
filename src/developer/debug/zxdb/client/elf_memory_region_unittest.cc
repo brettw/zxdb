@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -108,10 +109,14 @@ TEST(ElfMemoryRegion, CompressedAccess) {
     ASSERT_TRUE(region.Read(start + 4, fields).ok());
     EXPECT_EQ(0, memcmp(fields, "\x05\x00\x01\x08", sizeof(fields)));
 
-    // The expanded .debug_info overlaps the on-disk start of .debug_abbrev in both fixtures.
-    auto abbrev = reader->FindSection(".debug_abbrev");
-    ASSERT_TRUE(abbrev);
-    uint64_t overlap = reader->GetSectionHeaders()[*abbrev].sh_offset;
+    // The expanded .debug_info overlaps the next compressed section on disk.
+    // BFD and LLD order these sections differently.
+    uint64_t overlap = UINT64_MAX;
+    for (const auto& next : reader->GetSectionHeaders()) {
+      if ((next.sh_flags & SHF_COMPRESSED) && next.sh_offset > start)
+        overlap = std::min(overlap, uint64_t{next.sh_offset});
+    }
+    ASSERT_NE(UINT64_MAX, overlap);
     auto info = reader->ReadSection(*section);
     ASSERT_TRUE(info.is_ok());
     ASSERT_GE(overlap, start + header.sh_size);

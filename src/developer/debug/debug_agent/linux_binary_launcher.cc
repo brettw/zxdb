@@ -264,7 +264,7 @@ debug::Status LinuxBinaryLauncher::Setup(const std::vector<std::string>& argv) {
   if (!WIFSTOPPED(status) || (status >> 16) != PTRACE_EVENT_EXEC)
     return debug::Status(fxl::StringPrintf("Can't launch '%s': no exec stop.", argv[0].c_str()));
   if (!linux::ReadGeneralRegisters(pid_))
-    return debug::Status("Inferior does not provide native x86-64 registers.");
+    return debug::Status("Inferior does not provide native general registers.");
   ready = true;
 
   // The process is now stopped. We need to track this suspension such that later parts of the

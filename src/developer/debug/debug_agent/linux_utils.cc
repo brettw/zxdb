@@ -86,27 +86,53 @@ std::optional<int> PathToPid(const std::filesystem::path& path) {
 
 fbl::unique_fd OpenPidfd(int pid) { return fbl::unique_fd(syscall(kPidFDOpenSyscallID, pid, 0)); }
 
-std::optional<user_regs_struct> ReadGeneralRegisters(int pid) {
-  user_regs_struct regs{};
+std::optional<arch::PlatformGeneralRegisters> ReadGeneralRegisters(int pid) {
+  arch::PlatformGeneralRegisters regs{};
 
   iovec vec;
   vec.iov_base = &regs;
-  vec.iov_len = sizeof(regs);
-  if (ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &vec) == -1 || vec.iov_len != sizeof(regs)) {
+  vec.iov_len = sizeof(user_regs_struct);
+  if (ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &vec) == -1 ||
+      vec.iov_len != sizeof(user_regs_struct)) {
     return std::nullopt;
   }
+#if defined(__aarch64__)
+  vec = {&regs.tpidr, sizeof(regs.tpidr)};
+  if (ptrace(PTRACE_GETREGSET, pid, NT_ARM_TLS, &vec) == -1 || vec.iov_len != sizeof(regs.tpidr))
+    return std::nullopt;
+#endif
   return regs;
 }
 
-zx_status_t WriteGeneralRegisters(int pid, const user_regs_struct& regs) {
+zx_status_t WriteGeneralRegisters(int pid, const arch::PlatformGeneralRegisters& regs) {
   iovec vec;
   vec.iov_base = const_cast<void*>(static_cast<const void*>(&regs));
-  vec.iov_len = sizeof(regs);
-  if (ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &vec) == -1)
+  vec.iov_len = sizeof(user_regs_struct);
+#if defined(__aarch64__)
+  uint64_t original_tls;
+  iovec tls{&original_tls, sizeof(original_tls)};
+  if (ptrace(PTRACE_GETREGSET, pid, NT_ARM_TLS, &tls) == -1 || tls.iov_len != sizeof(original_tls))
     return ZX_ERR_INTERNAL;
+  if (original_tls != regs.tpidr) {
+    tls.iov_base = const_cast<uint64_t*>(&regs.tpidr);
+    if (ptrace(PTRACE_SETREGSET, pid, NT_ARM_TLS, &tls) == -1)
+      return ZX_ERR_INTERNAL;
+  }
+#endif
+  if (ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &vec) == -1) {
+#if defined(__aarch64__)
+    if (original_tls != regs.tpidr) {
+      tls.iov_base = &original_tls;
+      if (ptrace(PTRACE_SETREGSET, pid, NT_ARM_TLS, &tls) == -1)
+        LOGS(Warn) << "Could not restore thread pointer for " << pid;
+    }
+#endif
+    return ZX_ERR_INTERNAL;
+  }
   return ZX_OK;
 }
 
+#if defined(__x86_64__)
 namespace {
 
 constexpr int kDebugStatusIndex = 6;
@@ -268,6 +294,8 @@ debug::Status WriteFloatingPointRegisters(int pid, const user_fpregs_struct& reg
   }
   return debug::Status();
 }
+
+#endif  // defined(__x86_64__)
 
 debug::Result<std::vector<MapEntry>, debug::Status> ParseMapsChecked(const std::string& contents) {
   std::vector<MapEntry> result;

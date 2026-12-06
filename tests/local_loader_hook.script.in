@@ -11,7 +11,7 @@ Created Breakpoint 2
 on bp 2
 [zxdb] continue
 on bp 2
-[zxdb] print $reg(rip) == loader_hook_address
+[zxdb] print $reg(@ip_register@) == loader_hook_address
 true
 [zxdb] bp 2 rm
 Removed
