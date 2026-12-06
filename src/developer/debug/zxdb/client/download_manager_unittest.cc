@@ -306,6 +306,18 @@ TEST_F(DownloadManagerTest, MultipleDownloads) {
   EXPECT_TRUE(private_mod2->GetStatus().symbols_loaded);
 }
 
+TEST_F(DownloadManagerTest, PostDownloadTaskRunsOnce) {
+  int completed = 0;
+  for (auto id : {kPublicBuildId1, kPublicBuildId2}) {
+    InjectModulesToProcess({{id, {0x1000, fxl::MakeRefCounted<MockModuleSymbols>(id)}}});
+    ASSERT_TRUE(DownloadManager()->HasDownload(id));
+    session().system().AddPostDownloadTask([&] { ++completed; });
+    loop().Run();
+    loop().RunUntilNoTasks();
+  }
+  EXPECT_EQ(2, completed);
+}
+
 TEST_F(DownloadManagerTest, SomeSucceedSomeFail) {
   auto sym1 = fxl::MakeRefCounted<MockModuleSymbols>("deadbeef_mock.so");
   auto sym2 = fxl::MakeRefCounted<MockModuleSymbols>("notfound.so");

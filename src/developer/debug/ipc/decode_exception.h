@@ -11,6 +11,7 @@
 #include <optional>
 
 #include "src/developer/debug/ipc/records.h"
+#include "src/developer/debug/shared/arch.h"
 
 namespace debug_ipc {
 
@@ -31,6 +32,10 @@ ExceptionType DecodeX64Exception(uint32_t code,
                                  fit::function<std::optional<X64DebugRegs>()> fetch_debug_regs);
 ExceptionType DecodeArm64Exception(uint32_t code,
                                    fit::function<std::optional<uint32_t>()> fetch_esr);
+// On x86 Linux a program trap and debugger step can have the same signal code.
+ExceptionType DecodeLinuxException(debug::Arch arch, int signal, int sig_code,
+                                   bool single_stepping = false);
+bool LinuxSignalHasSenderPid(int sig_code);
 ExceptionType DecodeRiscv64Exception(uint32_t code);
 
 }  // namespace debug_ipc

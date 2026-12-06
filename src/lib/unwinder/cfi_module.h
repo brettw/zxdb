@@ -118,8 +118,14 @@ class CfiModule {
   [[nodiscard]] Error DecodeCie(UnwindTableSectionType type, Memory* elf, uint64_t cie_ptr,
                                 DwarfCie& cie) const;
 
-  // The selected frame section can have its own decompressed memory.
+  Memory* EhFrameMemory() const {
+    if (eh_frame_)
+      return eh_frame_->memory;
+    return mapped_elf_ ? mapped_elf_.get() : binary_elf_;
+  }
+
   const LoadedElfModule& loaded_elf_module_;
+  std::unique_ptr<Memory> mapped_elf_;
   Memory* const binary_elf_;
   Memory* debug_info_elf_;
 

@@ -344,38 +344,35 @@ void DebugAgent::OnDetach(const debug_ipc::DetachRequest& request, debug_ipc::De
 }
 
 void DebugAgent::OnPause(const debug_ipc::PauseRequest& request, debug_ipc::PauseReply* reply) {
-  std::vector<debug_ipc::ProcessThreadId> paused;
   DEBUG_LOG(Agent) << "Got Pause request";
 
-  if (request.ids.empty()) {
-    // Pause everything.
-    paused = ClientSuspendAll();
-  } else {
-    // Pause specific threads.
-    for (const debug_ipc::ProcessThreadId& id : request.ids) {
-      if (DebuggedProcess* proc = GetDebuggedProcess(id.process)) {
-        if (id.thread) {
-          // Single thread in that process.
-          if (DebuggedThread* thread = proc->GetThread(id.thread)) {
-            thread->ClientSuspend(true);
-            paused.push_back(id);
-          } else {
-            LOGS(Warn) << "Could not find thread by koid: " << id.thread;
-          }
-        } else {
-          // All threads in the process.
-          std::vector<debug_ipc::ProcessThreadId> proc_threads = proc->ClientSuspendAllThreads();
-          paused.insert(paused.end(), proc_threads.begin(), proc_threads.end());
-        }
-      }
-    }
-  }
+  auto record = [reply](DebuggedThread* thread) {
+    reply->threads.push_back(
+        thread->GetThreadRecord(debug_ipc::ThreadRecord::StackAmount::kMinimal));
+  };
+  auto pause_process = [&](DebuggedProcess* process) {
+    process->ClientSuspendAllThreads();
+    // A breakpoint can already hold peers whose last client-visible state was running.
+    // An explicit pause refreshes the state of every requested thread.
+    for (auto* thread : process->GetThreads())
+      record(thread);
+  };
 
-  // Save the affected thread info.
-  for (const debug_ipc::ProcessThreadId& id : paused) {
-    if (DebuggedThread* thread = GetDebuggedThread(id)) {
-      reply->threads.push_back(
-          thread->GetThreadRecord(debug_ipc::ThreadRecord::StackAmount::kMinimal));
+  if (request.ids.empty()) {
+    for (const auto& [pid, process] : procs_)
+      pause_process(process.get());
+    return;
+  }
+  for (const auto& id : request.ids) {
+    if (auto* process = GetDebuggedProcess(id.process)) {
+      if (!id.thread) {
+        pause_process(process);
+      } else if (auto* thread = process->GetThread(id.thread)) {
+        thread->ClientSuspend(true);
+        record(thread);
+      } else {
+        LOGS(Warn) << "Could not find thread by koid: " << id.thread;
+      }
     }
   }
 }

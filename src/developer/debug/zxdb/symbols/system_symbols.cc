@@ -18,8 +18,6 @@
 
 namespace zxdb {
 
-namespace {
-
 // A stripped local module can still supply ELF symbols if the index and downloads have no DWARF.
 BuildIDIndex::Entry FindLocalModuleSymbols(const std::string& name, const std::string& build_id) {
   if (name.empty() || build_id.empty())
@@ -53,8 +51,6 @@ BuildIDIndex::Entry FindLocalModuleSymbols(const std::string& name, const std::s
 
   return {.debug_info = elf.value()->ProbeHasDebugInfo() ? module.string() : "", .binary = module};
 }
-
-}  // namespace
 
 SystemSymbols::SystemSymbols(RequestDownloadFunction f, FunctionNameParser function_name_parser)
     : request_download_(std::move(f)),

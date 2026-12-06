@@ -138,6 +138,11 @@ void Curl::MultiHandle::AddEasyHandle(Curl* curl) {
 }
 
 void Curl::MultiHandle::Cleanup() {
+  // During shutdown the loop can stop with transfers still attached.
+  for (const auto& [easy, curl] : easy_handles_) {
+    auto result = curl_multi_remove_handle(multi_handle_, easy);
+    FX_DCHECK(result == CURLM_OK);
+  }
   // Remove any existing watches. New ones may be installed by |curl_multi_cleanup|.
   watches_.clear();
 
@@ -323,12 +328,14 @@ void Curl::GlobalInit() {
 
 void Curl::GlobalCleanup() {
   FX_DCHECK(global_initialized);
-  if (Curl::MultiHandle::HasInstance()) {
-    // We have a live MultiHandle which must be cleaned up first.
-    Curl::MultiHandle::GetInstance()->Cleanup();
-  }
+  CleanupThread();
   curl_global_cleanup();
   global_initialized = false;
+}
+
+void Curl::CleanupThread() {
+  if (MultiHandle::HasInstance())
+    MultiHandle::GetInstance()->Cleanup();
 }
 
 Curl::Curl() {

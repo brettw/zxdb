@@ -184,3 +184,10 @@ foreach(inferior IN LISTS stack_test_inferiors)
   set_tests_properties(local_${inferior} PROPERTIES
     ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1 TIMEOUT 15 LABELS integration)
 endforeach()
+
+add_test(NAME local_savedump
+  COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/local_savedump.sh
+    $<TARGET_FILE:zxdb> $<TARGET_FILE:linux_lifecycle_inferior> $<TARGET_FILE:nonpie_inferior>
+    $<TARGET_FILE:peer_exit_library>)
+set_tests_properties(local_savedump PROPERTIES
+  ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1 TIMEOUT 90 LABELS integration)

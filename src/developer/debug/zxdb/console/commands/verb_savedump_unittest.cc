@@ -2,10 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <sys/resource.h>
+
 #include <filesystem>
 
 #include <gtest/gtest.h>
 
+#include "lib/fit/defer.h"
 #include "src/developer/debug/ipc/protocol.h"
 #include "src/developer/debug/ipc/records.h"
 #include "src/developer/debug/shared/message_loop.h"
@@ -27,15 +30,20 @@ std::vector<uint8_t> GetCannedFileData() {
 }
 
 class SavedumpRemoteAPI : public MockRemoteAPI {
+ public:
+  debug::Status status;
+
   void SaveMinidump(const debug_ipc::SaveMinidumpRequest& request,
                     fit::callback<void(const Err&, debug_ipc::SaveMinidumpReply)> cb) override {
-    debug::MessageLoop::Current()->PostTask(FROM_HERE, [cb = std::move(cb)]() mutable {
-      debug_ipc::SaveMinidumpReply reply;
-      reply.status = debug::Status();
-      // The core data is not actually validated, it's just written directly to the file.
-      reply.core_data = GetCannedFileData();
-      cb(Err(), reply);
-    });
+    debug::MessageLoop::Current()->PostTask(FROM_HERE,
+                                            [cb = std::move(cb), status = status]() mutable {
+                                              debug_ipc::SaveMinidumpReply reply;
+                                              reply.status = status;
+                                              // The core data is not actually validated, it's just
+                                              // written directly to the file.
+                                              reply.core_data = GetCannedFileData();
+                                              cb(Err(), reply);
+                                            });
   }
 };
 
@@ -95,6 +103,55 @@ TEST_F(VerbSavedumpTest, NormalizesPath) {
   files::ReadFileToVector(GetRootPath() / "mini.dump", &data);
 
   EXPECT_TRUE(std::ranges::equal(data, GetCannedFileData()));
+}
+
+TEST_F(VerbSavedumpTest, AgentErrorDoesNotCreateFile) {
+  mock_remote_api()->status = debug::Status("Could not capture registers.");
+  auto path = GetRootPath() / "error.dmp";
+  console().ProcessInputLine("savedump " + path.string());
+  console().GetOutputEvent();
+  loop().RunUntilNoTasks();
+  EXPECT_EQ("Failed to collect minidump: Could not capture registers.",
+            console().GetOutputEvent().output.AsString());
+  EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST_F(VerbSavedumpTest, PreserveFileCreatedDuringCapture) {
+  auto path = GetRootPath() / "existing.dmp";
+  console().ProcessInputLine("savedump " + path.string());
+  console().GetOutputEvent();
+  ASSERT_TRUE(files::WriteFile(path.string(), "original"));
+  loop().RunUntilNoTasks();
+  EXPECT_NE(std::string::npos,
+            console().GetOutputEvent().output.AsString().find("Failed to create"));
+  std::string contents;
+  ASSERT_TRUE(files::ReadFileToString(path.string(), &contents));
+  EXPECT_EQ("original", contents);
+  EXPECT_EQ(1, std::distance(std::filesystem::directory_iterator(GetRootPath()),
+                             std::filesystem::directory_iterator()));
+}
+
+TEST_F(VerbSavedumpTest, FileSizeLimit) {
+  auto path = GetRootPath() / "limited.dmp";
+  struct rlimit original;
+  ASSERT_EQ(0, getrlimit(RLIMIT_FSIZE, &original));
+  auto limit = original;
+  limit.rlim_cur = GetCannedFileData().size() - 1;
+  ASSERT_EQ(0, setrlimit(RLIMIT_FSIZE, &limit));
+  auto restore = fit::defer([&] { EXPECT_EQ(0, setrlimit(RLIMIT_FSIZE, &original)); });
+
+  console().ProcessInputLine("savedump " + path.string());
+  console().GetOutputEvent();
+  loop().RunUntilNoTasks();
+  EXPECT_EQ("Minidump exceeds the file size limit.", console().GetOutputEvent().output.AsString());
+  EXPECT_TRUE(std::filesystem::is_empty(GetRootPath()));
+
+  ++limit.rlim_cur;
+  ASSERT_EQ(0, setrlimit(RLIMIT_FSIZE, &limit));
+  console().ProcessInputLine("savedump " + path.string());
+  console().GetOutputEvent();
+  loop().RunUntilNoTasks();
+  EXPECT_EQ(GetCannedFileData().size(), std::filesystem::file_size(path));
 }
 
 TEST_F(VerbSavedumpTest, CreateDirs) {

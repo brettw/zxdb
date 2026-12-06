@@ -61,8 +61,9 @@ class ProcessSymbols {
   TargetSymbols* target_symbols() { return target_symbols_; }
   const TargetSymbols* target_symbols() const { return target_symbols_; }
 
-  // Replaces all modules with the given list.
-  void SetModules(const std::vector<debug_ipc::Module>& modules, bool force_reload_symbols);
+  // A download completion can update load addresses while leaving unresolved modules alone.
+  void SetModules(const std::vector<debug_ipc::Module>& modules, bool force_reload_symbols,
+                  bool retry_missing_symbols = true);
 
   // Try to load the symbols for a given build ID again, presumably because we have downloaded them
   // and now expect the index to hit.

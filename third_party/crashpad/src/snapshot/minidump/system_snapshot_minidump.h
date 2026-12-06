@@ -48,7 +48,8 @@ class SystemSnapshotMinidump : public SystemSnapshot {
   //!     an appropriate message logged.
   bool Initialize(FileReaderInterface* file_reader,
                   RVA minidump_system_info_rva,
-                  const std::string& version);
+                  const std::string& version,
+                  uint64_t address_mask);
 
   CPUArchitecture GetCPUArchitecture() const override;
   uint32_t CPURevision() const override;
@@ -80,6 +81,7 @@ class SystemSnapshotMinidump : public SystemSnapshot {
   MINIDUMP_SYSTEM_INFO minidump_system_info_;
   std::string minidump_build_name_;
   std::string full_version_;
+  uint64_t address_mask_ = 0;
   InitializationStateDcheck initialized_;
 };
 

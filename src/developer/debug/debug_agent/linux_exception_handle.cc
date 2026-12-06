@@ -8,18 +8,21 @@
 #include <sys/ptrace.h>
 #include <zircon/errors.h>
 
+#include "src/developer/debug/debug_agent/arch.h"
 #include "src/developer/debug/debug_agent/debug_registers.h"
 #include "src/developer/debug/debug_agent/linux_arch.h"
 #include "src/developer/debug/debug_agent/linux_process_handle.h"
 #include "src/developer/debug/debug_agent/linux_task.h"
 #include "src/developer/debug/debug_agent/linux_thread_handle.h"
 #include "src/developer/debug/debug_agent/linux_utils.h"
+#include "src/developer/debug/ipc/decode_exception.h"
 
 namespace debug_agent {
 
 LinuxExceptionHandle::LinuxExceptionHandle(fxl::RefPtr<LinuxTask> task, const siginfo_t& info)
     : task_(std::move(task)),
-      type_(arch::DecodeExceptionType(info.si_signo, info.si_code)),
+      type_(debug_ipc::DecodeLinuxException(arch::GetCurrentArch(), info.si_signo, info.si_code,
+                                            task_->single_step())),
       info_(info) {
 #if defined(__aarch64__)
   if (type_ == debug_ipc::ExceptionType::kHardwareBreakpoint) {
@@ -39,14 +42,10 @@ LinuxExceptionHandle::LinuxExceptionHandle(fxl::RefPtr<LinuxTask> task, const si
     }
   }
 #else
-  // TRAP_BRKPT can also be a program's ICEBP; only a pending debugger step
-  // authorizes interpreting it as step completion.
-  if (info.si_signo == SIGTRAP && (info.si_code == TRAP_BRKPT || info.si_code == TRAP_TRACE) &&
-      !task_->single_step())
-    type_ = debug_ipc::ExceptionType::kGeneral;
   // A single-stepped data access can set both BS and a watchpoint slot in DR6.
   if (info.si_signo == SIGTRAP && (info.si_code == TRAP_TRACE || info.si_code == TRAP_HWBKPT)) {
-    if (auto regs = task_->ReadDebugRegisters(); regs && DebugRegisters(*regs).DecodeHitWatchpoint())
+    if (auto regs = task_->ReadDebugRegisters();
+        regs && DebugRegisters(*regs).DecodeHitWatchpoint())
       type_ = debug_ipc::ExceptionType::kWatchpoint;
   }
   if (info.si_signo == SIGTRAP && info.si_code == TRAP_BRKPT) {
@@ -117,10 +116,11 @@ debug_ipc::ExceptionRecord LinuxExceptionHandle::GetRecord() const {
   record.strategy = debug_ipc::ExceptionStrategy::kFirstChance;
   record.linux_signal = info_.si_signo;
   record.linux_code = info_.si_code;
-  if (info_.si_code <= 0)
+  if (debug_ipc::LinuxSignalHasSenderPid(info_.si_code))
     record.linux_sender_pid = info_.si_pid;
-  else if (info_.si_signo == SIGSEGV || info_.si_signo == SIGBUS || info_.si_signo == SIGILL ||
-           info_.si_signo == SIGFPE || info_.si_signo == SIGTRAP)
+  else if (info_.si_code > 0 &&
+           (info_.si_signo == SIGSEGV || info_.si_signo == SIGBUS || info_.si_signo == SIGILL ||
+            info_.si_signo == SIGFPE || info_.si_signo == SIGTRAP))
     record.linux_address = reinterpret_cast<uint64_t>(info_.si_addr);
   return record;
 }

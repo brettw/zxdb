@@ -70,6 +70,9 @@ class Curl : public fxl::RefCountedThreadSafe<Curl> {
   // Need to be called after all threads are joined for resource cleanup.
   static void GlobalCleanup();
 
+  // Cancel outstanding transfers on this thread just before tearing down its message loop.
+  static void CleanupThread();
+
   // Callback when we receive data from libcurl. The return value should be the number of bytes
   // successfully processed (i.e. if we are passing this data to the write() syscall and it returns
   // a short bytes written count, we should as well).

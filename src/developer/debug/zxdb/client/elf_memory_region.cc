@@ -15,7 +15,8 @@
 
 namespace zxdb {
 
-ElfMemoryRegion::ElfMemoryRegion(uint64_t load_address, const std::string& path)
+ElfMemoryRegion::ElfMemoryRegion(uint64_t load_address, const std::string& path,
+                                 bool linux_image_base)
     : load_address_(load_address) {
   auto fd = std::make_shared<fbl::unique_fd>(open(path.c_str(), O_RDONLY | O_CLOEXEC));
   if (!fd->is_valid())
@@ -30,6 +31,13 @@ ElfMemoryRegion::ElfMemoryRegion(uint64_t load_address, const std::string& path)
   fd_ = std::move(fd);
   file_size_ = mapping.value()->bytes().size();
   segment_headers_ = elf->GetSegmentHeaders();
+  // Crashpad's BaseOfImage is the runtime address of the first PT_LOAD. zxdb
+  // relocates ELF virtual addresses by the load bias (zero for a typical ET_EXEC).
+  if (linux_image_base) {
+    auto first = std::ranges::find(segment_headers_, PT_LOAD, &Elf64_Phdr::p_type);
+    if (first != segment_headers_.end())
+      load_address_ -= first->p_vaddr;
+  }
   const auto& ehdr = *elf->GetEhdr();
   const auto& sections = elf->GetSectionHeaders();
   AddressRanges::RangeVector raw;
@@ -58,7 +66,7 @@ ElfMemoryRegion::ElfMemoryRegion(uint64_t load_address, const std::string& path)
     section.file_range = AddressRange(hdr.sh_offset, *end);
     // .eh_frame can encode addresses relative to the linked position of each field.
     auto begin =
-        CheckedAdd(load_address, section.name == ".eh_frame" ? hdr.sh_addr : hdr.sh_offset);
+        CheckedAdd(load_address_, section.name == ".eh_frame" ? hdr.sh_addr : hdr.sh_offset);
     section.begin = begin.value_or(0);
     auto data = elf->ReadCompressedSection(hdr);
     if (begin && data.is_ok() && CheckedAdd(*begin, data->size()))

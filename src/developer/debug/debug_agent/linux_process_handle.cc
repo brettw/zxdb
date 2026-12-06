@@ -451,11 +451,6 @@ std::vector<debug_ipc::MemoryBlock> LinuxProcessHandle::ReadMemoryBlocks(uint64_
   return result;
 }
 
-debug::Status LinuxProcessHandle::SaveMinidump(const std::vector<DebuggedThread*>& threads,
-                                               std::vector<uint8_t>* core_data) {
-  return debug::Status("SaveMinidump is unimplemented on Linux.");
-}
-
 // static
 debug::Status LinuxProcessHandle::WriteMemoryByWord(pid_t pid, uintptr_t address,
                                                     const void* buffer, size_t len,

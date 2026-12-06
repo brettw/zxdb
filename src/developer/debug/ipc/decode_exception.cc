@@ -5,6 +5,7 @@
 #include "src/developer/debug/ipc/decode_exception.h"
 
 #include <lib/syslog/cpp/macros.h>
+#include <signal.h>
 #include <zircon/hw/debug/x86.h>
 #include <zircon/syscalls/exception.h>
 
@@ -163,6 +164,53 @@ ExceptionType DecodeArm64Exception(uint32_t code,
 ExceptionType DecodeRiscv64Exception(uint32_t code) {
   // RV64 doesn't support single-stepping/hardware breakpoints/watchpoints yet.
   return DecodeZircon(code);
+}
+
+bool LinuxSignalHasSenderPid(int sig_code) {
+  return sig_code == SI_USER || sig_code == SI_TKILL || sig_code == SI_QUEUE ||
+         sig_code == SI_MESGQ;
+}
+
+ExceptionType DecodeLinuxException(debug::Arch arch, int signal, int sig_code,
+                                   bool single_stepping) {
+  if (sig_code <= 0)
+    return ExceptionType::kGeneral;
+  switch (signal) {
+    case SIGTRAP:
+      switch (sig_code) {
+        case TRAP_BRKPT:
+          if (arch == debug::Arch::kArm64)
+            return ExceptionType::kSoftwareBreakpoint;
+          return single_stepping ? ExceptionType::kSingleStep : ExceptionType::kGeneral;
+        case SI_KERNEL:
+          return arch == debug::Arch::kX64 ? ExceptionType::kSoftwareBreakpoint
+                                           : ExceptionType::kGeneral;
+        case TRAP_TRACE:
+          if (arch == debug::Arch::kX64 && !single_stepping)
+            return ExceptionType::kGeneral;
+          return ExceptionType::kSingleStep;
+        case TRAP_HWBKPT:
+          return ExceptionType::kHardwareBreakpoint;
+      }
+      return ExceptionType::kGeneral;
+    case SIGSEGV:
+      switch (sig_code) {
+        case SEGV_MAPERR:
+        case SEGV_ACCERR:
+#ifdef SEGV_PKUERR
+        case SEGV_PKUERR:
+#endif
+          return ExceptionType::kPageFault;
+        default:
+          return ExceptionType::kGeneral;
+      }
+    case SIGILL:
+      return ExceptionType::kUndefinedInstruction;
+    case SIGBUS:
+      return sig_code == BUS_ADRALN ? ExceptionType::kUnalignedAccess : ExceptionType::kGeneral;
+    default:
+      return ExceptionType::kGeneral;
+  }
 }
 
 }  // namespace debug_ipc

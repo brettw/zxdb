@@ -86,6 +86,13 @@ only to programs that it launched. An exception is a debugger with
 When the kernel denies an attach, the error message names this setting as a
 possible cause and tells how to remove the restriction.
 
+To save a Linux minidump, stop the process in zxdb, use `pause` if any threads
+are still running, then run `savedump process.dmp`. Reopen it with
+`zxdb --core=process.dmp --symbol-path=/path/to/binary`. The dump includes
+threads, registers, stacks, modules with readable ELF headers, and a pending program signal when
+present. To add symbols after opening a dump, use `set symbol-paths += /path/to/binary`
+and `libs --reload`. The dump and its reply header must fit the 16 MiB IPC message limit.
+
 On Linux, zxdb stops at a page fault before the program receives `SIGSEGV`.
 Inspect the fault with `backtrace` or `regs`. Plain `continue` delivers the
 signal when no stepping command is active. If a command such as `until`

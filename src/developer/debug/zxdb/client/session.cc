@@ -54,11 +54,6 @@ namespace zxdb {
 
 namespace {
 
-// Max message size before considering it corrupt. This is very large so we can send nontrivial
-// memory dumps over the channel, but ensures we won't crash trying to allocate an unreasonable
-// buffer size if the stream is corrupt.
-constexpr uint32_t kMaxMessageSize = 16777216;
-
 // Remove conditional and no-sop breakpoints from stop_info; return whether we'll need to skip this
 // stop_info and continue execution, which happens when the exception is a breakpoint one and all
 // breakpoints in it are conditional.
@@ -390,7 +385,7 @@ void Session::PendingConnection::DataAvailableMainThread(fxl::RefPtr<PendingConn
   FX_CHECK(!reader.has_error());
 
   // Sanity checking on the size to prevent crashes.
-  if (header.size > kMaxMessageSize) {
+  if (header.size > debug_ipc::kMaxMessageSize) {
     LOGS(Error) << "Bad message received of size " << static_cast<uint32_t>(header.size) << "."
                 << "(type = " << static_cast<unsigned>(header.type)
                 << ", transaction = " << static_cast<unsigned>(header.transaction_id) << ")";
@@ -513,7 +508,7 @@ void Session::OnStreamReadable() {
     // fail (it's just a memcpy).
     FX_CHECK(!reader.has_error());
 
-    if (header.size > kMaxMessageSize) {
+    if (header.size > debug_ipc::kMaxMessageSize) {
       LOGS(Error) << "Bad message received of size " << static_cast<uint32_t>(header.size) << "."
                   << "(type = " << static_cast<unsigned>(header.type)
                   << ", transaction = " << static_cast<unsigned>(header.transaction_id) << ")";

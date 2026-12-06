@@ -27,10 +27,12 @@ SystemSnapshotMinidump::~SystemSnapshotMinidump() {}
 
 bool SystemSnapshotMinidump::Initialize(FileReaderInterface* file_reader,
                                         RVA minidump_system_info_rva,
-                                        const std::string& version) {
+                                        const std::string& version,
+                                        uint64_t address_mask) {
   INITIALIZATION_STATE_SET_INITIALIZING(initialized_);
 
   full_version_ = version;
+  address_mask_ = address_mask;
 
   if (!file_reader->SeekSet(minidump_system_info_rva)) {
     return false;
@@ -192,7 +194,7 @@ void SystemSnapshotMinidump::TimeZone(DaylightSavingTimeStatus* dst_status,
 
 uint64_t SystemSnapshotMinidump::AddressMask() const {
   INITIALIZATION_STATE_DCHECK_VALID(initialized_);
-  NOTREACHED();  // https://crashpad.chromium.org/bug/10
+  return address_mask_;
 }
 
 }  // namespace internal

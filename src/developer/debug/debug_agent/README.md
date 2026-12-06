@@ -147,6 +147,13 @@ Callers and implementations must preserve these invariants:
   watchpoint hit during a counted instruction step interrupts the step.
 - An arm64 data watchpoint stops before the access. The agent disables the
   slot on that thread, steps the instruction, then rearms the slot.
+- Linux minidump capture holds suspend tokens for all live tasks sharing the image
+  until Crashpad finishes reading their stacks. A pending program signal is saved
+  with its thread context and the sender PID when available. Capture uses the live
+  module list, skips entries with unreadable ELF headers, and preserves x86 debug
+  registers and the arm64 instruction PAC mask.
+  Debugger breakpoints and manual pauses produce ordinary
+  process snapshots.
 - On Linux, signals sent by a user process report a general exception.
   A kernel `SIGBUS` reports unaligned access only for `BUS_ADRALN`.
 - The Linux agent reports page faults at the signal-delivery stop. It rejects

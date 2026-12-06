@@ -128,22 +128,21 @@ TEST(Curl, PerformDummy) {
   SimpleHttpServer dummy_server;
   dummy_server.Serve();
 
-  debug::MessageLoopPoll loop;
-  loop.Init(nullptr);
   Curl::GlobalInit();
-
-  {
+  std::thread worker([port = dummy_server.port()] {
+    debug::MessageLoopPoll loop;
+    ASSERT_TRUE(loop.Init(nullptr));
     auto curl = fxl::MakeRefCounted<zxdb::Curl>();
-    std::string reply;
-    curl->SetURL("http://127.0.0.1:" + std::to_string(dummy_server.port()));
-    curl->Perform([&](Curl* curl, Curl::Error err) { FX_NOTREACHED(); });
-  }
+    curl->SetURL("http://127.0.0.1:" + std::to_string(port));
+    curl->Perform([](Curl*, Curl::Error) { ADD_FAILURE() << "Unexpected response"; });
 
-  loop.PostTimer(FROM_HERE, 10, [&]() { loop.QuitNow(); });
-  loop.Run();
-
+    loop.PostTimer(FROM_HERE, 10, [&] { loop.QuitNow(); });
+    loop.Run();
+    Curl::CleanupThread();
+    loop.Cleanup();
+  });
+  worker.join();
   Curl::GlobalCleanup();
-  loop.Cleanup();
 }
 
 namespace {

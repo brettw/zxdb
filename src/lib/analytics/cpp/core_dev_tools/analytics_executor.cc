@@ -8,6 +8,8 @@
 
 #include <algorithm>
 
+#include "src/developer/debug/zxdb/common/curl.h"
+
 namespace analytics::core_dev_tools {
 
 AnalyticsExecutor::AnalyticsExecutor() : AnalyticsExecutor(0) {}
@@ -94,6 +96,7 @@ void AnalyticsExecutor::RunLoop() {
     return;
   }
   loop_.Run();
+  zxdb::Curl::CleanupThread();
   loop_.Cleanup();
 }
 

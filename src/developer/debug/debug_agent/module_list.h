@@ -18,6 +18,8 @@ struct ProcessModules {
   std::vector<debug_ipc::Module> modules;
   // Indexed by load bias. Only needed when the ELF header is mapped at a different address.
   std::map<uint64_t, uint64_t> elf_headers;
+
+  uint64_t GetElfHeaderAddress(uint64_t load_bias) const;
 };
 
 // Maintains a sorted list of modules loaded in a process.
@@ -31,7 +33,9 @@ class ModuleList {
   // This vector will always be sorted by load address.
   const ModuleVector& modules() const { return snapshot_.modules; }
 
-  uint64_t GetElfHeaderAddress(uint64_t load_bias) const;
+  uint64_t GetElfHeaderAddress(uint64_t load_bias) const {
+    return snapshot_.GetElfHeaderAddress(load_bias);
+  }
 
  private:
   ProcessModules snapshot_;

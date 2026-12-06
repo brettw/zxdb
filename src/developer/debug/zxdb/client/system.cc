@@ -959,6 +959,7 @@ void System::OnDownloadsStopped(size_t num_succeeded, size_t num_failed) {
   for (auto& task : post_download_tasks_) {
     debug::MessageLoop::Current()->PostTask(FROM_HERE, [cb = std::move(task)]() mutable { cb(); });
   }
+  post_download_tasks_.clear();
 }
 
 void System::AddSymbolServer(std::unique_ptr<SymbolServer> unique_server) {

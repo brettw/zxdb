@@ -183,7 +183,7 @@ ProcessSnapshotMinidump::AnnotationsSimpleMap() const {
 
 const SystemSnapshot* ProcessSnapshotMinidump::System() const {
   INITIALIZATION_STATE_DCHECK_VALID(initialized_);
-  return &system_snapshot_;
+  return stream_map_.count(kMinidumpStreamTypeSystemInfo) ? &system_snapshot_ : nullptr;
 }
 
 std::vector<const ThreadSnapshot*> ProcessSnapshotMinidump::Threads() const {
@@ -423,9 +423,8 @@ bool ProcessSnapshotMinidump::InitializeModulesCrashpadInfo(
         module_crashpad_info_links) {
   module_crashpad_info_links->clear();
 
-  if (crashpad_info_.version != MinidumpCrashpadInfo::kVersion) {
-    return false;
-  }
+  // InitializeCrashpadInfo() already validated the version if the stream was present.
+  // Standard minidumps may contain a module list without any Crashpad extensions.
 
   if (crashpad_info_.module_list.Rva == 0) {
     return true;
@@ -688,7 +687,7 @@ bool ProcessSnapshotMinidump::InitializeSystemSnapshot() {
   }
 
   if (!system_snapshot_.Initialize(
-          file_reader_, stream_it->second->Rva, full_version_)) {
+          file_reader_, stream_it->second->Rva, full_version_, crashpad_info_.address_mask)) {
     return false;
   }
 

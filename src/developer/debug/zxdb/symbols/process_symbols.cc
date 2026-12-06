@@ -36,7 +36,7 @@ fxl::WeakPtr<const ProcessSymbols> ProcessSymbols::GetWeakPtr() const {
 }
 
 void ProcessSymbols::SetModules(const std::vector<debug_ipc::Module>& modules,
-                                bool force_reload_symbols) {
+                                bool force_reload_symbols, bool retry_missing_symbols) {
   if (force_reload_symbols) {
     // Drop every reference to the current symbols before loading anything. The TargetSymbols also
     // holds references, so clearing only |modules_| would keep the old copies alive until
@@ -74,7 +74,7 @@ void ProcessSymbols::SetModules(const std::vector<debug_ipc::Module>& modules,
     if (found_index == new_module_address_to_index.end() ||
         !RefersToSameModule(modules[found_index->second], iter->second)) {
       deleted_modules.push_back(iter);
-    } else if (!iter->second.symbols->module_symbols()) {
+    } else if (retry_missing_symbols && !iter->second.symbols->module_symbols()) {
       // This is an existing module with no symbols: try to reload it in case the user has updated
       // the symbol path. Mark it as both deleted and added to force the refresh.
       deleted_modules.push_back(iter);

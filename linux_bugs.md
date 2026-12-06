@@ -6,7 +6,6 @@ Reviewed standalone zxdb at `c89ef4f` on Linux x86-64, using the Zircon backend 
 
 | Feature | Linux behavior |
 | --- | --- |
-| **Live minidump capture** | `SaveMinidump` always returns an unimplemented error. The Zircon backend suspends the target and writes a snapshot. [Linux implementation](src/developer/debug/debug_agent/linux_process_handle.cc#L413) · [Zircon implementation](src/developer/debug/debug_agent/zircon_process_handle.cc#L345) |
 | **Attach filters for future, unrelated processes** | A filter update scans current processes in `/proc`. Linux has no root-job watcher to catch an unrelated matching program launched afterward. The agent does observe descendants of traced processes and follows ordinary forks unconditionally by default. Observation-only attach is also explicitly rejected. [Filter scan](src/developer/debug/debug_agent/debug_agent.cc#L780) · [Linux job interface](src/developer/debug/debug_agent/linux_job_handle.cc#L20) · [Fork policy](src/developer/debug/debug_agent/debug_agent.cc#L1173) · [Attach restrictions](src/developer/debug/debug_agent/linux_process_handle.cc#L139) |
 | **Other architectures** | The Linux agent supports native x86-64 and little-endian arm64 processes. 32-bit compatibility processes remain unsupported. [Build targets](CMakeLists.txt) |
 

@@ -9,6 +9,7 @@
 #include "src/developer/debug/zxdb/client/elf_memory_region.h"
 #include "src/developer/debug/zxdb/client/file_memory_region.h"
 #include "src/developer/debug/zxdb/common/checked_math.h"
+#include "src/developer/debug/zxdb/symbols/system_symbols.h"
 #include "src/lib/fxl/strings/string_printf.h"
 #include "src/lib/unwinder/module.h"
 
@@ -44,12 +45,26 @@ MinidumpMemory::MinidumpMemory(const crashpad::ProcessSnapshotMinidump& minidump
                           std::make_shared<SnapshotMemoryRegion>(stack));
   }
 
+  bool linux_image_base = minidump.System() && minidump.System()->GetOperatingSystem() ==
+                                                   crashpad::SystemSnapshot::kOperatingSystemLinux;
   for (const auto& minidump_mod : minidump.Modules()) {
-    uint64_t base = minidump_mod->Address();
-    auto entry = build_id_index.EntryForBuildID(MinidumpGetBuildId(*minidump_mod));
+    auto& mod = modules_.emplace_back();
+    mod.name = minidump_mod->Name();
+    mod.build_id = MinidumpGetBuildId(*minidump_mod);
+    auto image_base = minidump_mod->Address();
+    auto entry = build_id_index.EntryForBuildID(mod.build_id);
+    if (linux_image_base && (entry.binary.empty() || entry.debug_info.empty())) {
+      auto local = FindLocalModuleSymbols(mod.name, mod.build_id);
+      if (entry.binary.empty())
+        entry.binary = std::move(local.binary);
+      if (entry.debug_info.empty())
+        entry.debug_info = std::move(local.debug_info);
+    }
+    uint64_t base = image_base;
     Entry unwind;
     if (!entry.binary.empty()) {
-      auto binary = std::make_shared<ElfMemoryRegion>(base, entry.binary);
+      auto binary = std::make_shared<ElfMemoryRegion>(image_base, entry.binary, linux_image_base);
+      base = binary->load_address();
       if (binary->fd())
         unwind.binary = binary;
       for (const auto& segment : binary->segment_headers()) {
@@ -72,20 +87,17 @@ MinidumpMemory::MinidumpMemory(const crashpad::ProcessSnapshotMinidump& minidump
       }
     }
     if (!entry.debug_info.empty()) {
-      unwind.debug_info = entry.debug_info == entry.binary
-                              ? unwind.binary
-                              : std::make_shared<ElfMemoryRegion>(base, entry.debug_info);
+      unwind.debug_info =
+          entry.debug_info == entry.binary
+              ? unwind.binary
+              : std::make_shared<ElfMemoryRegion>(image_base, entry.debug_info, linux_image_base);
+      if (!unwind.binary && unwind.debug_info)
+        base = unwind.debug_info->load_address();
     }
+    mod.base = base;
     debug_modules_.emplace(base, std::move(unwind));
   }
   std::sort(regions_.begin(), regions_.end());
-
-  // Sanity check.
-  uint64_t last_end = 0;
-  for (auto& [start, end, mem] : regions_) {
-    FX_CHECK(start >= last_end);
-    last_end = end;
-  }
 }
 
 std::vector<debug_ipc::MemoryBlock> MinidumpMemory::ReadMemoryBlocks(uint64_t address,

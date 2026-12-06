@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <filesystem>
+#include <fstream>
 #include <map>
 
 #include <gtest/gtest.h>
@@ -17,6 +18,8 @@
 #include "src/developer/debug/zxdb/client/thread_observer.h"
 #include "src/developer/debug/zxdb/common/host_util.h"
 #include "src/developer/debug/zxdb/common/test_with_loop.h"
+#include "src/lib/files/scoped_temp_dir.h"
+#include "third_party/crashpad/src/minidump/minidump_extensions.h"
 
 namespace zxdb {
 
@@ -227,6 +230,58 @@ TEST_F(MinidumpTest, Threads) {
   EXPECT_EQ(kTestExampleMinidumpThreadKOID, thread.id.thread);
   EXPECT_EQ("", thread.name);
   EXPECT_EQ(debug_ipc::ThreadRecord::State::kCoreDump, thread.state);
+}
+
+TEST_F(MinidumpTest, ThreadWithoutContext) {
+  // Keep the fixture's system and exception streams. Omit the optional thread context.
+  auto fixture = std::filesystem::path(GetSelfPath()).parent_path() / "test_data/zxdb" /
+                 "test_example_minidump.dmp";
+  files::ScopedTempDir dir;
+  auto path = std::filesystem::path(dir.path()) / "thread.dmp";
+  std::filesystem::copy_file(fixture, path);
+  std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+  MINIDUMP_HEADER header;
+  ASSERT_TRUE(file.read(reinterpret_cast<char*>(&header), sizeof(header)));
+  file.seekg(header.StreamDirectoryRva);
+  MINIDUMP_DIRECTORY entry{};
+  for (uint32_t i = 0; i < header.NumberOfStreams; ++i) {
+    ASSERT_TRUE(file.read(reinterpret_cast<char*>(&entry), sizeof(entry)));
+    if (entry.StreamType == ThreadListStream)
+      break;
+  }
+  ASSERT_EQ(entry.StreamType, ThreadListStream);
+  file.seekp(entry.Location.Rva + offsetof(MINIDUMP_THREAD_LIST, Threads) +
+             offsetof(MINIDUMP_THREAD, ThreadContext));
+  MINIDUMP_LOCATION_DESCRIPTOR absent{};
+  ASSERT_TRUE(file.write(reinterpret_cast<const char*>(&absent), sizeof(absent)));
+  file.close();
+
+  ASSERT_ZXDB_SUCCESS(TryOpen(path.string()));
+  debug_ipc::ThreadsReply reply;
+  Err err;
+  DoRequest(debug_ipc::ThreadsRequest{.process_koid = kTestExampleMinidumpKOID}, reply, err,
+            &RemoteAPI::Threads);
+  ASSERT_ZXDB_SUCCESS(err);
+  ASSERT_EQ(1u, reply.threads.size());
+  EXPECT_EQ(kTestExampleMinidumpThreadKOID, reply.threads.front().id.thread);
+  const auto& thread = reply.threads.front();
+  constexpr uint64_t kFaultPC = 0x4dc6479a5b1e;
+  ASSERT_EQ(1u, thread.frames.size());
+  EXPECT_EQ(kFaultPC, thread.frames.front().ip);
+
+  debug_ipc::ReadRegistersReply regs;
+  DoRequest(debug_ipc::ReadRegistersRequest{.id = thread.id,
+                                            .categories = {debug::RegisterCategory::kGeneral}},
+            regs, err, &RemoteAPI::ReadRegisters);
+  ASSERT_ZXDB_SUCCESS(err);
+  EXPECT_TRUE(std::ranges::equal(
+      debug::GetRegisterData(regs.registers, debug::RegisterID::kX64_rip), AsData(kFaultPC)));
+
+  debug_ipc::ThreadStatusReply status;
+  DoRequest(debug_ipc::ThreadStatusRequest{.id = thread.id}, status, err, &RemoteAPI::ThreadStatus);
+  ASSERT_ZXDB_SUCCESS(err);
+  ASSERT_FALSE(status.record.frames.empty());
+  EXPECT_EQ(kFaultPC, status.record.frames.front().ip);
 }
 
 TEST_F(MinidumpTest, Registers) {

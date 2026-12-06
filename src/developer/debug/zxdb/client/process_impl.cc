@@ -455,7 +455,7 @@ void ProcessImpl::OnModules(std::vector<debug_ipc::Module> modules, bool reset, 
     symbols_.SetModules({}, false);
   }
   FixupEmptyModuleNames(modules);
-  symbols_.SetModules(modules, false);
+  symbols_.SetModules(modules, false, /*retry_missing_symbols=*/!session()->is_minidump());
 
   if (resume) {
     // The agent suspended the process until pending breakpoints could be installed.
@@ -510,6 +510,12 @@ void ProcessImpl::UpdateThreads(const std::vector<debug_ipc::ThreadRecord>& new_
 }
 
 void ProcessImpl::DidLoadModuleSymbols(LoadedModuleSymbols* module) {
+  // A dump can gain symbols while stopped at the same PC. Rebuild cached frame locations
+  // when the refreshed module list synchronizes the threads.
+  if (session()->is_minidump()) {
+    for (const auto& [id, thread] : threads_)
+      thread->GetStack().ClearFrames();
+  }
   for (auto& observer : session()->process_observers())
     observer.DidLoadModuleSymbols(this, module);
 }

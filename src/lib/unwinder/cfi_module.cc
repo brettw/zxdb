@@ -24,6 +24,33 @@ namespace unwinder {
 
 namespace {
 
+// Encoded pointers in .eh_frame_hdr and .eh_frame are relative to runtime addresses.
+// Keep decoding in that address space even when reading the bytes from an ELF file.
+class MappedElfMemory final : public Memory {
+ public:
+  explicit MappedElfMemory(const LoadedElfModule& module) : module_(module) {}
+
+  Error ReadBytes(uint64_t addr, uint64_t size, void* dst) override {
+    uint64_t vaddr = addr - module_.load_address();
+    for (const auto& phdr : module_.phdrs()) {
+      if (phdr.p_type != PT_LOAD || vaddr < phdr.p_vaddr)
+        continue;
+      uint64_t offset = vaddr - phdr.p_vaddr;
+      if (offset >= phdr.p_filesz || size > phdr.p_filesz - offset)
+        continue;
+      uint64_t file_addr;
+      if (!safemath::CheckAdd(module_.load_address(), phdr.p_offset, offset)
+               .AssignIfValid(&file_addr))
+        break;
+      return module_.binary_memory()->ReadBytes(file_addr, size, dst);
+    }
+    return Error("No file-backed ELF segment at %#" PRIx64, addr);
+  }
+
+ private:
+  const LoadedElfModule& module_;
+};
+
 std::optional<Memory::Section> FindDecompressedSection(const LoadedElfModule& module,
                                                        std::string_view name) {
   if (module.mode() == Module::AddressMode::kFile) {
@@ -193,22 +220,17 @@ Error CfiModule::LoadEhFrame(const Elf64_Ehdr& ehdr) {
     return phdr.error_value();
   }
 
-  if (loaded_elf_module_.mode() == Module::AddressMode::kProcess) {
-    if (!safemath::CheckAdd(loaded_elf_module_.load_address(), phdr->p_vaddr)
-             .AssignIfValid(&eh_frame_hdr_ptr_)) {
-      return Error("Calculated eh_frame_hdr start overflows");
-    }
-  } else {
-    if (!safemath::CheckAdd(loaded_elf_module_.load_address(), phdr->p_offset)
-             .AssignIfValid(&eh_frame_hdr_ptr_)) {
-      return Error("Calculated eh_frame_hdr start overflows");
-    }
+  if (loaded_elf_module_.mode() == Module::AddressMode::kFile)
+    mapped_elf_ = std::make_unique<MappedElfMemory>(loaded_elf_module_);
+  if (!safemath::CheckAdd(loaded_elf_module_.load_address(), phdr->p_vaddr)
+           .AssignIfValid(&eh_frame_hdr_ptr_)) {
+    return Error("Calculated eh_frame_hdr start overflows");
   }
 
   if (eh_frame_hdr_ptr_ > 0) {
     auto p = eh_frame_hdr_ptr_;
     uint8_t version;
-    if (auto err = binary_elf_->ReadAndAdvance(p, version); err.has_err()) {
+    if (auto err = EhFrameMemory()->ReadAndAdvance(p, version); err.has_err()) {
       return err;
     }
     if (version != 1) {
@@ -218,25 +240,25 @@ Error CfiModule::LoadEhFrame(const Elf64_Ehdr& ehdr) {
     uint8_t eh_frame_ptr_enc;
     uint8_t fde_count_enc;
     uint64_t eh_frame_ptr;  // not used
-    if (auto err = binary_elf_->ReadAndAdvance(p, eh_frame_ptr_enc); err.has_err()) {
+    if (auto err = EhFrameMemory()->ReadAndAdvance(p, eh_frame_ptr_enc); err.has_err()) {
       return err;
     }
-    if (auto err = binary_elf_->ReadAndAdvance(p, fde_count_enc); err.has_err()) {
+    if (auto err = EhFrameMemory()->ReadAndAdvance(p, fde_count_enc); err.has_err()) {
       return err;
     }
-    if (auto err = binary_elf_->ReadAndAdvance(p, table_enc_); err.has_err()) {
+    if (auto err = EhFrameMemory()->ReadAndAdvance(p, table_enc_); err.has_err()) {
       return err;
     }
     if (auto err = DecodeTableEntrySize(table_enc_, table_entry_size_); err.has_err()) {
       return err;
     }
-    if (auto err = binary_elf_->ReadEncodedAndAdvance(p, eh_frame_ptr, eh_frame_ptr_enc,
-                                                      eh_frame_hdr_ptr_);
+    if (auto err = EhFrameMemory()->ReadEncodedAndAdvance(p, eh_frame_ptr, eh_frame_ptr_enc,
+                                                          eh_frame_hdr_ptr_);
         err.has_err()) {
       return err;
     }
     if (auto err =
-            binary_elf_->ReadEncodedAndAdvance(p, fde_count_, fde_count_enc, eh_frame_hdr_ptr_);
+            EhFrameMemory()->ReadEncodedAndAdvance(p, fde_count_, fde_count_enc, eh_frame_hdr_ptr_);
         err.has_err()) {
       return err;
     }
@@ -345,7 +367,7 @@ fit::result<Error, std::unique_ptr<CfiParser>> CfiModule::PrepareToStep(const Re
   // program being unwound.
   Memory* instructions = debug_info_elf_;
   if (auto debug_frame_err = SearchDebugFrame(pc, cie, fde); debug_frame_err.has_err()) {
-    instructions = eh_frame_ ? eh_frame_->memory : binary_elf_;
+    instructions = EhFrameMemory();
     if (auto eh_frame_err = SearchEhFrame(pc, cie, fde); eh_frame_err.has_err()) {
       return fit::error(Error(debug_frame_err.msg() + "; " + eh_frame_err.msg()));
     }
@@ -382,7 +404,7 @@ Error CfiModule::BinarySearchEhFrame(uint64_t pc, DwarfCie& cie, DwarfFde& fde) 
     uint64_t mid = (low + high) / 2;
     uint64_t addr = table_ptr_ + mid * table_entry_size_;
     uint64_t mid_pc;
-    if (auto err = binary_elf_->ReadEncoded(addr, mid_pc, table_enc_, eh_frame_hdr_ptr_);
+    if (auto err = EhFrameMemory()->ReadEncoded(addr, mid_pc, table_enc_, eh_frame_hdr_ptr_);
         err.has_err()) {
       return err;
     }
@@ -396,12 +418,12 @@ Error CfiModule::BinarySearchEhFrame(uint64_t pc, DwarfCie& cie, DwarfFde& fde) 
   uint64_t addr = table_ptr_ + low * table_entry_size_ + table_entry_size_ / 2;
 
   uint64_t fde_ptr;
-  if (auto err = binary_elf_->ReadEncoded(addr, fde_ptr, table_enc_, eh_frame_hdr_ptr_);
+  if (auto err = EhFrameMemory()->ReadEncoded(addr, fde_ptr, table_enc_, eh_frame_hdr_ptr_);
       err.has_err()) {
     return err;
   }
 
-  if (auto err = DecodeFde(UnwindTableSectionType::kEhFrame, binary_elf_, fde_ptr, cie, fde);
+  if (auto err = DecodeFde(UnwindTableSectionType::kEhFrame, EhFrameMemory(), fde_ptr, cie, fde);
       err.has_err()) {
     return err;
   }

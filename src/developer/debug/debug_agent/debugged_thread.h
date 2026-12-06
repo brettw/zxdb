@@ -122,6 +122,7 @@ class DebuggedThread {
   // Notification that a ProcessBreakpoint is about to be deleted.
   void WillDeleteProcessBreakpoint(ProcessBreakpoint* bp);
 
+  bool in_program_exception() const { return exception_handle_ && !debugger_trap_; }
   bool in_exception() const { return !!exception_handle_; }
 
   bool stepping_over_breakpoint() const { return stepping_over_breakpoint_; }

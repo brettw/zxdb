@@ -16,6 +16,7 @@
 #include "src/developer/debug/debug_agent/linux_process_handle.h"
 #include "src/developer/debug/debug_agent/linux_task.h"
 #include "src/developer/debug/debug_agent/mock_process_handle.h"
+#include "src/developer/debug/ipc/decode_exception.h"
 #include "src/developer/debug/shared/message_loop_linux.h"
 
 namespace debug_agent {
@@ -96,28 +97,38 @@ TEST(LinuxUtils, LoaderRendezvousWithoutInterpreterSymbols) {
 
 TEST(LinuxUtils, DecodeSignalOriginAndFaultCode) {
   using Type = debug_ipc::ExceptionType;
+  auto decode = [](int signal, int code) {
+    return debug_ipc::DecodeLinuxException(debug::Arch::kX64, signal, code);
+  };
   for (int signal : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP}) {
     for (int code : {SI_USER, SI_TKILL, SI_QUEUE})
-      EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(signal, code));
+      EXPECT_EQ(Type::kGeneral, decode(signal, code));
   }
-  EXPECT_EQ(Type::kPageFault, arch::DecodeExceptionType(SIGSEGV, SEGV_MAPERR));
-  EXPECT_EQ(Type::kPageFault, arch::DecodeExceptionType(SIGSEGV, SEGV_ACCERR));
+  EXPECT_EQ(Type::kPageFault, decode(SIGSEGV, SEGV_MAPERR));
+  EXPECT_EQ(Type::kPageFault, decode(SIGSEGV, SEGV_ACCERR));
 #ifdef SEGV_PKUERR
-  EXPECT_EQ(Type::kPageFault, arch::DecodeExceptionType(SIGSEGV, SEGV_PKUERR));
+  EXPECT_EQ(Type::kPageFault, decode(SIGSEGV, SEGV_PKUERR));
 #endif
 #ifdef SEGV_BNDERR
-  EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGSEGV, SEGV_BNDERR));
+  EXPECT_EQ(Type::kGeneral, decode(SIGSEGV, SEGV_BNDERR));
 #endif
-  EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGSEGV, SI_KERNEL));
-  EXPECT_EQ(Type::kUnalignedAccess, arch::DecodeExceptionType(SIGBUS, BUS_ADRALN));
-  EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGBUS, BUS_ADRERR));
-  EXPECT_EQ(Type::kGeneral, arch::DecodeExceptionType(SIGBUS, BUS_OBJERR));
-  EXPECT_EQ(Type::kUndefinedInstruction, arch::DecodeExceptionType(SIGILL, ILL_ILLOPC));
-#if defined(__aarch64__)
-  EXPECT_EQ(Type::kSoftwareBreakpoint, arch::DecodeExceptionType(SIGTRAP, TRAP_BRKPT));
-#else
-  EXPECT_EQ(Type::kSoftwareBreakpoint, arch::DecodeExceptionType(SIGTRAP, SI_KERNEL));
-#endif
+  EXPECT_EQ(Type::kGeneral, decode(SIGSEGV, SI_KERNEL));
+  EXPECT_EQ(Type::kUnalignedAccess, decode(SIGBUS, BUS_ADRALN));
+  EXPECT_EQ(Type::kGeneral, decode(SIGBUS, BUS_ADRERR));
+  EXPECT_EQ(Type::kGeneral, decode(SIGBUS, BUS_OBJERR));
+  EXPECT_EQ(Type::kUndefinedInstruction, decode(SIGILL, ILL_ILLOPC));
+  EXPECT_EQ(Type::kSoftwareBreakpoint,
+            debug_ipc::DecodeLinuxException(debug::Arch::kArm64, SIGTRAP, TRAP_BRKPT));
+  EXPECT_EQ(Type::kSoftwareBreakpoint, decode(SIGTRAP, SI_KERNEL));
+  for (int code : {TRAP_BRKPT, TRAP_TRACE}) {
+    EXPECT_EQ(Type::kGeneral, decode(SIGTRAP, code));
+    EXPECT_EQ(Type::kSingleStep,
+              debug_ipc::DecodeLinuxException(debug::Arch::kX64, SIGTRAP, code, true));
+  }
+  for (int code : {SI_USER, SI_TKILL, SI_QUEUE, SI_MESGQ})
+    EXPECT_TRUE(debug_ipc::LinuxSignalHasSenderPid(code));
+  for (int code : {SI_TIMER, SI_SIGIO, SI_KERNEL})
+    EXPECT_FALSE(debug_ipc::LinuxSignalHasSenderPid(code));
 }
 
 TEST(LinuxUtils, ParseMaps) {

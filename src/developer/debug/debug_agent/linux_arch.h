@@ -45,9 +45,6 @@ void SaveDebugRegs(const zx_thread_state_debug_regs_t& regs,
 debug::Status SetDebugRegister(zx_thread_state_debug_regs_t& regs,
                                const debug::RegisterValue& value);
 
-// Converts a siginfo_t.si_code value to an ExceptionType.
-debug_ipc::ExceptionType DecodeExceptionType(int signal, int sig_code);
-
 }  // namespace arch
 }  // namespace debug_agent
 

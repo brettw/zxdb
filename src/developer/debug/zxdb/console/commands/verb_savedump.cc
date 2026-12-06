@@ -4,11 +4,18 @@
 
 #include "src/developer/debug/zxdb/console/commands/verb_savedump.h"
 
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <string>
 #include <system_error>
 
+#include "lib/fit/defer.h"
 #include "src/developer/debug/ipc/protocol.h"
 #include "src/developer/debug/zxdb/client/process.h"
 #include "src/developer/debug/zxdb/client/remote_api.h"
@@ -18,6 +25,7 @@
 #include "src/developer/debug/zxdb/console/command_utils.h"
 #include "src/developer/debug/zxdb/console/console.h"
 #include "src/developer/debug/zxdb/console/verbs.h"
+#include "src/lib/files/file_descriptor.h"
 
 namespace zxdb {
 
@@ -28,38 +36,43 @@ const char kSaveDumpUsage[] = "savedump <file>";
 const char kSaveDumpHelp[] = R"(
   Save a minidump file of the current process.
 
-  <file> is the path to the saved file. The parent directory must already exist.
+  <file> is the path to the saved file. Missing parent directories are created.
+  Choose a new filename. The dump must fit within the debugger's file size limit.
 )";
 
-// Commit |core_data| to the filesystem at |path|. |path| must already exist before calling this
-// function.
-//
-// Returns true on successful completion of write operation, false on failure.
 Err WriteCoreDataToFile(const std::filesystem::path& path, const std::vector<uint8_t>& core_data) {
+  // A write past the soft limit delivers SIGXFSZ to the debugger.
+  struct rlimit limit;
+  if (getrlimit(RLIMIT_FSIZE, &limit) < 0)
+    return Err("Failed to read the file size limit: %s", strerror(errno));
+  if (core_data.size() > limit.rlim_cur)
+    return Err("Minidump exceeds the file size limit.");
+
   std::error_code ec;
-  // Do not include the filename in the path creation.
-  std::filesystem::create_directories(path.parent_path(), ec);
+  if (path.has_parent_path())
+    std::filesystem::create_directories(path.parent_path(), ec);
+  if (ec)
+    return Err("Failed to create directory %s: %s", path.parent_path().c_str(),
+               ec.message().c_str());
 
-  // Not an error if the complete path already exists.
-  if (ec) {
-    return Err("Failed to create directory: %s", path.c_str());
-  }
+  std::string temporary = (path.parent_path() / ".zxdb-dump-XXXXXX").string();
+  int fd = mkostemp(temporary.data(), O_CLOEXEC);
+  if (fd < 0)
+    return Err("Failed to create %s: %s", path.c_str(), strerror(errno));
 
-  if (std::filesystem::exists(path)) {
-    return Err(ErrType::kAlreadyExists, "File already exists: " + path.filename().string());
-  }
+  auto cleanup = fit::defer([&] { unlink(temporary.c_str()); });
+  int error = 0;
+  if (!fxl::WriteFileDescriptor(fd, reinterpret_cast<const char*>(core_data.data()),
+                                core_data.size()))
+    error = errno;
+  if (close(fd) < 0 && !error)
+    error = errno;
+  if (error)
+    return Err("Failed to write %s: %s", path.c_str(), strerror(error));
 
-  std::fstream f(path, std::ios::trunc | std::ios::out | std::ios::binary);
-  f.write(reinterpret_cast<const char*>(core_data.data()), core_data.size());
-
-  if (f.bad()) {
-    return Err(ErrType::kGeneral, "Failed to write minidump data to file.");
-  }
-
-  // Don't forget to flush!
-  f.flush();
-  f.close();
-
+  if (renameat2(AT_FDCWD, temporary.c_str(), AT_FDCWD, path.c_str(), RENAME_NOREPLACE) < 0)
+    return Err("Failed to create %s: %s", path.c_str(), strerror(errno));
+  cleanup.cancel();
   return Err();
 }
 
@@ -73,7 +86,8 @@ void RunVerbSaveDump(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context
   std::filesystem::path path = cmd.args()[0];
   const auto& normalized_path = std::filesystem::path(ExpandAndNormalizePath(path).value_or(path));
 
-  if (std::filesystem::exists(normalized_path)) {
+  std::error_code ec;
+  if (std::filesystem::exists(normalized_path, ec)) {
     return cmd_context->ReportError(
         Err(ErrType::kAlreadyExists, "Path: " + path.string() +
                                          " already exists. Please choose a different file name "
@@ -93,6 +107,12 @@ void RunVerbSaveDump(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context
                                                      debug_ipc::SaveMinidumpReply reply) mutable {
         if (err.has_error())
           return cmd_context->ReportError(Err("Failed to collect minidump: " + err.msg()));
+
+        if (reply.status.has_error())
+          return cmd_context->ReportError(
+              Err("Failed to collect minidump: " + reply.status.message()));
+        if (reply.core_data.empty())
+          return cmd_context->ReportError(Err("The agent returned an empty minidump."));
 
         if (Err write_err = WriteCoreDataToFile(path, reply.core_data); write_err.has_error())
           return cmd_context->ReportError(write_err);

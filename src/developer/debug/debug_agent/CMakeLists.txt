@@ -26,6 +26,7 @@ add_library(debug_agent STATIC
   linux_component_manager.cc
   linux_exception_handle.cc
   linux_job_handle.cc
+  linux_minidump.cc
   linux_process_handle.cc
   linux_system_interface.cc
   linux_task.cc
@@ -38,6 +39,6 @@ add_library(debug_agent STATIC
   linux_arch.cc
   linux_arch_${ZXDB_ARCH}.cc
 )
-target_link_libraries(debug_agent PUBLIC debug_ipc elflib unwinder containers gtest_headers)
+target_link_libraries(debug_agent PUBLIC debug_ipc elflib unwinder containers gtest_headers PRIVATE crashpad)
 # The debugger code doesn't use RTTI. See the root AGENTS.md.
 target_compile_options(debug_agent PUBLIC -fno-rtti)

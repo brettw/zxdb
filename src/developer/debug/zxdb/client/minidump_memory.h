@@ -52,11 +52,15 @@ class MinidumpMemory {
   // Used by |MinidumpRemoteAPI::ReadMemory|.
   std::vector<debug_ipc::MemoryBlock> ReadMemoryBlocks(uint64_t address, uint64_t size);
 
+  const std::vector<debug_ipc::Module>& modules() const { return modules_; }
+
   // Used by the unwinder.
   Region* GetMemoryRegion(uint64_t address);
   std::vector<unwinder::Module> GetUnwinderModules();
 
  private:
+  std::vector<debug_ipc::Module> modules_;
+
   // Stacks and read-only module segments in process address order.
   std::vector<std::tuple<uint64_t, uint64_t, std::shared_ptr<Region>>> regions_;
 

@@ -17,7 +17,9 @@ namespace zxdb {
 // Memory region backed by an ELF file on disk, which may contain compressed debug sections.
 class ElfMemoryRegion : public unwinder::Memory {
  public:
-  ElfMemoryRegion(uint64_t load_address, const std::string& path);
+  ElfMemoryRegion(uint64_t load_address, const std::string& path, bool linux_image_base = false);
+
+  uint64_t load_address() const { return load_address_; }
 
   const std::vector<Elf64_Phdr>& segment_headers() const { return segment_headers_; }
   const std::shared_ptr<const fbl::unique_fd>& fd() const { return fd_; }

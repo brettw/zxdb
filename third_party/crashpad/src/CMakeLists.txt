@@ -1,9 +1,48 @@
 add_library(crashpad STATIC
+  minidump/minidump_annotation_writer.cc
+  minidump/minidump_byte_array_writer.cc
+  minidump/minidump_context_writer.cc
+  minidump/minidump_crashpad_info_writer.cc
+  minidump/minidump_exception_writer.cc
+  minidump/minidump_file_writer.cc
+  minidump/minidump_handle_writer.cc
+  minidump/minidump_memory_info_writer.cc
+  minidump/minidump_memory_writer.cc
+  minidump/minidump_misc_info_writer.cc
+  minidump/minidump_module_crashpad_info_writer.cc
+  minidump/minidump_module_writer.cc
+  minidump/minidump_rva_list_writer.cc
+  minidump/minidump_simple_string_dictionary_writer.cc
+  minidump/minidump_stream_writer.cc
+  minidump/minidump_string_writer.cc
+  minidump/minidump_system_info_writer.cc
+  minidump/minidump_thread_id_map.cc
+  minidump/minidump_thread_name_list_writer.cc
+  minidump/minidump_thread_writer.cc
+  minidump/minidump_unloaded_module_writer.cc
+  minidump/minidump_user_extension_stream_data_source.cc
+  minidump/minidump_user_stream_writer.cc
+  minidump/minidump_writable.cc
+  minidump/minidump_writer_util.cc
   snapshot/annotation_snapshot.cc
   snapshot/capture_memory.cc
   snapshot/cpu_context.cc
   snapshot/crashpad_info_client_options.cc
+  snapshot/crashpad_types/crashpad_info_reader.cc
+  snapshot/crashpad_types/image_annotation_reader.cc
+  snapshot/elf/elf_dynamic_array_reader.cc
+  snapshot/elf/elf_image_reader.cc
+  snapshot/elf/elf_symbol_table_reader.cc
+  snapshot/elf/module_snapshot_elf.cc
   snapshot/handle_snapshot.cc
+  snapshot/linux/capture_memory_delegate_linux.cc
+  snapshot/linux/cpu_context_linux.cc
+  snapshot/linux/debug_rendezvous.cc
+  snapshot/linux/exception_snapshot_linux.cc
+  snapshot/linux/process_reader_linux.cc
+  snapshot/linux/process_snapshot_linux.cc
+  snapshot/linux/system_snapshot_linux.cc
+  snapshot/linux/thread_snapshot_linux.cc
   snapshot/memory_snapshot.cc
   snapshot/minidump/exception_snapshot_minidump.cc
   snapshot/minidump/memory_snapshot_minidump.cc
@@ -18,18 +57,38 @@ add_library(crashpad STATIC
   snapshot/minidump/thread_snapshot_minidump.cc
   snapshot/posix/timezone.cc
   snapshot/unloaded_module_snapshot.cc
+  snapshot/x86/cpuid_reader.cc
+  util/file/delimited_file_reader.cc
   util/file/file_io.cc
   util/file/file_io_posix.cc
   util/file/file_reader.cc
   util/file/file_seeker.cc
+  util/file/string_file.cc
+  util/linux/auxiliary_vector.cc
+  util/linux/memory_map.cc
+  util/linux/proc_stat_reader.cc
+  util/linux/ptracer.cc
+  util/linux/thread_info.cc
   util/misc/clock_posix.cc
   util/misc/initialization_state_dcheck.cc
+  util/misc/lexing.cc
   util/misc/pdb_structures.cc
   util/misc/random_string.cc
+  util/misc/reinterpret_bytes.cc
   util/misc/time.cc
+  util/misc/time_linux.cc
   util/misc/uuid.cc
+  util/numeric/checked_address_range.cc
+  util/posix/process_info_linux.cc
   util/process/process_memory.cc
+  util/process/process_memory_linux.cc
+  util/process/process_memory_range.cc
+  util/stdlib/aligned_allocator.cc
+  util/stdlib/string_number_conversion.cc
+  util/stdlib/strlcpy.cc
+  util/string/split_string.cc
 )
 target_include_directories(crashpad PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(crashpad PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/compat/non_win" "${CMAKE_CURRENT_SOURCE_DIR}/compat/linux")
 target_link_libraries(crashpad PUBLIC mini_chromium Threads::Threads ZLIB::ZLIB)
+target_compile_definitions(crashpad PRIVATE CRASHPAD_LSS_SOURCE_FUCHSIA)

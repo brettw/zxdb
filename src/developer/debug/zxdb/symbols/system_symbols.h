@@ -24,6 +24,9 @@ namespace zxdb {
 
 class ModuleSymbols;
 
+// Finds the local binary and any companion debug file whose build ID matches the module.
+BuildIDIndex::Entry FindLocalModuleSymbols(const std::string& name, const std::string& build_id);
+
 // Tracks a global view of all ModuleSymbols objects. Since each object is independent of load
 // address, we can share these between processes that load the same binary.
 //

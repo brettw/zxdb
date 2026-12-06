@@ -37,9 +37,9 @@ bool ModuleList::Update(const ProcessHandle& process) {
   return changed;
 }
 
-uint64_t ModuleList::GetElfHeaderAddress(uint64_t load_bias) const {
-  auto found = snapshot_.elf_headers.find(load_bias);
-  return found == snapshot_.elf_headers.end() ? load_bias : found->second;
+uint64_t ProcessModules::GetElfHeaderAddress(uint64_t load_bias) const {
+  auto found = elf_headers.find(load_bias);
+  return found == elf_headers.end() ? load_bias : found->second;
 }
 
 }  // namespace debug_agent

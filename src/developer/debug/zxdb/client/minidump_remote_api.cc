@@ -59,7 +59,7 @@ void AddReg(debug::RegisterID id, const ValueType& value,
   std::memcpy(reg.data.data(), &value, reg.data.size());
 }
 
-void PopulateRegistersARM64General(const crashpad::CPUContextARM64& ctx,
+void PopulateRegistersARM64General(const crashpad::CPUContextARM64& ctx, uint64_t code_mask,
                                    std::vector<debug::RegisterValue>* output) {
   AddReg(RegisterID::kARMv8_x0, ctx.regs[0], output);
   AddReg(RegisterID::kARMv8_x1, ctx.regs[1], output);
@@ -95,6 +95,8 @@ void PopulateRegistersARM64General(const crashpad::CPUContextARM64& ctx,
   AddReg(RegisterID::kARMv8_sp, ctx.sp, output);
   AddReg(RegisterID::kARMv8_pc, ctx.pc, output);
   AddReg(RegisterID::kARMv8_cpsr, ctx.spsr, output);
+  if (code_mask)
+    AddReg(RegisterID::kARMv8_code_mask, code_mask, output);
 }
 
 void PopulateRegistersARM64Vector(const crashpad::CPUContextARM64& ctx,
@@ -135,12 +137,12 @@ void PopulateRegistersARM64Vector(const crashpad::CPUContextARM64& ctx,
   AddReg(RegisterID::kARMv8_v31, ctx.fpsimd[31], output);
 }
 
-void PopulateRegistersARM64(const crashpad::CPUContextARM64& ctx,
+void PopulateRegistersARM64(const crashpad::CPUContextARM64& ctx, uint64_t code_mask,
                             const debug_ipc::ReadRegistersRequest& request,
                             debug_ipc::ReadRegistersReply* reply) {
   for (const RegisterCategory cat : request.categories) {
     if (cat == RegisterCategory::kGeneral)
-      PopulateRegistersARM64General(ctx, &reply->registers);
+      PopulateRegistersARM64General(ctx, code_mask, &reply->registers);
     if (cat == RegisterCategory::kVector)
       PopulateRegistersARM64Vector(ctx, &reply->registers);
   }
@@ -250,6 +252,45 @@ void PopulateRegistersRISCV64(const crashpad::CPUContextRISCV64& ctx,
   }
 }
 
+debug::Arch DumpArchitecture(crashpad::CPUArchitecture arch) {
+  switch (arch) {
+    case crashpad::CPUArchitecture::kCPUArchitectureARM64:
+      return debug::Arch::kArm64;
+    case crashpad::CPUArchitecture::kCPUArchitectureX86_64:
+      return debug::Arch::kX64;
+    case crashpad::CPUArchitecture::kCPUArchitectureRISCV64:
+      return debug::Arch::kRiscv64;
+    default:
+      return debug::Arch::kUnknown;
+  }
+}
+
+debug_ipc::ThreadRecord DumpThreadRecord(crashpad::ProcessID pid, uint64_t tid, std::string name,
+                                         const crashpad::CPUContext& context, uint64_t code_mask) {
+  debug_ipc::ThreadRecord record;
+  record.id = {.process = static_cast<uint64_t>(pid), .thread = tid};
+  record.name = std::move(name);
+  record.state = debug_ipc::ThreadRecord::State::kCoreDump;
+  if (DumpArchitecture(context.architecture) == debug::Arch::kUnknown)
+    return record;
+  record.stack_amount = debug_ipc::ThreadRecord::StackAmount::kMinimal;
+  auto& frame = record.frames.emplace_back(context.InstructionPointer(), context.StackPointer());
+  switch (context.architecture) {
+    case crashpad::kCPUArchitectureARM64:
+      PopulateRegistersARM64General(*context.arm64, code_mask, &frame.regs);
+      break;
+    case crashpad::kCPUArchitectureX86_64:
+      PopulateRegistersX64General(*context.x86_64, &frame.regs);
+      break;
+    case crashpad::kCPUArchitectureRISCV64:
+      PopulateRegistersRISCV64General(*context.riscv64, &frame.regs);
+      break;
+    default:
+      break;
+  }
+  return record;
+}
+
 }  // namespace
 
 MinidumpRemoteAPI::MinidumpRemoteAPI(Session* session) : session_(session) {
@@ -272,24 +313,6 @@ std::string MinidumpRemoteAPI::ProcessName() {
   return mods[0]->Name();
 }
 
-std::vector<debug_ipc::Module> MinidumpRemoteAPI::GetModules() {
-  if (!minidump_) {
-    return {};
-  }
-
-  std::vector<debug_ipc::Module> ret;
-
-  for (const auto& minidump_mod : minidump_->Modules()) {
-    auto& mod = ret.emplace_back();
-    mod.name = minidump_mod->Name();
-    mod.base = minidump_mod->Address();
-
-    mod.build_id = MinidumpGetBuildId(*minidump_mod);
-  }
-
-  return ret;
-}
-
 const crashpad::ThreadSnapshot* MinidumpRemoteAPI::GetThreadById(uint64_t id) {
   for (const auto& item : minidump_->Threads()) {
     if (item->ThreadID() == id) {
@@ -298,6 +321,21 @@ const crashpad::ThreadSnapshot* MinidumpRemoteAPI::GetThreadById(uint64_t id) {
   }
 
   return nullptr;
+}
+
+const crashpad::CPUContext& MinidumpRemoteAPI::ThreadContext(
+    const crashpad::ThreadSnapshot& thread) const {
+  // The thread list can describe the signal handler. The exception stream records the fault.
+  auto* exception = minidump_->Exception();
+  if (exception && exception->ThreadID() == thread.ThreadID() &&
+      exception->Context()->architecture != crashpad::kCPUArchitectureUnknown)
+    return *exception->Context();
+  return *thread.Context();
+}
+
+uint64_t MinidumpRemoteAPI::Arm64CodeMask() const {
+  auto* system = minidump_->System();
+  return system ? system->AddressMask() : 0;
 }
 
 void MinidumpRemoteAPI::CollectMemory() {
@@ -310,11 +348,9 @@ std::vector<debug_ipc::ThreadRecord> MinidumpRemoteAPI::GetThreadRecords() {
   std::vector<debug_ipc::ThreadRecord> threads;
 
   for (const auto& thread : minidump_->Threads()) {
-    auto& record = threads.emplace_back();
-
-    record.id.process = minidump_->ProcessID();
-    record.id.thread = thread->ThreadID();
-    record.state = debug_ipc::ThreadRecord::State::kCoreDump;
+    threads.push_back(DumpThreadRecord(minidump_->ProcessID(), thread->ThreadID(),
+                                       thread->ThreadName(), ThreadContext(*thread),
+                                       Arm64CodeMask()));
   }
 
   return threads;
@@ -323,9 +359,17 @@ std::vector<debug_ipc::ThreadRecord> MinidumpRemoteAPI::GetThreadRecords() {
 void MinidumpRemoteAPI::OnDownloadsStopped(size_t num_succeeded, size_t num_failed) {
   // If we just downloaded new binary files, more memory information might be available than when we
   // last collected memory.
-  if (minidump_) {
-    CollectMemory();
-  }
+  if (!minidump_ || !num_succeeded)
+    return;
+  CollectMemory();
+  if (attached_)
+    NotifyModules();
+}
+
+void MinidumpRemoteAPI::NotifyModules() {
+  session_->DispatchNotifyModules({.process_koid = static_cast<uint64_t>(minidump_->ProcessID()),
+                                   .modules = memory_->modules(),
+                                   .resume = false});
 }
 
 Err MinidumpRemoteAPI::Open(const std::string& path) {
@@ -384,29 +428,11 @@ void MinidumpRemoteAPI::Hello(const debug_ipc::HelloRequest& request,
   debug_ipc::HelloReply reply;
   reply.version = debug_ipc::kCurrentProtocolVersion;
 
-  const auto& threads = minidump_->Threads();
-  if (threads.empty()) {
-    Succeed(std::move(cb), reply);
-    return;
-  }
-
-  const auto& context = *threads[0]->Context();
-
-  switch (context.architecture) {
-    case crashpad::CPUArchitecture::kCPUArchitectureARM64:
-      reply.arch = debug::Arch::kArm64;
-      break;
-    case crashpad::CPUArchitecture::kCPUArchitectureX86_64:
-      reply.arch = debug::Arch::kX64;
-      break;
-    case crashpad::CPUArchitecture::kCPUArchitectureRISCV64:
-      reply.arch = debug::Arch::kRiscv64;
-      break;
-    default:
-      break;
-  }
-
-  switch (minidump_->System()->GetOperatingSystem()) {
+  const auto* system = minidump_->System();
+  if (system)
+    reply.arch = DumpArchitecture(system->GetCPUArchitecture());
+  switch (system ? system->GetOperatingSystem()
+                 : crashpad::SystemSnapshot::kOperatingSystemUnknown) {
     case crashpad::SystemSnapshot::kOperatingSystemFuchsia:
       reply.platform = debug::Platform::kFuchsia;
       break;
@@ -470,100 +496,114 @@ void MinidumpRemoteAPI::Attach(const debug_ipc::AttachRequest& request,
 
   std::vector<debug_ipc::NotifyThreadStarting> notifications;
 
-  for (const auto& thread : minidump_->Threads()) {
-    auto& notification = notifications.emplace_back();
+  for (auto& thread : GetThreadRecords())
+    notifications.emplace_back().record = std::move(thread);
 
-    notification.record.id.process = minidump_->ProcessID();
-    notification.record.id.thread = thread->ThreadID();
-    notification.record.state = debug_ipc::ThreadRecord::State::kCoreDump;
-  }
-
-  debug_ipc::NotifyModules mod_notification;
   debug_ipc::NotifyException exception_notification;
 
-  mod_notification.process_koid = minidump_->ProcessID();
-  mod_notification.modules = GetModules();
-
   if (auto exception = minidump_->Exception()) {
-    switch (exception->Context()->architecture) {
-      case crashpad::CPUArchitecture::kCPUArchitectureARM64: {
-        exception_notification.type = debug_ipc::DecodeArm64Exception(
-            exception->Exception(), [exception]() { return exception->ExceptionInfo(); });
+    auto* thread = GetThreadById(exception->ThreadID());
+    const auto& context = thread ? ThreadContext(*thread) : *exception->Context();
+    if (minidump_->System() && minidump_->System()->GetOperatingSystem() ==
+                                   crashpad::SystemSnapshot::kOperatingSystemLinux) {
+      auto& record = exception_notification.exception;
+      record.linux_signal = exception->Exception();
+      record.linux_code = static_cast<int32_t>(exception->ExceptionInfo());
+      record.linux_address = exception->ExceptionAddress();
+      const auto& codes = exception->Codes();
+      if (debug_ipc::LinuxSignalHasSenderPid(record.linux_code) && !codes.empty() &&
+          codes.front() <= INT32_MAX)
+        record.linux_sender_pid = static_cast<int32_t>(codes.front());
+      exception_notification.type = debug_ipc::DecodeLinuxException(
+          DumpArchitecture(context.architecture), record.linux_signal, record.linux_code);
+    } else {
+      switch (context.architecture) {
+        case crashpad::CPUArchitecture::kCPUArchitectureARM64: {
+          exception_notification.type = debug_ipc::DecodeArm64Exception(
+              exception->Exception(), [exception]() { return exception->ExceptionInfo(); });
 
-        // The |codes| vector is populated in this order:
-        //  [0] = zircon exception (this is the same as |ExceptionSnapshot.Exception()|)
-        //  [1] = zircon err_code (this is the same as |ExceptionSnapshot.ExceptionInfo()|, in the
-        //        case of arm64 this is also equivalent to the esr register)
-        //  [2] = arm64 far register
-        exception_notification.exception.arch.arm64.esr = exception->ExceptionInfo();
-        exception_notification.exception.arch.arm64.far = exception->Codes()[2];
-        exception_notification.exception.valid = true;
+          // The |codes| vector is populated in this order:
+          //  [0] = zircon exception (this is the same as |ExceptionSnapshot.Exception()|)
+          //  [1] = zircon err_code (this is the same as |ExceptionSnapshot.ExceptionInfo()|, in the
+          //        case of arm64 this is also equivalent to the esr register)
+          //  [2] = arm64 far register
+          if (exception->Codes().size() < 3)
+            break;
+          exception_notification.exception.arch.arm64.esr = exception->ExceptionInfo();
+          exception_notification.exception.arch.arm64.far = exception->Codes()[2];
+          exception_notification.exception.valid = true;
 
-        break;
+          break;
+        }
+        case crashpad::CPUArchitecture::kCPUArchitectureX86_64: {
+          exception_notification.type =
+              debug_ipc::DecodeX64Exception(exception->Exception(), [&context]() {
+                debug_ipc::X64DebugRegs ret;
+                auto regs = context.x86_64;
+
+                ret.dr0 = regs->dr0;
+                ret.dr1 = regs->dr1;
+                ret.dr2 = regs->dr2;
+                ret.dr3 = regs->dr3;
+                ret.dr6 = regs->dr6;
+                ret.dr7 = regs->dr7;
+
+                return ret;
+              });
+
+          // The |codes| vector is populated in this order:
+          //  [0] = zircon exception (this is the same as |ExceptionSnapshot.Exception()|)
+          //  [1] = zircon err_code (this is the same as |ExceptionSnapshot.ExceptionInfo()|)
+          //  [2] = x64 exception vector
+          //  [3] = x64 cr2
+          if (exception->Codes().size() < 4)
+            break;
+          exception_notification.exception.arch.x64.err_code = exception->ExceptionInfo();
+          exception_notification.exception.arch.x64.vector = exception->Codes()[2];
+          exception_notification.exception.arch.x64.cr2 = exception->Codes()[3];
+          exception_notification.exception.valid = true;
+
+          break;
+        }
+        case crashpad::CPUArchitecture::kCPUArchitectureRISCV64: {
+          exception_notification.type = debug_ipc::DecodeRiscv64Exception(exception->Exception());
+
+          // The |codes| vector is populated in this order:
+          //  [0] = zircon exception (this is the same as |ExceptionSnapshot.Exception()|)
+          //  [1] = cause (this is the same as |ExceptionSnapshot.ExceptionInfo()|)
+          //  [2] = tval
+          //
+          // See //third_party/crashpad/src/snapshot/fuchsia/exception_snapshot_fuchsia.cc
+          if (exception->Codes().size() < 3)
+            break;
+          exception_notification.exception.arch.riscv64.cause = exception->Codes()[1];
+          exception_notification.exception.arch.riscv64.tval = exception->Codes()[2];
+          break;
+        }
+        default:
+          exception_notification.type = debug_ipc::ExceptionType::kUnknown;
+          break;
       }
-      case crashpad::CPUArchitecture::kCPUArchitectureX86_64: {
-        exception_notification.type =
-            debug_ipc::DecodeX64Exception(exception->Exception(), [exception]() {
-              debug_ipc::X64DebugRegs ret;
-              auto context = exception->Context()->x86_64;
-
-              ret.dr0 = context->dr0;
-              ret.dr1 = context->dr1;
-              ret.dr2 = context->dr2;
-              ret.dr3 = context->dr3;
-              ret.dr6 = context->dr6;
-              ret.dr7 = context->dr7;
-
-              return ret;
-            });
-
-        // The |codes| vector is populated in this order:
-        //  [0] = zircon exception (this is the same as |ExceptionSnapshot.Exception()|)
-        //  [1] = zircon err_code (this is the same as |ExceptionSnapshot.ExceptionInfo()|)
-        //  [2] = x64 exception vector
-        //  [3] = x64 cr2
-        exception_notification.exception.arch.x64.err_code = exception->ExceptionInfo();
-        exception_notification.exception.arch.x64.vector = exception->Codes()[2];
-        exception_notification.exception.arch.x64.cr2 = exception->Codes()[3];
-        exception_notification.exception.valid = true;
-
-        break;
-      }
-      case crashpad::CPUArchitecture::kCPUArchitectureRISCV64: {
-        exception_notification.type = debug_ipc::DecodeRiscv64Exception(exception->Exception());
-
-        // The |codes| vector is populated in this order:
-        //  [0] = zircon exception (this is the same as |ExceptionSnapshot.Exception()|)
-        //  [1] = cause (this is the same as |ExceptionSnapshot.ExceptionInfo()|)
-        //  [2] = tval
-        //
-        // See //third_party/crashpad/src/snapshot/fuchsia/exception_snapshot_fuchsia.cc
-        exception_notification.exception.arch.riscv64.cause = exception->Codes()[1];
-        exception_notification.exception.arch.riscv64.tval = exception->Codes()[2];
-        break;
-      }
-      default:
-        exception_notification.type = debug_ipc::ExceptionType::kUnknown;
-        break;
     }
 
-    exception_notification.thread.id.process = minidump_->ProcessID();
-    exception_notification.thread.id.thread = exception->ThreadID();
-    exception_notification.thread.state = debug_ipc::ThreadRecord::State::kCoreDump;
+    exception_notification.thread =
+        DumpThreadRecord(minidump_->ProcessID(), exception->ThreadID(),
+                         thread ? thread->ThreadName() : std::string(), context, Arm64CodeMask());
   }
 
   fit::callback<void(const Err&, debug_ipc::AttachReply)> new_cb =
-      [cb = std::move(cb), notifications, mod_notification, exception_notification,
+      [cb = std::move(cb), notifications = std::move(notifications),
+       exception_notification = std::move(exception_notification),
        weak = weak_factory_.GetWeakPtr()](const Err& e, debug_ipc::AttachReply a) mutable {
         cb(e, std::move(a));
         if (!weak)
           return;
 
+        // Resolve the initial thread frames against the modules in this dump.
+        weak->NotifyModules();
         for (const auto& notification : notifications) {
           weak->session_->DispatchNotifyThreadStarting(notification);
         }
-
-        weak->session_->DispatchNotifyModules(mod_notification);
 
         if (exception_notification.type != debug_ipc::ExceptionType::kNone) {
           weak->session_->DispatchNotifyException(exception_notification);
@@ -606,7 +646,9 @@ void MinidumpRemoteAPI::Modules(const debug_ipc::ModulesRequest& request,
     return;
   }
 
-  reply.modules = GetModules();
+  // A local symbol path may have been added since the dump was opened.
+  CollectMemory();
+  reply.modules = memory_->modules();
 
   Succeed(std::move(cb), reply);
 }
@@ -701,11 +743,11 @@ void MinidumpRemoteAPI::ReadRegisters(
     return;
   }
 
-  const auto& context = *thread->Context();
+  const auto& context = ThreadContext(*thread);
 
   switch (context.architecture) {
     case crashpad::CPUArchitecture::kCPUArchitectureARM64:
-      PopulateRegistersARM64(*context.arm64, request, &reply);
+      PopulateRegistersARM64(*context.arm64, Arm64CodeMask(), request, &reply);
       break;
     case crashpad::CPUArchitecture::kCPUArchitectureX86_64:
       PopulateRegistersX86_64(*context.x86_64, request, &reply);
@@ -741,8 +783,10 @@ void MinidumpRemoteAPI::SysInfo(const debug_ipc::SysInfoRequest& request,
   }
 
   debug_ipc::SysInfoReply reply;
-  reply.version = minidump_->System()->OSVersionFull();
-  reply.num_cpus = minidump_->System()->CPUCount();
+  if (auto* system = minidump_->System()) {
+    reply.version = system->OSVersionFull();
+    reply.num_cpus = system->CPUCount();
+  }
   reply.memory_mb = 0;
   reply.hw_breakpoint_count = 0;
   reply.hw_watchpoint_count = 0;
@@ -772,6 +816,7 @@ void MinidumpRemoteAPI::ThreadStatus(
   }
 
   reply.record.id = request.id;
+  reply.record.name = thread->ThreadName();
   reply.record.state = debug_ipc::ThreadRecord::State::kCoreDump;
   reply.record.stack_amount = debug_ipc::ThreadRecord::StackAmount::kFull;
 
@@ -780,15 +825,20 @@ void MinidumpRemoteAPI::ThreadStatus(
     stack_memory = memory_->GetMemoryRegion(stack->Address());
   }
 
-  const auto& context = *thread->Context();
+  const auto& context = ThreadContext(*thread);
+  if (context.architecture == crashpad::kCPUArchitectureUnknown) {
+    Succeed(std::move(cb), reply);
+    return;
+  }
   unwinder::Registers regs(unwinder::Registers::Arch::kArm64);
 
   switch (context.architecture) {
     case crashpad::CPUArchitecture::kCPUArchitectureARM64:
-      for (int i = 0; i < static_cast<int>(unwinder::RegisterID::kArm64_last); i++) {
-        regs.Set(static_cast<unwinder::RegisterID>(i),
-                 reinterpret_cast<uint64_t*>(context.arm64)[i]);
-      }
+      for (size_t i = 0; i < std::size(context.arm64->regs); ++i)
+        regs.Set(static_cast<unwinder::RegisterID>(i), context.arm64->regs[i]);
+      regs.SetSP(context.arm64->sp);
+      regs.SetPC(context.arm64->pc);
+      regs.set_arm64_code_mask(Arm64CodeMask());
       break;
     case crashpad::CPUArchitecture::kCPUArchitectureX86_64:
       regs = unwinder::Registers(unwinder::Registers::Arch::kX64);

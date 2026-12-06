@@ -14,6 +14,7 @@
 #include <cstring>
 #include <fstream>
 #include <thread>
+#include <vector>
 
 namespace {
 volatile sig_atomic_t signals = 0;
@@ -258,10 +259,37 @@ int main(int argc, char** argv) {
       return 3;
     StepFirst();
   } else if (!strcmp(argv[1], "signal")) {
+    if (argc >= 3) {
+#ifdef LM_ID_NEWLM
+      void* library = dlmopen(LM_ID_NEWLM, argv[2], RTLD_NOW);
+#else
+      void* library = dlopen(argv[2], RTLD_NOW);
+#endif
+      if (!library)
+        return 3;
+    }
+    // Leave a second library on the loader list with its ELF header unmapped.
+    if (argc == 4) {
+      void* partial = dlopen(argv[3], RTLD_NOW);
+      Dl_info info;
+      if (!partial || !dladdr(dlsym(partial, "LibValue"), &info))
+        return 3;
+      auto base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+      const auto* elf = static_cast<const ElfW(Ehdr)*>(info.dli_fbase);
+      const auto* phdr = reinterpret_cast<const ElfW(Phdr)*>(base + elf->e_phoff);
+      // Segments with different permissions can map the same first page of the file.
+      // Copy the headers before unmapping the page that contains them.
+      std::vector<ElfW(Phdr)> headers(phdr, phdr + elf->e_phnum);
+      size_t page_size = getpagesize();
+      for (const auto& segment : headers) {
+        if (segment.p_type == PT_LOAD && segment.p_filesz && segment.p_offset < page_size &&
+            munmap(reinterpret_cast<void*>(base + segment.p_vaddr - segment.p_offset), page_size))
+          return 3;
+      }
+    }
     signal(SIGUSR1, SignalHandler);
     raise(SIGUSR1);
-    if (signals != 1)
-      return 4;
+    _exit(signals == 1 ? 7 : 4);
   } else if (!strcmp(argv[1], "trap")) {
     signal(SIGTRAP, SignalHandler);
 #if defined(__aarch64__)

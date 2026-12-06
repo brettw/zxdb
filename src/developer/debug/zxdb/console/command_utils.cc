@@ -90,12 +90,7 @@ Err AssertStoppedThreadWithFrameCommand(ConsoleContext* context, const Command& 
         command_name, context->IdForThread(cmd.thread()),
         ThreadStateToString(cmd.thread()->GetState(), cmd.thread()->GetBlockedReason()).c_str());
   } else if (!cmd.frame()) {
-    // Theoretically this shouldn't happen: if the thread is in a proper blocked state it should
-    // have a frame. But we check this because callers will crash if the frame is not valid after
-    // a successful return.
-    FX_NOTREACHED() << "Thread has no frame but its state is "
-                    << ThreadStateToString(cmd.thread()->GetState(),
-                                           cmd.thread()->GetBlockedReason());
+    // A minidump can omit the register context for a stopped thread.
     return Err("Thread has no frame.");
   }
 

@@ -95,11 +95,12 @@ class MinidumpRemoteAPI : public RemoteAPI, public DownloadObserver {
   // Initialization routine. Iterates minidump structures and finds all the readable memory.
   // memory_ becomes valid after calling this.
   void CollectMemory();
+  void NotifyModules();
 
   std::vector<debug_ipc::ThreadRecord> GetThreadRecords();
 
-  // Get all the modules out of the dump in debug ipc form.
-  std::vector<debug_ipc::Module> GetModules();
+  const crashpad::CPUContext& ThreadContext(const crashpad::ThreadSnapshot& thread) const;
+  uint64_t Arm64CodeMask() const;
 
   std::string ProcessName();
 

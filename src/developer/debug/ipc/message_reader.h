@@ -16,6 +16,8 @@
 
 namespace debug_ipc {
 
+inline constexpr uint32_t kMaxMessageSize = 16 * 1024 * 1024;
+
 class MessageReader : public Serializer {
  public:
   MessageReader(std::vector<char> message, uint32_t version)
