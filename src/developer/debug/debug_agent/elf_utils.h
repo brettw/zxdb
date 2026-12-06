@@ -10,6 +10,7 @@
 #include <functional>
 #include <vector>
 
+#include "src/developer/debug/shared/result.h"
 #include "src/developer/debug/shared/status.h"
 #include "src/lib/elflib/elflib.h"
 
@@ -27,8 +28,8 @@ class ProcessHandle;
 debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_addr,
                              std::function<bool(uint64_t base_addr, uint64_t lmap)> cb);
 
-// Computes the modules for the given process.
-std::vector<debug_ipc::Module> GetElfModulesForProcess(
+// Returns an error when unreadable module data prevents enumeration.
+debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetElfModulesForProcess(
     const ProcessHandle& process, uint64_t dl_debug_addr,
     const std::vector<debug_ipc::AddressRegion>& address_regions);
 

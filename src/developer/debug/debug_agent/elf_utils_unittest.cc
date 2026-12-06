@@ -5,11 +5,13 @@
 #include "src/developer/debug/debug_agent/elf_utils.h"
 
 #include <link.h>
+#include <string.h>
 
 #include <gtest/gtest.h>
 
 #include "src/developer/debug/debug_agent/mock_debug_agent_harness.h"
 #include "src/developer/debug/debug_agent/mock_process.h"
+#include "src/developer/debug/debug_agent/module_list.h"
 
 #if defined(__Fuchsia__)
 #include "src/developer/debug/debug_agent/zircon_process_handle.h"
@@ -46,7 +48,9 @@ TEST(ElfUtils, GetElfModulesForProcess) {
   ASSERT_EQ(ZX_OK, zx::process::self()->get_property(ZX_PROP_PROCESS_DEBUG_ADDR, &dl_debug_addr,
                                                      sizeof(dl_debug_addr)));
 
-  ValidateModules(GetElfModulesForProcess(self, dl_debug_addr, self.GetAddressSpace(0)));
+  auto modules = GetElfModulesForProcess(self, dl_debug_addr, self.GetAddressSpace(0));
+  ASSERT_TRUE(modules.ok()) << modules.err().message();
+  ValidateModules(modules.value());
 }
 
 TEST(ElfUtils, GetElfModulesForProcessNoDebugAddr) {
@@ -54,7 +58,9 @@ TEST(ElfUtils, GetElfModulesForProcessNoDebugAddr) {
   zx::process::self()->duplicate(ZX_RIGHT_SAME_RIGHTS, &handle);
   ZirconProcessHandle self(std::move(handle));
 
-  ValidateModules(GetElfModulesForProcess(self, 0, self.GetAddressSpace(0)));
+  auto modules = GetElfModulesForProcess(self, 0, self.GetAddressSpace(0));
+  ASSERT_TRUE(modules.ok()) << modules.err().message();
+  ValidateModules(modules.value());
 }
 
 #endif
@@ -87,6 +93,85 @@ TEST(ModuleList, FailedRefreshPreservesLastModules) {
   EXPECT_TRUE(notifications.front().modules.empty());
   process.OnModules(&reply);
   EXPECT_TRUE(reply.modules.empty());
+}
+
+TEST(ModuleList, UnreadableElfHeadersPreserveSnapshot) {
+  class MappedProcess : public MockProcessHandle {
+   public:
+    MappedProcess() : MockProcessHandle(0x40000000) {}
+    debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetModules() const override {
+      return GetElfModulesForProcess(*this, loader, maps);
+    }
+    uint64_t loader = 0x8000;  // Unreadable. Enumeration falls back to the mappings.
+    std::vector<debug_ipc::AddressRegion> maps{
+        {.name = "main", .base = 0x1000, .size = 0x1000, .read = true},
+        {.name = "library", .base = 0x2000, .size = 0x1000, .read = true}};
+  } process;
+
+  Elf64_Ehdr header{};
+  memcpy(header.e_ident, ELFMAG, SELFMAG);
+  header.e_ident[EI_CLASS] = ELFCLASS64;
+  header.e_ident[EI_DATA] = ELFDATA2LSB;
+  header.e_ident[EI_VERSION] = header.e_version = EV_CURRENT;
+  header.e_type = ET_DYN;
+  header.e_phoff = sizeof(header);
+  header.e_phentsize = sizeof(Elf64_Phdr);
+  header.e_phnum = 1;
+  Elf64_Phdr segment{.p_type = PT_LOAD, .p_memsz = 0x1000};
+  std::vector<uint8_t> image(sizeof(header) + sizeof(segment));
+  memcpy(image.data(), &header, sizeof(header));
+  memcpy(image.data() + sizeof(header), &segment, sizeof(segment));
+  for (const auto& mapping : process.maps)
+    process.mock_memory().AddMemory(mapping.base, image);
+
+  ModuleList list;
+  ASSERT_TRUE(list.Update(process));
+  ASSERT_EQ(2u, list.modules().size());
+  // A short program-header read for just one module also invalidates the refresh.
+  process.mock_memory().AddMemory(0x2000, {image.begin(), image.end() - 1});
+  EXPECT_FALSE(list.Update(process));
+  ASSERT_EQ(2u, list.modules().size());
+  for (const auto& mapping : process.maps)
+    process.mock_memory().AddMemory(mapping.base, {});
+  EXPECT_FALSE(list.Update(process));
+  ASSERT_EQ(2u, list.modules().size());
+
+  // A complete mapping scan can detect a real unload on retry.
+  process.mock_memory().AddMemory(0x1000, image);
+  process.mock_memory().AddMemory(0x2000, std::vector<uint8_t>(EI_NIDENT));
+  ASSERT_TRUE(list.Update(process));
+  ASSERT_EQ(1u, list.modules().size());
+  EXPECT_EQ("main", list.modules()[0].name);
+  process.loader = 0;
+  process.mock_memory().AddMemory(0x1000, std::vector<uint8_t>(EI_NIDENT));
+  EXPECT_TRUE(list.Update(process));
+  EXPECT_TRUE(list.modules().empty());
+}
+
+TEST(ElfUtils, IncompleteLoaderNamesDoNotPublishPartialList) {
+  MockProcessHandle process(1234);
+  r_debug header{};
+  header.r_map = reinterpret_cast<link_map*>(0x2000);
+  auto bytes = reinterpret_cast<const uint8_t*>(&header);
+  process.mock_memory().AddMemory(0x1000, {bytes, bytes + sizeof(header)});
+  link_map entry{};
+  entry.l_name = reinterpret_cast<char*>(0x4000);
+  entry.l_next = reinterpret_cast<link_map*>(0x3000);
+  auto entry_bytes = reinterpret_cast<const uint8_t*>(&entry);
+  process.mock_memory().AddMemory(0x2000, {entry_bytes, entry_bytes + sizeof(entry)});
+  process.mock_memory().AddMemory(0x4000, {'a', 0});
+  entry.l_next = nullptr;
+  entry.l_name = reinterpret_cast<char*>(0x5000);
+  process.mock_memory().AddMemory(0x3000, {entry_bytes, entry_bytes + sizeof(entry)});
+  EXPECT_TRUE(GetElfModulesForProcess(process, 0x1000, {}).has_error());
+
+  process.mock_memory().AddMemory(0x5000, {'b', 0});
+  // A complete loader list is sufficient even if a supplemental mapping probe fails.
+  std::vector<debug_ipc::AddressRegion> maps{{.base = 0x6000, .size = 0x1000, .read = true}};
+  auto modules = GetElfModulesForProcess(process, 0x1000, maps);
+  ASSERT_TRUE(modules.ok()) << modules.err().message();
+  ASSERT_EQ(2u, modules.value().size());
+  EXPECT_EQ("b", modules.value()[1].name);
 }
 
 TEST(ElfUtils, MergeMmapedModules) {

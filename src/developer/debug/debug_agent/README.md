@@ -127,9 +127,11 @@ Callers and implementations must preserve these invariants:
   that DR6 reports is a read or write, and an execution breakpoint otherwise.
 - On Linux x86-64, signals sent by a user process report a general exception.
   A kernel `SIGBUS` reports unaligned access only for `BUS_ADRALN`.
-- A failed thread stop or mapping read during Linux module enumeration keeps
-  the last successful module list. A loader notification is sent only when a
-  successful refresh changes the list.
+- A failed thread stop or mapping query during Linux module enumeration preserves
+  the last successful module list. If the loader list is missing or incomplete,
+  the agent can discover modules from mappings. A failed ELF header or program
+  header read during that fallback preserves the cached list. A loader
+  notification is sent only when a successful refresh changes the list.
 - When a resume leaves no thread suspended by the client, new threads aren't
   suspended. The client continues a process one thread at a time.
 - Linux task suspend tokens express intent. Only a collected ptrace stop

@@ -48,17 +48,30 @@ debug::Status ReadNullTerminatedString(const ProcessHandle& process, zx_vaddr_t 
   return debug::Status("Loader string exceeds size limit.");
 }
 
-// Returns the fetch function for use by ElfLib for the given process. The ProcessHandle must
-// outlive the returned value.
-std::function<bool(uint64_t, std::vector<uint8_t>*)> GetElfLibReader(const ProcessHandle& process,
-                                                                     uint64_t load_address) {
-  return [&process, load_address](uint64_t offset, std::vector<uint8_t>* buf) {
-    if (offset > UINT64_MAX - load_address)
+debug::Status ReadExact(const ProcessHandle& process, uint64_t address, void* dest, size_t size) {
+  if (size > UINT64_MAX - address)
+    return debug::Status("Module address overflow.");
+  size_t actual = 0;
+  auto status = process.ReadMemory(address, dest, size, &actual);
+  if (status.has_error())
+    return status;
+  return actual == size ? debug::Status() : debug::Status("Short module memory read.");
+}
+
+// ElfLib returns null for both an unreadable header and a readable non-ELF mapping.
+// Keep the read error so the caller can distinguish them.
+auto GetElfLibReader(const ProcessHandle& process, uint64_t load_address,
+                     debug::Status* error = nullptr) {
+  return [&process, load_address, error](uint64_t offset, std::vector<uint8_t>* buf) {
+    if (offset > UINT64_MAX - load_address) {
+      if (error)
+        *error = debug::Status("Module offset overflow.");
       return false;
-    size_t num_read = 0;
-    if (process.ReadMemory(load_address + offset, buf->data(), buf->size(), &num_read).has_error())
-      return false;
-    return num_read == buf->size();
+    }
+    auto status = ReadExact(process, load_address + offset, buf->data(), buf->size());
+    if (status.has_error() && error)
+      *error = status;
+    return status.ok();
   };
 }
 
@@ -66,17 +79,8 @@ std::function<bool(uint64_t, std::vector<uint8_t>*)> GetElfLibReader(const Proce
 
 debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_addr,
                              std::function<bool(uint64_t base_addr, uint64_t lmap)> cb) {
-  auto read_exact = [&process](uint64_t address, void* dest, size_t size) {
-    if (size > UINT64_MAX - address)
-      return debug::Status("Loader address overflow.");
-    size_t actual = 0;
-    auto status = process.ReadMemory(address, dest, size, &actual);
-    if (status.has_error())
-      return status;
-    return actual == size ? debug::Status() : debug::Status("Short loader memory read.");
-  };
   r_debug header{};
-  if (auto status = read_exact(dl_debug_addr, &header, sizeof(header)); status.has_error())
+  if (auto status = ReadExact(process, dl_debug_addr, &header, sizeof(header)); status.has_error())
     return status;
   if (header.r_state != r_debug::RT_CONSISTENT)
     return debug::Status("Loader module list is changing.");
@@ -88,13 +92,13 @@ debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_add
     if (!visited.insert(lmap).second || visited.size() > 512)
       return debug::Status("Invalid loader module chain.");
     link_map entry{};
-    if (auto status = read_exact(lmap, &entry, sizeof(entry)); status.has_error())
+    if (auto status = ReadExact(process, lmap, &entry, sizeof(entry)); status.has_error())
       return status;
     modules.emplace_back(entry.l_addr, lmap);
     lmap = reinterpret_cast<uint64_t>(entry.l_next);
   }
   r_debug after{};
-  if (auto status = read_exact(dl_debug_addr, &after, sizeof(after)); status.has_error())
+  if (auto status = ReadExact(process, dl_debug_addr, &after, sizeof(after)); status.has_error())
     return status;
   if (after.r_state != r_debug::RT_CONSISTENT || after.r_map != header.r_map)
     return debug::Status("Loader changed during module enumeration.");
@@ -105,12 +109,13 @@ debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_add
   return debug::Status();
 }
 
-std::vector<debug_ipc::Module> GetElfModulesForProcess(
+debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetElfModulesForProcess(
     const ProcessHandle& process, uint64_t dl_debug_addr,
     const std::vector<debug_ipc::AddressRegion>& address_regions) {
   std::vector<debug_ipc::Module> modules;
 
   // Method 1: Use the dl_debug_addr, which should be the address of a |r_debug| struct.
+  debug::Status loader_error;
   if (dl_debug_addr) {
     auto status = WalkElfModules(process, dl_debug_addr, [&](uint64_t base, uint64_t lmap) {
       debug_ipc::Module module;
@@ -118,14 +123,11 @@ std::vector<debug_ipc::Module> GetElfModulesForProcess(
       module.debug_address = lmap;
 
       uint64_t str_addr = 0;
-      size_t num_read = 0;
-      if (process
-              .ReadMemory(lmap + offsetof(link_map, l_name), &str_addr, sizeof(str_addr), &num_read)
-              .has_error() ||
-          num_read != sizeof(str_addr))
-        return false;
-
-      if (ReadNullTerminatedString(process, str_addr, &module.name).has_error())
+      loader_error =
+          ReadExact(process, lmap + offsetof(link_map, l_name), &str_addr, sizeof(str_addr));
+      if (loader_error.ok())
+        loader_error = ReadNullTerminatedString(process, str_addr, &module.name);
+      if (loader_error.has_error())
         return false;
 
       if (auto elf = elflib::ElfLib::Create(GetElfLibReader(process, module.base), module.base))
@@ -135,23 +137,40 @@ std::vector<debug_ipc::Module> GetElfModulesForProcess(
       return true;
     });
     if (status.has_error())
+      loader_error = std::move(status);
+    if (loader_error.has_error())
       modules.clear();
   }
 
   // Method 2: Read the memory map and probe the ELF magic. This is secondary because it cannot
   // obtain the debug_address, which is used for resolving TLS location.
 
+  debug::Status mapping_error;
   auto get_elf_info = [&](uint64_t base) -> std::optional<internal::ElfSegInfo> {
-    auto elf = elflib::ElfLib::Create(GetElfLibReader(process, base), base);
-    if (!elf) {
+    debug::Status read_error;
+    auto elf = elflib::ElfLib::Create(GetElfLibReader(process, base, &read_error), base);
+    internal::ElfSegInfo info;
+    if (elf)
+      info.segment_headers = elf->GetSegmentHeaders();
+    if (read_error.has_error())
+      mapping_error = std::move(read_error);
+    if (!elf || info.segment_headers.empty()) {
       return std::nullopt;
     }
-    return internal::ElfSegInfo{.segment_headers = elf->GetSegmentHeaders(),
-                                .so_name = elf->GetSoname(),
-                                .build_id = elf->GetGNUBuildID()};
+    // Names and build IDs are optional once the program headers identify the module.
+    info.so_name = elf->GetSoname();
+    info.build_id = elf->GetGNUBuildID();
+    return info;
   };
 
+  // A complete loader list remains usable when an unrelated mapping cannot be probed.
+  // When relying on mappings for discovery, every candidate must be accounted for.
+  const bool have_loader_modules = !modules.empty();
   internal::MergeMmapedModules(modules, address_regions, std::move(get_elf_info));
+  if (!have_loader_modules && mapping_error.has_error())
+    return mapping_error;
+  if (modules.empty() && loader_error.has_error())
+    return loader_error;
   return modules;
 }
 
@@ -206,6 +225,12 @@ void MergeMmapedModules(std::vector<debug_ipc::Module>& modules,
     if (!current_region.read || current_region.write) {
       continue;
     }
+
+#if defined(__linux__)
+    // These kernel data pages appear readable in procfs but cannot contain an ELF image.
+    if (current_region.name == "[vvar]" || current_region.name == "[vvar_vclock]")
+      continue;
+#endif
 
     std::optional<ElfSegInfo> opt_info = get_elf_info_for_base(current_region.base);
     if (!opt_info) {
