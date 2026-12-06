@@ -16,6 +16,7 @@
 #include "src/developer/debug/zxdb/symbols/dwarf/form_value.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_attr.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_die.h"
+#include "src/developer/debug/zxdb/symbols/file_line.h"
 #include "src/lib/fxl/macros.h"
 
 namespace zxdb {
@@ -171,7 +172,8 @@ class DwarfDieDecoder {
 
   // Gets a file name. File names (e.g. for DW_AT_decl_file) are not strings but rather indices
   // into the file name table for the corresponding unit. This function resolves the string.
-  std::optional<std::string> GetFile(DwarfAttr attribute) const;
+  std::optional<std::string> GetFile(DwarfAttr attribute,
+                                     std::optional<SourceChecksum>* checksum = nullptr) const;
 
   // Returns the parent of the last DIE that Decode() visited. This is the DIE that gives the
   // context of the decoded entity, such as the namespace or class that encloses it.

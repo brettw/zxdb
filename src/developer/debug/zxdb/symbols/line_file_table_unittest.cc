@@ -60,6 +60,20 @@ TEST(LineFileTable, ResolveAbsoluteNames) {
   EXPECT_EQ("C:/a.c", Resolve("src", "C:/a.c"));
 }
 
+TEST(LineFileTable, UnavailableChecksums) {
+  SourceChecksum zero{};
+  SourceChecksum known{1};
+  LineProgramHeader header;
+  header.version = 5;
+  header.files = {{.name = "a.cc", .md5 = zero.data()},
+                  {.name = "b.cc", .md5 = known.data()},
+                  {.name = "c.cc"}};
+  auto files = LineFileTable::FromEntries(LineFileEntries(header));
+  EXPECT_FALSE(files.GetChecksum(0));
+  EXPECT_EQ(known, files.GetChecksum(1));
+  EXPECT_FALSE(files.GetChecksum(2));
+}
+
 TEST(LineFileTable, ResolveInvalidEntries) {
   EXPECT_EQ(std::nullopt, Resolve("src", std::nullopt));
 

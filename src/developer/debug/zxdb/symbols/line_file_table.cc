@@ -4,6 +4,8 @@
 
 #include "src/developer/debug/zxdb/symbols/line_file_table.h"
 
+#include <algorithm>
+
 #include "src/developer/debug/zxdb/common/file_util.h"
 
 namespace zxdb {
@@ -27,12 +29,25 @@ std::optional<std::string> ResolveLineFileName(LineFileEntries files, uint64_t f
 // static
 LineFileTable LineFileTable::FromEntries(LineFileEntries files) {
   size_t count = files.size();
-  std::vector<std::string> names(count);
+  LineFileTable result;
+  result.names_.resize(count);
   for (size_t i = 0; i < count; i++) {
     if (std::optional<std::string> name = ResolveLineFileName(files, i))
-      names[i] = std::move(*name);
+      result.names_[i] = std::move(*name);
+    if (const auto* entry = files.GetFileEntry(i); entry && entry->md5) {
+      if (result.checksums_.empty())
+        result.checksums_.resize(count);
+      std::copy_n(entry->md5, result.checksums_[i].size(), result.checksums_[i].begin());
+    }
   }
-  return LineFileTable(std::move(names));
+  return result;
+}
+
+std::optional<SourceChecksum> LineFileTable::GetChecksum(uint64_t file_index) const {
+  // Producers use an all-zero digest for files whose checksum is unknown.
+  if (file_index < checksums_.size() && checksums_[file_index] != SourceChecksum{})
+    return checksums_[file_index];
+  return std::nullopt;
 }
 
 }  // namespace zxdb

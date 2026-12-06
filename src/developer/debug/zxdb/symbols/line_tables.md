@@ -60,7 +60,8 @@ Key decisions:
     and doesn't fail the parse.
   - A DWARF 5 entry format must have `DW_LNCT_path`. The forms are the ones
     that `DWARFFormValue::extractValue()` accepts, including
-    `DW_FORM_indirect`. An MD5 that isn't 16 bytes is a table error.
+    `DW_FORM_indirect`. An MD5 that isn't 16 bytes is a table error. The resolved file table keeps
+    nonzero checksums by file index for source listings.
   - A directory index has the value that `getAsUnsignedConstant()` gives. The
     constant forms and `DW_FORM_flag` give their value, and
     `DW_FORM_flag_present` gives 1. `DW_FORM_data16` gives 16, its block size.

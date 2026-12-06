@@ -392,8 +392,8 @@ struct FormValue {
   // form. LLVM has no value for the other forms, so they give 0.
   uint64_t constant = 0;
 
-  // The size of a block form, for DW_LNCT_MD5. 0 for the other forms.
-  uint64_t block_size = 0;
+  // Raw section bytes for block forms, including DW_FORM_data16.
+  std::span<const uint8_t> block;
 };
 
 // Reads a value of the form. Fails if the reader fails or the form is unknown. The forms are the
@@ -463,26 +463,21 @@ ErrOr<FormValue> ReadForm(DataReader& reader, uint64_t form, size_t offset_size,
       break;
     case DwarfForm::kData16:
       // LLVM treats this as a constant and as a 16-byte block. The constant is the block size.
-      reader.Skip(16);
+      value.block = reader.Bytes(16);
       value.constant = 16;
-      value.block_size = 16;
       break;
     case DwarfForm::kBlock1:
-      value.block_size = reader.Fixed(1);
-      reader.Skip(value.block_size);
+      value.block = reader.Bytes(reader.Fixed(1));
       break;
     case DwarfForm::kBlock2:
-      value.block_size = reader.Fixed(2);
-      reader.Skip(value.block_size);
+      value.block = reader.Bytes(reader.Fixed(2));
       break;
     case DwarfForm::kBlock4:
-      value.block_size = reader.Fixed(4);
-      reader.Skip(value.block_size);
+      value.block = reader.Bytes(reader.Fixed(4));
       break;
     case DwarfForm::kBlock:
     case DwarfForm::kExprloc:
-      value.block_size = reader.Uleb();
-      reader.Skip(value.block_size);
+      value.block = reader.Bytes(reader.Uleb());
       break;
     // The forms below have no constant, string, or block value in LLVM. This includes the
     // reference forms, which aren't constants even though their encodings are.
@@ -623,8 +618,9 @@ Err ReadV5Tables(DataReader& reader, size_t offset_size, uint8_t address_size,
           break;
         case kLnctMd5:
           // LLVM rejects an MD5 that isn't a 16-byte block.
-          if (value.value().block_size != 16)
+          if (value.value().block.size() != 16)
             return Err();
+          file.md5 = value.value().block.data();
           break;
         default:
           break;

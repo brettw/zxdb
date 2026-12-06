@@ -222,7 +222,9 @@ LineDetails LineTable::GetLineDetails(const SymbolContext& symbol_context,
     result_compilation_dir = compilation_dir;
   }
 
-  LineDetails result(FileLine(std::move(file_name), std::move(result_compilation_dir), line));
+  LineDetails result(
+      FileLine(std::move(file_name), std::move(result_compilation_dir), line,
+               line ? files_->GetChecksum(rows[first_row_index].file) : std::nullopt));
 
   // Add entries for each row. The last row doesn't count because it is the end_sequence marker
   // that provides the ending address of the previous entry.

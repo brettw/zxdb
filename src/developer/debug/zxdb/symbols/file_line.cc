@@ -14,8 +14,9 @@ FileLine::FileLine() = default;
 
 FileLine::FileLine(std::string file, int line) : FileLine(std::move(file), std::string(), line) {}
 
-FileLine::FileLine(std::string file, std::string comp_dir, int line)
-    : file_(std::move(file)), comp_dir_(std::move(comp_dir)), line_(line) {
+FileLine::FileLine(std::string file, std::string comp_dir, int line,
+                   std::optional<SourceChecksum> checksum)
+    : file_(std::move(file)), comp_dir_(std::move(comp_dir)), line_(line), checksum_(checksum) {
   // For "line 0" entries there should be no file or compilation directory set. These entries
   // correspond to no code. Having a compilation directory or file name set in these cases will
   // confuse FileLine comparison operations since ideally "no code" should always compare as equal

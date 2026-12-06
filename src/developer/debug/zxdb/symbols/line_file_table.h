@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "src/developer/debug/zxdb/symbols/file_line.h"
 #include "src/developer/debug/zxdb/symbols/line_program.h"
 
 namespace zxdb {
@@ -49,8 +50,12 @@ class LineFileTable {
     return &names_[file_index];
   }
 
+  std::optional<SourceChecksum> GetChecksum(uint64_t file_index) const;
+
  private:
   std::vector<std::string> names_;
+  // Only tables containing checksums allocate this vector.
+  std::vector<SourceChecksum> checksums_;
 };
 
 }  // namespace zxdb

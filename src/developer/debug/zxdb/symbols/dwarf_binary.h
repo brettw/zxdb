@@ -214,6 +214,8 @@ class DwarfBinary final {
   // Returns the line file table for the DIE's unit, or nullptr if the DIE
   // belongs to another binary or the unit has no line table. Usually this parses only the header.
   // The result includes file_index if it appears in the header or the program defines it.
+  std::shared_ptr<const LineFileTable> GetLineFileTable(
+      UnitIndex unit, std::optional<uint64_t> file_index = std::nullopt) const;
   std::shared_ptr<const LineFileTable> GetLineFileTable(const DwarfDie& die,
                                                         uint64_t file_index) const {
     return die.belongs_to(*this) ? GetLineFileTable(die.unit_index(), file_index) : nullptr;
@@ -257,7 +259,6 @@ class DwarfBinary final {
   // Any thread. Evicts the current snapshot. An in-flight lookup can install a new one.
   void ClearDieCache(UnitIndex index) const;
 
-  std::shared_ptr<const LineFileTable> GetLineFileTable(UnitIndex unit, uint64_t file_index) const;
   const LineTable& GetLineTable(UnitIndex index) const;
   LazySymbol FunctionForRelativeAddress(UnitIndex index, uint64_t relative_address) const;
 

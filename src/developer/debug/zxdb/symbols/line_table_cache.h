@@ -30,11 +30,11 @@ struct LineProgramSource;
 class LineTableCache {
  public:
   // Returns a file table of the unit's line table that has the given file index if the table has
-  // that index at all. Returns null if its header can't be parsed.
-  // Each result is an immutable snapshot. A later request can replace the cached snapshot with
-  // one that includes program-defined files; earlier results remain valid.
+  // that index at all. With no index, includes all program-defined files. Returns null on a bad
+  // header. Each result is an immutable snapshot. A later request can replace the cached snapshot
+  // with one that includes program-defined files; earlier results remain valid.
   std::shared_ptr<const LineFileTable> GetFileTable(const LineProgramSource& source,
-                                                    uint64_t file_index);
+                                                    std::optional<uint64_t> file_index);
 
   // Decodes the whole line table of the unit. The result uses the cached file table. Returns an
   // empty table if its header can't be parsed. first_code_address is
@@ -55,8 +55,7 @@ class LineTableCache {
   // Identifies a line table. Units of a main binary and DWO units use different line sections.
   using Key = std::pair<const void*, uint64_t>;
 
-  // Decodes the parsed program and makes the entry complete. Returns the rows.
-  std::vector<LineRow> Complete(const LineProgram& program, Entry& entry);
+  static void Complete(LineFileEntries files, Entry& entry);
 
   std::map<Key, Entry> entries_;
 };

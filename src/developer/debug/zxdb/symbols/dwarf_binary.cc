@@ -826,8 +826,8 @@ std::optional<LineProgramSource> DwarfBinary::GetLineProgramSource(UnitIndex ind
   return LineProgramSource{AsStringView(line), offset, sections_.endian, strings};
 }
 
-std::shared_ptr<const LineFileTable> DwarfBinary::GetLineFileTable(UnitIndex unit,
-                                                                   uint64_t file_index) const {
+std::shared_ptr<const LineFileTable> DwarfBinary::GetLineFileTable(
+    UnitIndex unit, std::optional<uint64_t> file_index) const {
   [[maybe_unused]] auto access = CheckCacheAccess();
   auto source = GetLineProgramSource(unit);
   return source ? line_file_tables_.GetFileTable(*source, file_index) : nullptr;

@@ -350,6 +350,33 @@ LineDetails ModuleSymbolsImpl::LineDetailsForAddress(const SymbolContext& symbol
       compilation_dir);
 }
 
+std::vector<FileLine> ModuleSymbolsImpl::GetSourceFileLocations(const std::string& file,
+                                                                int line) const {
+  std::vector<FileLine> result;
+  if (auto* units = index_->FindFileUnitIndices(file)) {
+    for (UnitIndex index : *units) {
+      std::string dir;
+      if (!IsPathAbsoluteInAnyStyle(file)) {
+        dir = build_dir_;
+        if (dir.empty()) {
+          if (auto unit = binary_->GetUnitAtIndex(index))
+            dir = unit->GetCompilationDir();
+        }
+      }
+      const size_t before = result.size();
+      if (auto files = binary_->GetLineFileTable(index)) {
+        for (size_t i = 0; i < files->size(); ++i) {
+          if (auto* name = files->GetFileName(i); name && *name == file)
+            result.emplace_back(file, dir, line, files->GetChecksum(i));
+        }
+      }
+      if (result.size() == before)
+        result.emplace_back(file, std::move(dir), line);
+    }
+  }
+  return result;
+}
+
 std::vector<std::string> ModuleSymbolsImpl::FindFileMatches(std::string_view name) const {
   // If both build_dir_ and name are absolute, convert it to a relative path against build_dir_
   // because the paths in the index are relative.
@@ -804,12 +831,10 @@ std::optional<Location> ModuleSymbolsImpl::DwarfLocationForAddress(
           // line 0 if a file name or build directory is given to ensure that all "no code"
           // locations compare identically. This is guaranteed here because file_name will only be
           // set when the line is nonzero.
-          if (build_dir_.empty()) {
-            file_line =
-                FileLine(std::move(*file_name), found_unit.details_unit->GetCompilationDir(), line);
-          } else {
-            file_line = FileLine(std::move(*file_name), build_dir_, line);
-          }
+          file_line = FileLine(
+              std::move(*file_name),
+              build_dir_.empty() ? found_unit.details_unit->GetCompilationDir() : build_dir_, line,
+              line_table.files().GetChecksum(row.file));
         }
         column = row.column;
       } else {

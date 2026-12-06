@@ -147,6 +147,12 @@ class ModuleSymbols : public fxl::RefCountedThreadSafe<ModuleSymbols> {
   // files.
   virtual std::vector<std::string> FindFileMatches(std::string_view name) const = 0;
 
+  // Returns candidate source versions for a canonical file at any requested line, including
+  // lines with no executable code. Each unit supplies its compilation directory and checksum.
+  virtual std::vector<FileLine> GetSourceFileLocations(const std::string& file, int line) const {
+    return {FileLine(file, GetBuildDir(), line)};
+  }
+
   // Returns the functions marked with DW_AT_main_subprogram in this module.
   //
   // As of this writing, Clang doesn't mark the main function so this will be empty, but Rust does.
@@ -195,14 +201,13 @@ class ModuleSymbols : public fxl::RefCountedThreadSafe<ModuleSymbols> {
   // This allows the SystemSymbols to keep track of all live ModuleSymbols for caching purposes.
   void set_deletion_cb(fit::callback<void(ModuleSymbols*)> cb) { deletion_cb_ = std::move(cb); }
 
-  // The set of files that the frontend has warned the user about being newer than the symbol
-  // file. This prevents duplicate warnings for each file.
+  // Resolved source paths for which the frontend has already displayed a warning.
   //
   // This set is stored here but not interpreted, it is here for the frontend's use only. If we
   // find more data like this, we should have a more generic way to associate frontend data with
   // client objects.
-  const std::set<std::string>& newer_files_warned() const { return newer_files_warned_; }
-  std::set<std::string>& newer_files_warned() { return newer_files_warned_; }
+  const std::set<std::string>& source_files_warned() const { return source_files_warned_; }
+  std::set<std::string>& source_files_warned() { return source_files_warned_; }
 
  protected:
   FRIEND_REF_COUNTED_THREAD_SAFE(ModuleSymbols);
@@ -216,7 +221,7 @@ class ModuleSymbols : public fxl::RefCountedThreadSafe<ModuleSymbols> {
  private:
   fit::callback<void(ModuleSymbols*)> deletion_cb_;  // Possibly null.
 
-  std::set<std::string> newer_files_warned_;  // See getter above.
+  std::set<std::string> source_files_warned_;  // See getter above.
 
   fxl::WeakPtrFactory<ModuleSymbols> weak_factory_;
 

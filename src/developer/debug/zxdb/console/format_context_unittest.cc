@@ -255,7 +255,7 @@ TEST(FormatContext, FormatSourceFileContext_Stale) {
   opts.active_line = 4;
   opts.highlight_line = 4;
   opts.highlight_column = 11;
-  opts.module_for_time_warning = mod_sym->GetWeakPtr();
+  opts.source_module = mod_sym->GetWeakPtr();
 
   std::string expected_code =
       "   2 \n"
@@ -284,6 +284,30 @@ TEST(FormatContext, FormatSourceFileContext_Stale) {
   ASSERT_FALSE(
       FormatSourceFileContext(FileLine(kFileName, 4), file_provider, opts, &out).has_error());
   EXPECT_EQ(expected_code, out.AsString());
+}
+
+TEST(FormatContext, SourceChecksumTakesPrecedence) {
+  auto module = fxl::MakeRefCounted<MockModuleSymbols>("app");
+  module->set_modification_time(100);
+  FormatSourceOpts opts;
+  opts.first_line = opts.last_line = 1;
+  opts.source_module = module->GetWeakPtr();
+
+  // MD5 of the three bytes "abc".
+  const SourceChecksum checksum = {0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0,
+                                   0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f, 0x72};
+  const FileLine line("file.cc", "", 1, checksum);
+  MockSourceFileProvider provider;
+  auto listing = [&] {
+    OutputBuffer out;
+    EXPECT_FALSE(FormatSourceFileContext(line, provider, opts, &out).has_error());
+    return out.AsString();
+  };
+  provider.SetFileData("file.cc", SourceFileProvider::FileData("abc", "/mapped/file.cc", 200));
+  EXPECT_EQ(std::string::npos, listing().find("Warning"));
+  provider.SetFileData("file.cc", SourceFileProvider::FileData("abc\n", "/mapped/file.cc", 50));
+  EXPECT_NE(std::string::npos, listing().find("Source file contents differ"));
+  EXPECT_EQ(std::string::npos, listing().find("Warning"));
 }
 
 // Tests line formatting with no syntax highlighting.

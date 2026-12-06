@@ -16,7 +16,7 @@ On Debian 13, install all required packages with:
 ```sh
 sudo apt-get update
 sudo apt-get install clang clang-format g++ cmake ninja-build llvm-19-dev \
-  libre2-dev libcurl4-openssl-dev libzstd-dev rapidjson-dev \
+  libre2-dev libcurl4-openssl-dev libssl-dev libzstd-dev rapidjson-dev \
   libdouble-conversion-dev zlib1g-dev libgtest-dev libgmock-dev
 ```
 

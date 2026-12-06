@@ -77,6 +77,18 @@ std::vector<Location> TargetSymbols::ResolveInputLocation(const InputLocation& i
   return result;
 }
 
+std::vector<TargetSymbols::SourceFileMatch> TargetSymbols::FindSourceFileMatches(
+    const FileLine& input) const {
+  std::vector<SourceFileMatch> result;
+  for (const auto& module : modules_) {
+    for (const auto& file : module->FindFileMatches(input.file())) {
+      for (auto& line : module->GetSourceFileLocations(file, input.line()))
+        result.push_back({std::move(line), module.get()});
+    }
+  }
+  return result;
+}
+
 std::vector<std::pair<std::string, std::string>> TargetSymbols::FindFileMatches(
     std::string_view name) const {
   // Different modules can each use the same file, but we want to return each

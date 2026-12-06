@@ -64,6 +64,7 @@ LineStringSections GetLineStringSections(const DwarfSections& sections);
 struct LineFileEntry {
   std::optional<std::string_view> name;
   uint64_t dir_index = 0;
+  const uint8_t* md5 = nullptr;  // Views 16 bytes in the line section when present.
 };
 
 // A parsed line table header.

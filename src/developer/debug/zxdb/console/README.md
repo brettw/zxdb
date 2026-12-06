@@ -94,6 +94,9 @@ Callers and implementations must preserve these invariants:
 - The active target in `ConsoleContext` always exists outside setup and
   teardown, whereas the active thread, breakpoint, tracepoint, filter, and
   symbol server may be null or `0`.
+- Source listings compare the displayed file contents with the DWARF line-table MD5
+  when available. A matching checksum suppresses timestamp warnings. Without a
+  checksum, a listing with a known module warns if the source is newer.
 - Linux exception records display signal number, code, and fault address or
   sender PID without interpreting those fields as architecture exception data.
 - `GetNouns()` and `GetVerbs()` return static maps that never change after

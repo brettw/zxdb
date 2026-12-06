@@ -287,7 +287,8 @@ DwarfDie DwarfDieDecoder::GetReference(DwarfAttr attribute) const {
   return DwarfDie();
 }
 
-std::optional<std::string> DwarfDieDecoder::GetFile(DwarfAttr attribute) const {
+std::optional<std::string> DwarfDieDecoder::GetFile(DwarfAttr attribute,
+                                                    std::optional<SourceChecksum>* checksum) const {
   const AttributeValue* value = GetValue(attribute);
   if (!value)
     return std::nullopt;
@@ -299,8 +300,11 @@ std::optional<std::string> DwarfDieDecoder::GetFile(DwarfAttr attribute) const {
   if (!files)
     return std::nullopt;
 
-  if (const std::string* name = files->GetFileName(*file_index))
+  if (const std::string* name = files->GetFileName(*file_index)) {
+    if (checksum)
+      *checksum = files->GetChecksum(*file_index);
     return *name;
+  }
   return std::nullopt;
 }
 

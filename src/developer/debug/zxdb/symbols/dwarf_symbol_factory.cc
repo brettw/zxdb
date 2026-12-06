@@ -72,7 +72,8 @@ FileLine DwarfSymbolFactory::DecodeFileLine(const DwarfDieDecoder& decoder, Dwar
   auto line = decoder.GetUnsignedConstant(line_attr);
   if (!line || *line == 0)
     return {};
-  auto file = decoder.GetFile(file_attr);
+  std::optional<SourceChecksum> checksum;
+  auto file = decoder.GetFile(file_attr, &checksum);
   if (!file || file->empty())
     return {};
 
@@ -88,7 +89,7 @@ FileLine DwarfSymbolFactory::DecodeFileLine(const DwarfDieDecoder& decoder, Dwar
     if (auto context = binary_->GetUnitContext(die))
       comp_dir = context.value()->compilation_dir().value_or(std::string_view());
   }
-  return FileLine(std::move(*file), std::move(comp_dir), static_cast<int>(*line));
+  return FileLine(std::move(*file), std::move(comp_dir), static_cast<int>(*line), checksum);
 }
 
 VariableLocation DwarfSymbolFactory::DecodeLocation(const DwarfDie& die,

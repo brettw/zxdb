@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <vector>
 
+#include <openssl/evp.h>
+
 #include "src/developer/debug/zxdb/client/arch_info.h"
 #include "src/developer/debug/zxdb/client/disassembler.h"
 #include "src/developer/debug/zxdb/client/memory_dump.h"
@@ -183,25 +185,15 @@ OutputBuffer FormatSourceLineWithTokens(const FormatSourceOpts& opts, bool is_hi
   return out;
 }
 
-// Retrieves the proper MOduleSymbols (or null) for the given location as a weak pointer. This is
-// used to compute the right module to ask for out-of-date file warnings.
-fxl::WeakPtr<ModuleSymbols> GetWeakModuleForLocation(Process* process, const Location& location) {
-  if (LoadedModuleSymbols* loaded_sym =
-          process->GetSymbols()->GetModuleForAddress(location.address()))
-    return loaded_sym->module_symbols()->GetWeakPtr();
-  return fxl::WeakPtr<ModuleSymbols>();
-}
-
 // Generates the source listing for source intersperced with assembly code for the source between
 // the given two lines. The prev_line is the last one outputted.
 //
 // This re-opens and line splits the file for each block of source shown. This is very inefficient
 // but normally disassembly is not performance sensitive. If needed this could be cached.
 //
-// The module_for_time_warning is an optional pointer to the module corresponding to this source
+// The source_module is an optional pointer to the module corresponding to this source
 // file so we can show warnings if the build is out-of-date.
-OutputBuffer FormatAsmSourceForRange(Process* process,
-                                     fxl::WeakPtr<ModuleSymbols> module_for_time_warning,
+OutputBuffer FormatAsmSourceForRange(Process* process, fxl::WeakPtr<ModuleSymbols> source_module,
                                      const SourceFileProvider& file_provider,
                                      const FileLine& prev_line, const FileLine& line) {
   // Maximum number of lines of source we'll include.
@@ -217,9 +209,9 @@ OutputBuffer FormatAsmSourceForRange(Process* process,
   opts.last_line = line.line();
   opts.left_indent = 2;
   opts.dim_others = true;  // Dim everything (we didn't specify an active line).
-  opts.module_for_time_warning = std::move(module_for_time_warning);
+  opts.source_module = std::move(source_module);
 
-  FileLine start_line(line.file(), line.comp_dir(), first_num);
+  FileLine start_line(line.file(), line.comp_dir(), first_num, line.checksum());
   OutputBuffer out;
   if (FormatSourceFileContext(start_line, file_provider, opts, &out).ok()) {
     // The formatted table will end in a newline which will combine with our table's newline and
@@ -263,6 +255,15 @@ OutputBuffer DescribeAsmCallDest(Process* process, uint64_t call_dest) {
 
 }  // namespace
 
+fxl::WeakPtr<ModuleSymbols> GetSourceModule(Process* process, const Location& location) {
+  if (process) {
+    auto* loaded = process->GetSymbols()->GetModuleForAddress(location.address());
+    if (loaded && loaded->module_symbols())
+      return loaded->module_symbols()->GetWeakPtr();
+  }
+  return {};
+}
+
 void FormatSourceOpts::SetLanguageFromFileName(const std::string& file_name) {
   language = FileNameToLanguage(file_name);
   if (!language) {
@@ -285,7 +286,7 @@ Err OutputSourceContext(Process* process, std::unique_ptr<SourceFileProvider> fi
     source_opts.first_line = source_opts.active_line - context.first;
     source_opts.last_line = source_opts.active_line + context.second;
     source_opts.dim_others = true;
-    source_opts.module_for_time_warning = GetWeakModuleForLocation(process, location);
+    source_opts.source_module = GetSourceModule(process, location);
 
     if (const Symbol* sym = location.symbol().Get())
       source_opts.language = DwarfLangToExprLanguage(sym->GetLanguage());
@@ -356,21 +357,25 @@ Err FormatSourceFileContext(const FileLine& file_line, const SourceFileProvider&
   if (data_or.has_error())
     return data_or.err();
 
-  // Check modification times for warning about out-of-date builds.
-  if (opts.module_for_time_warning) {
-    // Either of the times can be 0 if there was an error. Ignore the check in that case.
-    std::time_t module_time = opts.module_for_time_warning->GetModificationTime();
-    std::time_t file_time = data_or.value().modification_time;
-    if (module_time && file_time && file_time > module_time) {
-      // File is known out-of-date. Only show warning once for each file per module.
-      if (opts.module_for_time_warning->newer_files_warned().insert(file_line.file()).second) {
-        out->Append(Syntax::kWarning, GetExclamation() + " Warning:");
-        out->Append(" Source file is newer than the binary. The build may be out-of-date.\n");
-      }
-    }
+  const auto& data = data_or.value();
+  const char* warning = nullptr;
+  SourceChecksum digest;
+  if (file_line.checksum() && EVP_Digest(data.contents.data(), data.contents.size(), digest.data(),
+                                         nullptr, EVP_md5(), nullptr) == 1) {
+    if (digest != *file_line.checksum())
+      warning = "Source file contents differ from the version used to build this module.";
+  } else if (opts.source_module) {
+    auto module_time = opts.source_module->GetModificationTime();
+    if (module_time && data.modification_time && data.modification_time > module_time)
+      warning = "Source file is newer than the binary. The build may be out-of-date.";
+  }
+  if (warning && (!opts.source_module ||
+                  opts.source_module->source_files_warned().insert(data.full_path).second)) {
+    out->Append(Syntax::kWarning, GetExclamation() + " Warning:");
+    out->Append(std::string(" ") + warning + "\n");
   }
 
-  return FormatSourceContext(data_or.value().full_path, data_or.value().contents, opts, out);
+  return FormatSourceContext(data.full_path, data.contents, opts, out);
 }
 
 Err FormatSourceContext(const std::string& file_name_for_display, const std::string& file_contents,
@@ -485,9 +490,9 @@ Err FormatAsmContext(const ArchInfo& arch_info, const MemoryDump& dump, const Fo
           process->GetSymbols()->ResolveInputLocation(InputLocation(row.address));
       if (!loc.empty() && loc[0].file_line().is_valid() && prev_file_line != loc[0].file_line()) {
         std::vector<OutputBuffer>& out_row = table.emplace_back();
-        out_row.push_back(
-            FormatAsmSourceForRange(process, GetWeakModuleForLocation(process, loc[0]),
-                                    file_provider, prev_file_line, loc[0].file_line()));
+        out_row.push_back(FormatAsmSourceForRange(process, GetSourceModule(process, loc[0]),
+                                                  file_provider, prev_file_line,
+                                                  loc[0].file_line()));
 
         prev_file_line = loc[0].file_line();
       }
@@ -573,8 +578,9 @@ Err FormatAsmContext(const ArchInfo& arch_info, const MemoryDump& dump, const Fo
   return Err();
 }
 
-Err FormatBreakpointContext(const Location& location, const SourceFileProvider& file_provider,
-                            bool enabled, OutputBuffer* out) {
+Err FormatBreakpointContext(Process* process, const Location& location,
+                            const SourceFileProvider& file_provider, bool enabled,
+                            OutputBuffer* out) {
   if (!location.has_symbols())
     return Err("No symbols for this location.");
 
@@ -588,6 +594,7 @@ Err FormatBreakpointContext(const Location& location, const SourceFileProvider& 
   opts.last_line = line + context.second;
   opts.highlight_line = line;
   opts.bp_lines[line] = enabled;
+  opts.source_module = GetSourceModule(process, location);
   return FormatSourceFileContext(location.file_line(), file_provider, opts, out);
 }
 

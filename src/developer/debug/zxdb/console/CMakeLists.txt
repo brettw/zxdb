@@ -101,5 +101,5 @@ add_library(zxdb_console STATIC
 )
 target_link_libraries(zxdb_console
   PUBLIC zxdb_client zxdb_format cmdline line_input analytics
-  PRIVATE llvm_host
+  PRIVATE llvm_host OpenSSL::Crypto
 )

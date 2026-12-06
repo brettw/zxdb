@@ -22,6 +22,7 @@
 #include "src/developer/debug/zxdb/format/output_buffer.h"
 #include "src/developer/debug/zxdb/format/string_util.h"
 #include "src/developer/debug/zxdb/symbols/location.h"
+#include "src/developer/debug/zxdb/symbols/module_symbols.h"
 #include "src/developer/debug/zxdb/symbols/process_symbols.h"
 #include "src/developer/debug/zxdb/symbols/source_file_provider.h"
 #include "src/developer/debug/zxdb/symbols/target_symbols.h"
@@ -40,7 +41,8 @@ const char kListUsage[] = "list [ -a ] [ -c <num_lines> ] [ <location> ]";
 const char kListHelp[] = R"(
   Alias: "l"
 
-  Lists source code.
+  Lists source code. Warns if the file differs from the checksum in the debug
+  information, or if the file is newer than the module when no checksum is available.
 
   By default, it will list the source code around the current frame's
   instruction pointer. This can be overridden by supplying an explicit frame,
@@ -80,37 +82,49 @@ Examples
       List 20 lines around the beginning of the given symbol.
 )";
 
-// Expands the input file name to a fully qualified one if it is unique. If it's ambiguous, return
-// an error.
-Err CanonicalizeFile(const TargetSymbols* target_symbols, const FileLine& input, FileLine* output) {
-  auto matches = target_symbols->FindFileMatches(input.file());
-  if (matches.empty()) {
-    // No match.
-    return Err("There is no source file in this process matching \"" + input.file() + "\".");
-  }
-
-  if (matches.size() == 1) {
-    // Unambiguous match.
-    *output = FileLine(matches[0].first, matches[0].second, input.line());
-    return Err();
-  }
-
-  // Non-unique file name, generate a disambiguation error.
-  std::string msg("The file name is ambiguous, it could be:\n");
+// Multiple addresses or units can refer to the same source line. Only use a checksum
+// if every candidate for that listing agrees on the contents.
+Err SelectListLocation(const std::vector<TargetSymbols::SourceFileMatch>& matches, bool by_file,
+                       FileLine* output, fxl::WeakPtr<ModuleSymbols>* source_module) {
+  FX_DCHECK(!matches.empty());
+  std::set<FileLine> lines;
+  const auto& first = matches.front();
+  const auto& checksum = first.file_line.checksum();
+  bool same_checksum = true;
+  bool same_module = true;
   for (const auto& match : matches) {
-    if (match.second.empty()) {
-      msg.append("  " + match.first + "\n");
-    } else {
-      msg.append("  " + match.first + " (from " + match.second + ")\n");
-    }
+    lines.insert(match.file_line);
+    if (checksum != match.file_line.checksum())
+      same_checksum = false;
+    if (match.module != first.module)
+      same_module = false;
   }
-  return Err(msg);
+  if (lines.size() > 1) {
+    std::string msg = by_file ? "The file name is ambiguous, it could be:\n"
+                              : "There are multiple matches for this symbol:\n";
+    for (const auto& line : lines) {
+      if (by_file)
+        msg += "  " + line.file() +
+               (line.comp_dir().empty() ? "" : " (from " + line.comp_dir() + ")") + "\n";
+      else
+        msg +=
+            fxl::StringPrintf(" %s %s:%d\n", GetBullet().c_str(), line.file().c_str(), line.line());
+    }
+    return Err(msg);
+  }
+
+  if (first.module && same_checksum && (same_module || checksum))
+    *source_module = first.module->GetWeakPtr();
+  const auto& line = first.file_line;
+  *output =
+      FileLine(line.file(), line.comp_dir(), line.line(), same_checksum ? checksum : std::nullopt);
+  return Err();
 }
 
-// target_symbols is required but process_symbols may be null if the process is not running. In that
-// case, if a running process is required to resolve the input, an error will be thrown.
-Err ParseListLocation(const TargetSymbols* target_symbols, const ProcessSymbols* process_symbols,
-                      const Frame* frame, const std::string& arg, FileLine* file_line) {
+// File names can be resolved through the target before a process starts.
+Err ParseListLocation(const TargetSymbols* target_symbols, Process* process, const Frame* frame,
+                      const std::string& arg, FileLine* file_line,
+                      fxl::WeakPtr<ModuleSymbols>* source_module) {
   // One arg = normal location (ParseInputLocation can handle null frames).
   std::vector<InputLocation> input_locations;
   if (Err err = ParseLocalInputLocation(frame, arg, &input_locations); err.has_error())
@@ -123,10 +137,23 @@ Err ParseListLocation(const TargetSymbols* target_symbols, const ProcessSymbols*
   //
   // We can assume file name inputs will only resolve to one InputLocation. Multiple outputs only
   // happens for symbolic names.
-  if (input_locations.size() == 1u && input_locations[0].type == InputLocation::Type::kLine)
-    return CanonicalizeFile(target_symbols, input_locations[0].line, file_line);
+  if (input_locations.size() == 1u && input_locations[0].type == InputLocation::Type::kLine) {
+    const auto& input = input_locations[0].line;
+    if (frame && arg.find(':') == std::string::npos) {
+      // A line number alone refers to this frame's version of the file.
+      const auto& location = frame->GetLocation();
+      const auto& current = location.file_line();
+      *file_line = FileLine(current.file(), current.comp_dir(), input.line(), current.checksum());
+      *source_module = GetSourceModule(process, location);
+      return Err();
+    }
+    auto matches = target_symbols->FindSourceFileMatches(input);
+    if (matches.empty())
+      return Err("There is no source file in this process matching \"" + input.file() + "\".");
+    return SelectListLocation(matches, true, file_line, source_module);
+  }
 
-  if (!process_symbols) {
+  if (!process) {
     // This could be enhanced to support listing when there is no running process but there are
     // symbols loaded (the TargetSymbols) should have file names and such). This isn't a big
     // use-case currently and it requires different resolution machinery, so skip for now.
@@ -134,16 +161,16 @@ Err ParseListLocation(const TargetSymbols* target_symbols, const ProcessSymbols*
   }
 
   std::vector<Location> locations;
-  if (Err err = ResolveInputLocations(process_symbols, input_locations, true, &locations);
+  if (Err err = ResolveInputLocations(process->GetSymbols(), input_locations, true, &locations);
       err.has_error())
     return err;
 
   // Inlined functions might resolve to many locations, but only one file/line, or there could be
   // multiple file name matches. Find the unique ones.
-  std::set<FileLine> matches;
+  std::vector<TargetSymbols::SourceFileMatch> matches;
   for (const auto& location : locations) {
     if (location.file_line().is_valid())
-      matches.insert(location.file_line());
+      matches.push_back({location.file_line(), GetSourceModule(process, location).get()});
   }
 
   // Check for no matches after extracting file/line info in case some matches lacked file/line
@@ -168,17 +195,7 @@ Err ParseListLocation(const TargetSymbols* target_symbols, const ProcessSymbols*
     }
   }
 
-  if (matches.size() > 1) {
-    std::string msg = "There are multiple matches for this symbol:\n";
-    for (const auto& match : matches) {
-      msg +=
-          fxl::StringPrintf(" %s %s:%d\n", GetBullet().c_str(), match.file().c_str(), match.line());
-    }
-    return Err(msg);
-  }
-
-  *file_line = *matches.begin();
-  return Err();
+  return SelectListLocation(matches, false, file_line, source_module);
 }
 
 void RunVerbList(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context) {
@@ -197,6 +214,7 @@ void RunVerbList(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context) {
     }
     const Location& loc = cmd.frame()->GetLocation();
     file_line = loc.file_line();
+    opts.source_module = GetSourceModule(cmd.target()->GetProcess(), loc);
 
     // Extract the language of the current symbol for highlighting.
     if (const Symbol* sym = loc.symbol().Get())
@@ -205,12 +223,8 @@ void RunVerbList(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context) {
   } else if (cmd.args().size() == 1) {
     // Look up some location, depending on the type of input, a running process may or may not be
     // required.
-    const ProcessSymbols* process_symbols = nullptr;
-    if (cmd.target()->GetProcess())
-      process_symbols = cmd.target()->GetProcess()->GetSymbols();
-
-    err = ParseListLocation(cmd.target()->GetSymbols(), process_symbols, cmd.frame(), cmd.args()[0],
-                            &file_line);
+    err = ParseListLocation(cmd.target()->GetSymbols(), cmd.target()->GetProcess(), cmd.frame(),
+                            cmd.args()[0], &file_line, &opts.source_module);
     if (err.has_error())
       return cmd_context->ReportError(err);
   } else {
@@ -266,9 +280,9 @@ void RunVerbList(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context) {
   }
 
   OutputBuffer out;
-  if (source_file_provider) {
-    err = FormatSourceFileContext(file_line, *source_file_provider, opts, &out);
-  }
+  if (!source_file_provider)
+    source_file_provider = std::make_unique<SourceFileProviderImpl>(cmd.target()->settings());
+  err = FormatSourceFileContext(file_line, *source_file_provider, opts, &out);
   if (err.has_error())
     return cmd_context->ReportError(err);
 

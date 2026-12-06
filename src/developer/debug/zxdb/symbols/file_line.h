@@ -5,9 +5,14 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_FILE_LINE_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_SYMBOLS_FILE_LINE_H_
 
+#include <array>
+#include <cstdint>
+#include <optional>
 #include <string>
 
 namespace zxdb {
+
+using SourceChecksum = std::array<uint8_t, 16>;
 
 class FileLine {
  public:
@@ -17,7 +22,8 @@ class FileLine {
   FileLine(std::string file, int line);
 
   // Constructor with a compilation directory. comp_dir may be empty if not known.
-  FileLine(std::string file, std::string comp_dir, int line);
+  FileLine(std::string file, std::string comp_dir, int line,
+           std::optional<SourceChecksum> checksum = std::nullopt);
 
   bool is_valid() const { return !file_.empty() && line_ > 0; }
 
@@ -38,12 +44,15 @@ class FileLine {
   // This is considered ancillary data and is not considered part of equality (see operator below).
   const std::string& comp_dir() const { return comp_dir_; }
 
+  const std::optional<SourceChecksum>& checksum() const { return checksum_; }
+
   int line() const { return line_; }
 
  private:
   std::string file_;
   std::string comp_dir_;
   int line_ = 0;
+  std::optional<SourceChecksum> checksum_;
 };
 
 // Comparison function for use in set and map.

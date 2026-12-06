@@ -7,6 +7,7 @@
 
 #include <set>
 
+#include "src/developer/debug/zxdb/symbols/file_line.h"
 #include "src/developer/debug/zxdb/symbols/system_symbols.h"
 
 namespace zxdb {
@@ -73,6 +74,14 @@ class TargetSymbols {
   // will be 0. This function's purpose is to expand file/line information for symbols.
   std::vector<Location> ResolveInputLocation(const InputLocation& input_location,
                                              const ResolveOptions& options) const;
+
+  struct SourceFileMatch {
+    FileLine file_line;
+    ModuleSymbols* module;
+  };
+
+  // Resolves source listing metadata on demand. The ordinary filename index only stores paths.
+  std::vector<SourceFileMatch> FindSourceFileMatches(const FileLine& input) const;
 
   // Gets file matches across all known modules. Unlike ModuleSymbols::FindFileMatches(), it returns
   // a list of pairs of filenames and build directories associated with the filenames.

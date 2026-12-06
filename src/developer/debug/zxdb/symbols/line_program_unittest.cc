@@ -1795,6 +1795,11 @@ TEST_P(LineProgramFileNameTest, Dwarf5) {
   EXPECT_EQ("gen/x.h", *table.GetFileName(3));
   EXPECT_FALSE(table.GetFileName(4));
 
+  const SourceChecksum expected = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                                   0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+  EXPECT_EQ(md5 ? std::optional(expected) : std::nullopt, table.GetChecksum(0));
+  EXPECT_EQ(std::nullopt, table.GetChecksum(4));
+
   Decoded decoded = DecodeAndCheck(sections, offset);
   EXPECT_EQ((std::vector<uint32_t>{0, 3}), decoded.files);
 }

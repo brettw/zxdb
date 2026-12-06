@@ -88,15 +88,11 @@ struct FormatSourceOpts {
   // or not.
   std::map<int, bool> bp_lines;
 
-  // If set, this will be used to compare modification times for source file symbols when loading a
-  // source file (FormatSourceFileContext()). A warning will be prepended to source listings if the
-  // source file is newer than the module's symbols. This should be the module corresponding to the
-  // file being printed.
-  //
-  // This is a WeakPtr because sometimes this options struct is saved asynchronously when something
-  // needs to be fetched.
-  fxl::WeakPtr<ModuleSymbols> module_for_time_warning;
+  // Owns the per-file warning history and supplies the timestamp for files without checksums.
+  fxl::WeakPtr<ModuleSymbols> source_module;
 };
+
+fxl::WeakPtr<ModuleSymbols> GetSourceModule(Process* process, const Location& location);
 
 // Formats the contents of the given local file name to the output. See FormatSourceFileContext for
 // error handling.
@@ -152,8 +148,9 @@ Err FormatAsmContext(const ArchInfo& arch_info, const MemoryDump& dump, const Fo
 // slightly when it's actually applied.
 //
 // Build_dir_prefs is used to find relative files by FormatSourceFileContext().
-Err FormatBreakpointContext(const Location& location, const SourceFileProvider& file_provider,
-                            bool enabled, OutputBuffer* out);
+Err FormatBreakpointContext(Process* process, const Location& location,
+                            const SourceFileProvider& file_provider, bool enabled,
+                            OutputBuffer* out);
 
 // Syntax highlights the given source line according to the language's rules. The is_highlight_line
 // flag indicates whether to apply opts.highlight_line and opts.highlight_column to the current

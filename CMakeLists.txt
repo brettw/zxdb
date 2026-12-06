@@ -20,6 +20,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(re2 CONFIG QUIET)
 if(NOT TARGET re2::re2)
   # Some distributions ship RE2 without its upstream CMake package.

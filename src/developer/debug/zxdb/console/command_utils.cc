@@ -392,7 +392,7 @@ OutputBuffer FormatBreakpoint(const ConsoleContext* context, const Breakpoint* b
     // process build dir for process-specific breakpoints but both process-specific breakpoints and
     // process-specific build settings are rare.
     if (auto locs = breakpoint->GetLocations(); !locs.empty()) {
-      FormatBreakpointContext(locs[0]->GetLocation(),
+      FormatBreakpointContext(locs[0]->GetProcess(), locs[0]->GetLocation(),
                               SourceFileProviderImpl(breakpoint->session()->system().settings()),
                               settings.enabled, &result);
     } else {
