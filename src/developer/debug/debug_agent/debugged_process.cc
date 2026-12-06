@@ -162,6 +162,10 @@ debug::Status DebuggedProcess::Init(DebuggedProcessCreateInfo create_info) {
   config.claim_exception_channel =
       create_info.priority > debug_ipc::AttachConfig::Priority::kMinimal;
 
+#if defined(__linux__)
+  std::vector<std::unique_ptr<SuspendHandle>> init_stops;
+  config.initial_stops = create_info.initial_stops ? create_info.initial_stops : &init_stops;
+#endif
   if (debug::Status status = create_info.handle->Attach(this, config); status.has_error())
     return status;
 
@@ -178,28 +182,7 @@ debug::Status DebuggedProcess::Init(DebuggedProcessCreateInfo create_info) {
   module_list_.Update(process_handle());
 
 #if defined(__linux__)
-  dl_debug_addr_ = linux::GetLdSoDebugAddress(koid());
-  if (dl_debug_addr_) {
-    DEBUG_LOG(Process) << "Got ld.so debug address = " << std::hex << dl_debug_addr_;
-    if (uint64_t bp_addr = linux::GetLdSoBreakpointAddress(koid())) {
-      DEBUG_LOG(Process) << "Got ld.so breakpoint address = " << std::hex << bp_addr;
-      loader_breakpoint_ = std::make_unique<Breakpoint>(debug_agent_, true);
-      if (auto err = loader_breakpoint_->SetSettings("Internal shared library load breakpoint",
-                                                     koid(), bp_addr);
-          err.has_error()) {
-        DEBUG_LOG(Process) << LogPreamble(this)
-                           << "Could not set shared library load breakpoint: " << err.message();
-        // Continue even in the error case: we can continue with most things working even if the
-        // loader breakpoint fails for some reason.
-      }
-    } else {
-      DEBUG_LOG(Process) << LogPreamble(this)
-                         << "Could not set shared library load breakpoint address.";
-    }
-  } else {
-    DEBUG_LOG(Process) << LogPreamble(this) << "Can't get ld.so debug address.";
-  }
-
+  InstallLoaderBreakpoint(true);
 #endif
 
   return debug::Status();
@@ -340,20 +323,106 @@ std::vector<debug_ipc::ThreadRecord> DebuggedProcess::GetThreadRecords() const {
   return result;
 }
 
-bool DebuggedProcess::HandleLoaderBreakpoint(uint64_t address) {
-  // The loader breakpoint is a hardcodeed breakpoint with a known address.
-  if (address != process_handle().GetLoaderBreakpointAddress())
-    return false;
+#if defined(__linux__)
+void DebuggedProcess::InstallLoaderBreakpoint(bool allow_entry) {
+  auto loader = linux::GetLoaderRendezvous(process_handle(), linux::ReadAuxv(koid()),
+                                           process_handle().GetAddressSpace(0));
+  loader_debug_address_ = loader.debug_address;
+  auto install = [&](const char* name, uint64_t address) -> std::unique_ptr<Breakpoint> {
+    auto bp = std::make_unique<Breakpoint>(debug_agent_, true);
+    if (auto status = bp->SetSettings(name, koid(), address); status.has_error()) {
+      DEBUG_LOG(Process) << LogPreamble(this) << name << ": " << status.message();
+      return nullptr;
+    }
+    return bp;
+  };
+  if (loader.breakpoint &&
+      (!loader_breakpoint_ ||
+       loader_breakpoint_->settings().locations.front().address != loader.breakpoint)) {
+    if (auto bp = install("Internal shared library load breakpoint", loader.breakpoint))
+      loader_breakpoint_ = std::move(bp);
+  }
+  // A stripped interpreter may publish its hook after exec and before it runs constructors.
+  // Watch one field at a time as the loader fills in DT_DEBUG and r_debug.
+  if (allow_entry && !loader.breakpoint && loader.watch_address &&
+      loader.watch_address <= UINT64_MAX - sizeof(uint64_t)) {
+    debug_ipc::BreakpointSettings settings;
+    settings.id = debug_ipc::kDebugAgentInternalBreakpointId;
+    settings.name = "Internal loader rendezvous publication";
+    settings.type = debug_ipc::BreakpointType::kWrite;
+    auto& location = settings.locations.emplace_back();
+    location.id.process = koid();
+    location.address_range =
+        debug::AddressRange(loader.watch_address, loader.watch_address + sizeof(uint64_t));
+    if (auto existing = watchpoints_.find(location.address_range); existing != watchpoints_.end())
+      settings.type = existing->second->Type();
+    auto watch = std::make_unique<Breakpoint>(debug_agent_, true);
+    if (auto status = watch->SetSettings(settings); status.ok())
+      loader_watchpoint_ = std::move(watch);
+  }
+  if (allow_entry && !loader_entry_breakpoint_ && loader.entry && loader.entry != loader.breakpoint)
+    loader_entry_breakpoint_ = install("Internal loader discovery at entry", loader.entry);
+}
 
+bool DebuggedProcess::HandleLoaderWatchpoint(const debug::AddressRange& range, bool user_stop) {
+  if (!loader_watchpoint_ ||
+      loader_watchpoint_->settings().locations.front().address_range != range)
+    return false;
+  loader_watchpoint_.reset();
+  InstallLoaderBreakpoint(true);
+  if (loader_breakpoint_)
+    RefreshModulesOnLoaderEvent(user_stop);
+  return true;
+}
+
+bool DebuggedProcess::HandleLoaderEntryBreakpoint(uint64_t address, bool user_stop) {
+  if (!loader_entry_breakpoint_ ||
+      loader_entry_breakpoint_->settings().locations.front().address != address)
+    return false;
+  loader_entry_breakpoint_.reset();
+  loader_watchpoint_.reset();
+  InstallLoaderBreakpoint(false);
+  RefreshModulesOnLoaderEvent(user_stop);
+  return true;
+}
+#endif
+
+bool DebuggedProcess::HandleLoaderBreakpoint(uint64_t address, bool user_stop) {
+#if defined(__linux__)
+  // The early symbol and the published rendezvous can have different addresses.
+  // Recognize the instruction the agent actually patched.
+  uint64_t hook = loader_breakpoint_ ? loader_breakpoint_->settings().locations.front().address
+                                     : process_handle().GetLoaderBreakpointAddress();
+#else
+  uint64_t hook = process_handle().GetLoaderBreakpointAddress();
+#endif
+  if (!hook || address != hook)
+    return false;
+  RefreshModulesOnLoaderEvent(user_stop);
+  return true;
+}
+
+void DebuggedProcess::RefreshModulesOnLoaderEvent(bool user_stop) {
+#if defined(__linux__)
+  if (!loader_debug_address_) {
+    auto loader = linux::GetLoaderRendezvous(process_handle(), linux::ReadAuxv(koid()),
+                                             process_handle().GetAddressSpace(0));
+    loader_debug_address_ = loader.debug_address;
+  }
+  if (linux::LoaderIsChanging(process_handle(), loader_debug_address_))
+    return;
+#endif
   if (module_list_.Update(process_handle())) {
     if (!is_weakly_attached_) {
       DEBUG_LOG(Process) << "Got loader breakpoint with new module, suspending and sending list.";
-      SuspendAndSendModules();
+      if (user_stop)
+        SendModules(false);
+      else
+        SuspendAndSendModules();
     }
   } else {
     DEBUG_LOG(Process) << "Got loader breakpoint but no module list change, continuing.";
   }
-  return true;
 }
 
 void DebuggedProcess::SuspendAndSendModules() {
@@ -361,12 +430,16 @@ void DebuggedProcess::SuspendAndSendModules() {
   // once it's loaded symbols and processed breakpoints (this may take a while and we'd like to
   // get any breakpoints as early as possible).
   ClientSuspendAllThreads();
+  SendModules(true);
+}
 
-  // Notify the client of any libraries.
+void DebuggedProcess::SendModules(bool resume) {
+  // A shared user breakpoint already controls when the loader thread can resume.
   debug_ipc::NotifyModules notify;
   notify.process_koid = koid();
   notify.modules = module_list_.modules();
   notify.reset = reset_modules_;
+  notify.resume = resume;
   reset_modules_ = false;
   notify.timestamp = GetNowTimestamp();
 
@@ -596,7 +669,11 @@ void DebuggedProcess::OnExec() {
     debug_agent_->SendNotification(notify);
   }
   threads_.clear();
+  debug_agent_->ForgetProcessBreakpointLocations(koid());
 #if defined(__linux__)
+  loader_debug_address_ = 0;
+  loader_watchpoint_.reset();
+  loader_entry_breakpoint_.reset();
   loader_breakpoint_.reset();
 #endif
   software_breakpoints_.clear();
@@ -605,14 +682,7 @@ void DebuggedProcess::OnExec() {
   module_list_ = ModuleList();
   reset_modules_ = true;
 #if defined(__linux__)
-  dl_debug_addr_ = linux::GetLdSoDebugAddress(koid());
-  if (uint64_t address = linux::GetLdSoBreakpointAddress(koid())) {
-    loader_breakpoint_ = std::make_unique<Breakpoint>(debug_agent_, true);
-    auto status =
-        loader_breakpoint_->SetSettings("Internal shared library load breakpoint", koid(), address);
-    if (status.has_error())
-      LOGS(Warn) << status.message();
-  }
+  InstallLoaderBreakpoint(true);
 #endif
   PopulateCurrentThreads();
   module_list_.Update(process_handle());

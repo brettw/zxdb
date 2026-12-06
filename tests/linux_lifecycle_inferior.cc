@@ -1,3 +1,5 @@
+#include <dlfcn.h>
+#include <link.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -27,6 +29,7 @@ extern "C" __attribute__((naked, noinline)) void StepFirst() { asm volatile("nop
 unsigned long step_first_address = reinterpret_cast<unsigned long>(&StepFirst);
 
 // Hardware breakpoint and watchpoint targets.
+uintptr_t loader_hook_address = 0;
 volatile unsigned long watched = 0;
 volatile unsigned long watched_slots[5] = {};
 extern "C" __attribute__((noinline)) void WatchStart() { asm volatile(""); }
@@ -100,6 +103,15 @@ int main(int argc, char** argv) {
     raise(SIGSTOP);
   } else if (!strcmp(argv[1], "stepi")) {
     StepFirst();
+  } else if (!strcmp(argv[1], "loader-hook") && argc == 3) {
+    for (auto* entry = _DYNAMIC; entry->d_tag != DT_NULL; ++entry) {
+      if (entry->d_tag == DT_DEBUG)
+        loader_hook_address = reinterpret_cast<r_debug*>(entry->d_un.d_ptr)->r_brk;
+    }
+    StepFirst();
+    void* library = dlopen(argv[2], RTLD_NOW);
+    if (!library || dlclose(library))
+      return 3;
   } else if (!strcmp(argv[1], "threads")) {
     std::thread first([] {});
     std::thread second([] {});

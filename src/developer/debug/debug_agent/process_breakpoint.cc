@@ -66,7 +66,7 @@ bool ProcessBreakpoint::UnregisterBreakpoint(Breakpoint* breakpoint) {
 
 bool ProcessBreakpoint::ShouldHitThread(zx_koid_t thread_koid) const {
   for (const Breakpoint* bp : breakpoints_) {
-    if (bp->AppliesToThread(process_->koid(), thread_koid))
+    if (!bp->is_internal_ld_so() && bp->AppliesToThread(process_->koid(), thread_koid))
       return true;
   }
 
@@ -87,6 +87,9 @@ void ProcessBreakpoint::OnHit(DebuggedThread* hitting_thread,
 
   hit_breakpoints.clear();
   for (Breakpoint* breakpoint : breakpoints_) {
+    if (breakpoint->is_internal_ld_so() ||
+        !breakpoint->AppliesToThread(process_->koid(), hitting_thread->koid()))
+      continue;
     // Only care for breakpoints that match the exception type.
     if (!Breakpoint::DoesExceptionApply(breakpoint->settings().type, exception_type))
       continue;

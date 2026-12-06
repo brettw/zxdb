@@ -261,6 +261,9 @@ void DebuggedThread::HandleSoftwareBreakpoint(debug_ipc::NotifyException* except
     case OnStop::kNotify:
       SendExceptionNotification(exception, regs);
       return;
+    case OnStop::kResumeAtInstruction:
+      InternalResumeException();
+      return;
     case OnStop::kResume: {
       ResumeFromException();
       return;
@@ -274,6 +277,11 @@ void DebuggedThread::HandleHardwareBreakpoint(debug_ipc::NotifyException* except
                                               GeneralRegisters& regs) {
   uint64_t breakpoint_address = arch::BreakpointInstructionForHardwareExceptionAddress(regs.ip());
   if (HardwareBreakpoint* found_bp = process_->FindHardwareBreakpoint(breakpoint_address)) {
+#if defined(__linux__)
+    // Execution breakpoints stop before the instruction. Remove the entry probe before
+    // stepping over the hardware breakpoint so it cannot trap a second time.
+    process_->HandleLoaderEntryBreakpoint(breakpoint_address, true);
+#endif
     UpdateForHitProcessBreakpoint(debug_ipc::BreakpointType::kHardware, found_bp,
                                   exception->hit_breakpoints, exception->other_affected_threads);
     // Note: may have deleted found_bp.
@@ -313,6 +321,21 @@ void DebuggedThread::HandleWatchpoint(debug_ipc::NotifyException* exception,
     return;
   }
 
+#if defined(__linux__)
+  bool user_hit = watchpoint->ShouldHitThread(koid());
+  bool stepping = debug_ipc::ResumeRequest::MakesStep(run_mode_);
+  if (process_->HandleLoaderWatchpoint(hit->range, user_hit || stepping) && !user_hit) {
+    // An x86 data trap occurs after the instruction and can coincide with its single step.
+    if (stepping) {
+      exception->type = debug_ipc::ExceptionType::kSingleStep;
+      HandleSingleStep(exception, regs);
+    } else {
+      InternalResumeException();
+    }
+    return;
+  }
+  // A shared user breakpoint keeps the physical watchpoint alive.
+#endif
   // TODO(donosoc): Plumb in R/RW types.
   UpdateForHitProcessBreakpoint(watchpoint->Type(), watchpoint, exception->hit_breakpoints,
                                 exception->other_affected_threads);
@@ -540,25 +563,24 @@ DebuggedThread::OnStop DebuggedThread::UpdateForSoftwareBreakpoint(
       return OnStop::kNotify;
   }
 
-  if (SoftwareBreakpoint* found_bp = process_->FindSoftwareBreakpoint(breakpoint_address)) {
 #if defined(__linux__)
-    // OnLinux, the loader breakpoint is a software breakpoint we inserted. Special-case this.
-    if (found_bp->IsInternalLdSoBreakpoint()) {
-      if (process_->HandleLoaderBreakpoint(breakpoint_address)) {
-        // |HandleLoaderBreakpoint| may suspend the task and it's safe for us to always resume.
-        DEBUG_LOG(Thread) << ThreadPreamble(this)
-                          << "Hardcoded loader breakpoint, internally resuming.";
-        current_breakpoint_ = found_bp;
-        return OnStop::kResume;
-      }
-      return OnStop::kNotify;
-    }
+  // The temporary loader breakpoint has been removed. Execute the instruction at the
+  // entry point, including any user breakpoint that now occupies the same address.
+  if (process_->HandleLoaderEntryBreakpoint(breakpoint_address))
+    return OnStop::kResumeAtInstruction;
+#endif
+
+  if (SoftwareBreakpoint* found_bp = process_->FindSoftwareBreakpoint(breakpoint_address)) {
+    bool user_hit = found_bp->ShouldHitThread(koid());
+#if defined(__linux__)
+    if (found_bp->IsInternalLdSoBreakpoint())
+      process_->HandleLoaderBreakpoint(breakpoint_address, user_hit);
 #endif
     LogHitBreakpoint(FROM_HERE, this, found_bp, breakpoint_address);
 
     // When hitting a breakpoint, we need to check if indeed this exception should apply to this
     // thread or not.
-    if (!found_bp->ShouldHitThread(koid())) {
+    if (!user_hit) {
       DEBUG_LOG(Thread) << ThreadPreamble(this) << "SW Breakpoint not for me. Ignoring.";
       // The way to go over is to step over the breakpoint as one would over a resume.
       current_breakpoint_ = found_bp;

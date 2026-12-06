@@ -505,6 +505,11 @@ void DebugAgent::OnThreadStatus(const debug_ipc::ThreadStatusRequest& request,
   }
 }
 
+void DebugAgent::ForgetProcessBreakpointLocations(zx_koid_t process) {
+  for (auto& [id, breakpoint] : breakpoints_)
+    breakpoint.ForgetProcessLocations(process);
+}
+
 debug::Status DebugAgent::RegisterBreakpoint(Breakpoint* bp, zx_koid_t process_koid,
                                              uint64_t address) {
   DebuggedProcess* proc = GetDebuggedProcess(process_koid);
@@ -1003,6 +1008,10 @@ debug::Status DebugAgent::AttachToExistingProcess(zx_koid_t process_koid,
   DebuggedProcess* process = nullptr;
   DebuggedProcessCreateInfo create_info(std::move(process_handle));
   create_info.priority = config.priority;
+  std::vector<std::unique_ptr<SuspendHandle>> attach_stops;
+#if defined(__linux__)
+  create_info.initial_stops = &attach_stops;
+#endif
 
   if (auto status = AddDebuggedProcess(std::move(create_info), &process); status.has_error())
     return status;
@@ -1015,7 +1024,8 @@ debug::Status DebugAgent::AttachToExistingProcess(zx_koid_t process_koid,
 
   // Send the reply first, then the notifications about the process and threads.
   debug::MessageLoop::Current()->PostTask(
-      FROM_HERE, [weak_this = GetWeakPtr(), koid = reply->koid, config]() mutable {
+      FROM_HERE, [weak_this = GetWeakPtr(), koid = reply->koid, config,
+                  stops = std::move(attach_stops)]() mutable {
         if (!weak_this)
           return;
         if (DebuggedProcess* process = weak_this->GetDebuggedProcess(koid)) {

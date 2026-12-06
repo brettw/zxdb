@@ -3,10 +3,26 @@
 Connected to
 [zxdb] break StepFirst
 Created Breakpoint
+[zxdb] break _start
+Created Breakpoint
 [zxdb] run @CMAKE_CURRENT_BINARY_DIR@/linux_lifecycle_inferior exec-same
+on bp 2
+[zxdb] continue
 on bp 1
+[zxdb] continue
+on bp 2
 [zxdb] continue
 on bp 1
 [zxdb] continue
 Process 1 exited with code 7.
+[zxdb] bp 2 rm
+Removed
+[zxdb] break --type execute _start
+Created Breakpoint 3
+[zxdb] run @CMAKE_CURRENT_BINARY_DIR@/linux_lifecycle_inferior stepi
+on bp 3
+[zxdb] continue
+on bp 1
+[zxdb] continue
+exited with code 7.
 [zxdb] quit

@@ -7,6 +7,7 @@
 #include <link.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <set>
 #include <string>
 
@@ -75,7 +76,78 @@ auto GetElfLibReader(const ProcessHandle& process, uint64_t load_address,
   };
 }
 
+// PT_PHDR is optional. When absent, translate the mapped program header table's
+// file offset through the PT_LOAD segment containing it.
+std::optional<uint64_t> ProgramHeaderVaddr(uint64_t phdr, const std::vector<Elf64_Phdr>& headers,
+                                           const std::vector<debug_ipc::AddressRegion>& maps) {
+  for (const auto& header : headers) {
+    if (header.p_type == PT_PHDR)
+      return header.p_vaddr;
+  }
+  for (const auto& map : maps) {
+    if (phdr < map.base || phdr - map.base >= map.size)
+      continue;
+    uint64_t file_offset;
+    if (__builtin_add_overflow(map.vmo_offset, phdr - map.base, &file_offset))
+      return std::nullopt;
+    for (const auto& header : headers) {
+      if (header.p_type != PT_LOAD || file_offset < header.p_offset)
+        continue;
+      uint64_t offset = file_offset - header.p_offset;
+      uint64_t address;
+      if (offset < header.p_filesz &&
+          headers.size() * sizeof(Elf64_Phdr) <= header.p_filesz - offset &&
+          !__builtin_add_overflow(header.p_vaddr, offset, &address))
+        return address;
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace
+
+std::optional<ElfDebugEntry> ReadElfDebugEntry(const ProcessHandle& process, uint64_t phdr,
+                                               uint64_t phnum,
+                                               const std::vector<debug_ipc::AddressRegion>& maps) {
+  // Linux accepts up to 64 KiB of program headers in a native executable.
+  if (!phdr || !phnum || phnum > 65536 / sizeof(Elf64_Phdr))
+    return std::nullopt;
+  std::vector<Elf64_Phdr> headers(phnum);
+  if (ReadExact(process, phdr, headers.data(), headers.size() * sizeof(Elf64_Phdr)).has_error())
+    return std::nullopt;
+  auto vaddr = ProgramHeaderVaddr(phdr, headers, maps);
+  auto dynamic = std::ranges::find(headers, PT_DYNAMIC, &Elf64_Phdr::p_type);
+  if (!vaddr || dynamic == headers.end() || dynamic->p_filesz > dynamic->p_memsz)
+    return std::nullopt;
+
+  uint64_t address;
+  if (dynamic->p_vaddr >= *vaddr) {
+    if (__builtin_add_overflow(phdr, dynamic->p_vaddr - *vaddr, &address))
+      return std::nullopt;
+  } else if (__builtin_sub_overflow(phdr, *vaddr - dynamic->p_vaddr, &address)) {
+    return std::nullopt;
+  }
+
+  // Bound the work even if the target's dynamic table has no terminator.
+  constexpr uint64_t kMaxEntries = 4096;
+  uint64_t count = std::min(dynamic->p_filesz / sizeof(Elf64_Dyn), kMaxEntries);
+  while (count) {
+    Elf64_Dyn entries[32];
+    size_t n = std::min<uint64_t>(count, std::size(entries));
+    if (ReadExact(process, address, entries, n * sizeof(Elf64_Dyn)).has_error())
+      return std::nullopt;
+    for (size_t i = 0; i < n; ++i) {
+      if (entries[i].d_tag == DT_NULL)
+        return std::nullopt;
+      if (entries[i].d_tag == DT_DEBUG)
+        return ElfDebugEntry{address + i * sizeof(Elf64_Dyn) + offsetof(Elf64_Dyn, d_un),
+                             entries[i].d_un.d_ptr};
+    }
+    address += n * sizeof(Elf64_Dyn);
+    count -= n;
+  }
+  return std::nullopt;
+}
 
 debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_addr,
                              std::function<bool(uint64_t base_addr, uint64_t lmap)> cb) {

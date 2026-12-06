@@ -129,8 +129,9 @@ class DebuggedThread {
 
  private:
   enum class OnStop {
-    kNotify,  // Send client notification like normal.
-    kResume,  // The thread should be resumed from this exception.
+    kNotify,               // Send client notification like normal.
+    kResumeAtInstruction,  // Resume at the restored program counter.
+    kResume,               // The thread should be resumed from this exception.
   };
 
   // Resumes the thread according to the current run mode. This handles stepping over breakpoints

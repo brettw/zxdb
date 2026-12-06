@@ -35,6 +35,7 @@ namespace debug_agent {
 class DebuggedThread;
 class ProcessHandleObserver;
 class ThreadHandle;
+class SuspendHandle;
 
 // LINT.IfChange
 // DEBUGGER INTERFACE IN DYNAMIC LOADER
@@ -111,6 +112,10 @@ class ProcessHandle {
   struct AttachConfig {
     AttachConfig() = default;
     bool claim_exception_channel = true;
+#if defined(__linux__)
+    // Keep the tasks frozen while the agent installs breakpoints and reads initial modules.
+    std::vector<std::unique_ptr<SuspendHandle>>* initial_stops = nullptr;
+#endif
   };
 
   // Registers for process notifications on the given interface. The pointer must outlive this class

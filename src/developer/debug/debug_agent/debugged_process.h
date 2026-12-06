@@ -38,6 +38,9 @@ struct DebuggedProcessCreateInfo {
 
   // Optional.
   StdioHandles stdio;
+#if defined(__linux__)
+  std::vector<std::unique_ptr<SuspendHandle>>* initial_stops = nullptr;
+#endif
 
   // Whether this process was obtained via a process limbo.
   // This is relevant when attempting to kill the process, as handles obtained via the limbo do not
@@ -122,7 +125,11 @@ class DebuggedProcess : public ProcessHandleObserver {
 
   // Checks if a breakpoint at the given address is the loader's internal one.
   // If it is, handles it and returns true. If it's not, does nothing and returns false.
-  bool HandleLoaderBreakpoint(uint64_t address);
+  bool HandleLoaderBreakpoint(uint64_t address, bool user_stop = false);
+#if defined(__linux__)
+  bool HandleLoaderEntryBreakpoint(uint64_t address, bool user_stop = false);
+  bool HandleLoaderWatchpoint(const debug::AddressRange& range, bool user_stop);
+#endif
 
   // Suspend all thread and send the module list. This does not refresh the module list.
   // The client expects the threads to be suspended so it can resolve breakpoints and resume them.
@@ -219,6 +226,11 @@ class DebuggedProcess : public ProcessHandleObserver {
 
  private:
   void UpdateHardwareBreakpoints();
+  void RefreshModulesOnLoaderEvent(bool user_stop);
+  void SendModules(bool resume);
+#if defined(__linux__)
+  void InstallLoaderBreakpoint(bool allow_entry);
+#endif
 
   void OnStdout(bool close);
   void OnStderr(bool close);
@@ -280,7 +292,9 @@ class DebuggedProcess : public ProcessHandleObserver {
 #if defined(__linux__)
   // On Linux we need to manually set a breakpoint in the loader to observe module loads (Fuchsia
   // uses a process property to signal the loader to do it for us).
-  uint64_t dl_debug_addr_ = 0;
+  uint64_t loader_debug_address_ = 0;
+  std::unique_ptr<Breakpoint> loader_watchpoint_;
+  std::unique_ptr<Breakpoint> loader_entry_breakpoint_;
   std::unique_ptr<Breakpoint> loader_breakpoint_;
 #endif
 

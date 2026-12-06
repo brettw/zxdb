@@ -211,6 +211,8 @@ Callers and implementations must preserve these invariants:
   `System::GetBreakpoints`, `System::GetFilters`, `System::GetSymbolServers`,
   `Process::GetThreads`, and `Breakpoint::GetLocations`. Never cache those raw
   pointers across message loop turns. Use `fxl::WeakPtr` instead.
+- Module notifications resume the process only when the agent suspended it for
+  module processing. A concurrent loader breakpoint can hold a user stop.
 - An exec module reset clears previous symbol modules before loading the new
   list, so breakpoints are rebound even when addresses and build IDs match.
 - On thread exception stops, `debug_agent` sends only the top 1 to 2 stack

@@ -85,6 +85,9 @@ class Breakpoint {
   // Notification that this breakpoint was just hit.
   HitResult OnHit();
 
+  // exec discarded this process's address space and its physical breakpoints.
+  void ForgetProcessLocations(zx_koid_t process);
+
   // Returns true if this is the internally set ld.so loader breakpoint. This is set internally by
   // the debug_agent and not sent to the client.
   bool is_internal_ld_so() const { return is_internal_ld_so_; }

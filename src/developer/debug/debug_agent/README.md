@@ -148,6 +148,17 @@ Callers and implementations must preserve these invariants:
   Forwarding delivers the pending program signal once when the thread resumes.
   The agent consumes its own step and breakpoint traps, including traps from
   breakpoints removed while the thread was stopped.
+- On Linux, the agent finds the main executable's dynamic segment using
+  `AT_PHDR` and reads the relocated `DT_DEBUG` pointer from target memory.
+  The loader's `r_debug` supplies the link map and the `r_brk` notification hook.
+  At startup, the agent uses an exported interpreter hook when available.
+  Otherwise it uses a temporary write watchpoint to detect publication before
+  dependency constructors run. The executable entry provides a fallback when a
+  hardware slot is unavailable. Attach keeps the initial threads stopped through
+  hook installation and the initial module handoff.
+- The agent retains the last module snapshot while the loader reports an add or
+  delete in progress. A user breakpoint at the loader hook can stop on either
+  notification. A simultaneous module update preserves that user stop.
 - A failed thread stop or mapping query during Linux module enumeration preserves
   the last successful module list. If the loader list is missing or incomplete,
   the agent can discover modules from mappings. A failed ELF header or program

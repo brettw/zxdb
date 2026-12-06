@@ -65,7 +65,7 @@ foreach(disposition IN ITEMS default ignored)
 endforeach()
 
 add_executable(linux_lifecycle_inferior linux_lifecycle_inferior.cc)
-target_link_libraries(linux_lifecycle_inferior PRIVATE pthread)
+target_link_libraries(linux_lifecycle_inferior PRIVATE pthread ${CMAKE_DL_LIBS})
 target_compile_options(linux_lifecycle_inferior PRIVATE -O0 -g -gdwarf-4 -fno-pie)
 target_link_options(linux_lifecycle_inferior PRIVATE -no-pie)
 
@@ -100,7 +100,7 @@ set_tests_properties(local_x87 PROPERTIES
   ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1 TIMEOUT 15 LABELS integration)
 
 foreach(SCENARIO IN ITEMS fault_step vfork_breakpoint exec_breakpoint hardware_breakpoints
-                         hardware_slots)
+                         hardware_slots loader_hook)
   configure_file(local_${SCENARIO}.script.in local_${SCENARIO}.script @ONLY)
   add_test(NAME local_${SCENARIO}
     COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0

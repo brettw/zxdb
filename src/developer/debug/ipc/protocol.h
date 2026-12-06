@@ -35,7 +35,7 @@ namespace debug_ipc {
 // CURRENT_SUPPORTED_API_LEVEL is equal to the numbered API level currently represented by "NEXT".
 // If not, continue reading the comments below.
 
-constexpr uint32_t kCurrentProtocolVersion = 80;
+constexpr uint32_t kCurrentProtocolVersion = 81;
 
 // How to decide kMinimumProtocolVersion
 // -------------------------------------
@@ -811,11 +811,15 @@ struct NotifyModules {
   std::vector<Module> modules;
   // Exec replaces the image even when module names and load addresses match.
   bool reset = false;
+  // The agent suspended the process for this notification and expects a resume.
+  bool resume = true;
 
   void Serialize(Serializer& ser, uint32_t ver) {
     ser | timestamp | process_koid | modules;
     if (ver >= 79)
       ser | reset;
+    if (ver >= 81)
+      ser | resume;
   }
 };
 

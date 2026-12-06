@@ -289,12 +289,15 @@ TEST_F(LinuxTaskTest, AttachExistingWorkersAndRegisters) {
   {
     ProcessObserver observer(loop);
     observer.process = std::make_unique<LinuxProcessHandle>(fxl::MakeRefCounted<LinuxTask>(pid));
-    ASSERT_TRUE(observer.process->Attach(&observer, {}).ok());
+    std::vector<std::unique_ptr<SuspendHandle>> stops;
+    ProcessHandle::AttachConfig config;
+    config.initial_stops = &stops;
+    ASSERT_TRUE(observer.process->Attach(&observer, config).ok());
+    ASSERT_EQ(3u, stops.size());
     auto threads = observer.process->GetChildThreads();
     ASSERT_EQ(3u, threads.size());
     for (const auto& thread : threads) {
       EXPECT_EQ(std::to_string(getpid()), linux::GetStatus(thread->GetKoid())["TracerPid"]);
-      auto token = thread->Suspend();
       ASSERT_TRUE(thread->WaitForSuspension(TickTimePoint::max()));
       auto regs = thread->GetGeneralRegisters();
       ASSERT_TRUE(regs);
@@ -313,6 +316,7 @@ TEST_F(LinuxTaskTest, AttachExistingWorkersAndRegisters) {
       ASSERT_TRUE(unsupported.has_error());
       EXPECT_EQ("The mxcsr register needs a 4-byte value.", unsupported.err().message());
     }
+    stops.clear();
     observer.process->Detach();
     for (const auto& thread : threads)
       EXPECT_EQ("0", linux::GetStatus(thread->GetKoid())["TracerPid"]);

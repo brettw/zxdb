@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <link.h>
 #include <signal.h>
 #include <sys/ptrace.h>
 #include <sys/stat.h>
@@ -22,6 +23,7 @@
 #include <unistd.h>
 #include <zircon/errors.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <cstring>
@@ -447,43 +449,94 @@ std::string GetArgv0(int pid) {
   return cmdline.substr(0, cmdline.find('\0'));
 }
 
-uint64_t GetLdSoLoadAddress(int pid) { return ReadAuxv(pid)[AT_BASE]; }
+LoaderRendezvous GetLoaderRendezvous(const ProcessHandle& process,
+                                     const std::map<uint64_t, uint64_t>& auxv,
+                                     const std::vector<debug_ipc::AddressRegion>& maps) {
+  auto value = [&auxv](uint64_t key) {
+    auto it = auxv.find(key);
+    return it == auxv.end() ? uint64_t{0} : it->second;
+  };
+  auto executable = [&maps](uint64_t address) {
+    return address && std::ranges::any_of(maps, [address](const auto& map) {
+             return map.execute && address >= map.base && address - map.base < map.size;
+           });
+  };
 
-std::optional<LdSoInfo> GetLdSoInfo(int pid) {
-  uint64_t load_addr = GetLdSoLoadAddress(pid);
-  if (!load_addr)
-    return std::nullopt;
+  LoaderRendezvous result;
+  auto slot = ReadElfDebugEntry(process, value(AT_PHDR), value(AT_PHNUM), maps);
+  result.debug_address = slot ? slot->value : 0;
+  auto read_hook = [&]() -> uint64_t {
+    r_debug header{};
+    size_t actual = 0;
+    if (result.debug_address && result.debug_address <= UINT64_MAX - sizeof(header) &&
+        process.ReadMemory(result.debug_address, &header, sizeof(header), &actual).ok() &&
+        actual == sizeof(header)) {
+      if (executable(header.r_brk)) {
+        if (header.r_version >= 1)
+          return header.r_brk;
+        result.watch_address = result.debug_address + offsetof(r_debug, r_version);
+      } else {
+        result.watch_address = result.debug_address + offsetof(r_debug, r_brk);
+      }
+    }
+    return 0;
+  };
+  result.breakpoint = read_hook();
+  if (result.breakpoint)
+    return result;
 
-  for (const MapEntry& entry : GetMaps(pid)) {
-    if (entry.range.begin() == load_addr) {
-      auto path = fxl::StringPrintf("/proc/%d/map_files/%lx-%lx", pid, entry.range.begin(),
-                                    entry.range.end());
-      if (access(path.c_str(), R_OK) != 0)
-        path = fxl::StringPrintf("/proc/%d/root", pid) + entry.path;
-      return LdSoInfo{.load_address = load_addr, .path = std::move(path)};
+  // At the exec stop ld.so has not run. Its exported symbols, if available,
+  // let the debugger observe even the initial dependency loads.
+  uint64_t base = value(AT_BASE);
+  if (!base)
+    return result;
+  if (slot && !slot->value)
+    result.watch_address = slot->address;
+  uint64_t entry = value(AT_ENTRY);
+  if (slot && executable(entry))
+    result.entry = entry;
+  auto map = std::ranges::find_if(
+      maps, [base](const auto& region) { return region.base == base && region.vmo_offset == 0; });
+  if (map == maps.end())
+    return result;
+  auto path =
+      fxl::StringPrintf("/proc/%lu/map_files/%lx-%lx", process.GetKoid(), base, base + map->size);
+  if (access(path.c_str(), R_OK) != 0)
+    path = fxl::StringPrintf("/proc/%lu/root", process.GetKoid()) + map->name;
+  auto elf = elflib::ElfLib::Create(path);
+  if (!elf)
+    return result;
+  auto symbol_address = [&](const char* name) -> uint64_t {
+    auto sym = elf->GetDynamicSymbol(name);
+    if (!sym || sym->st_shndx == SHN_UNDEF || sym->st_value > UINT64_MAX - base)
+      return 0;
+    return base + sym->st_value;
+  };
+  if (!result.debug_address) {
+    result.debug_address = symbol_address("_r_debug");
+    result.breakpoint = read_hook();
+    if (result.breakpoint)
+      return result;
+    if (result.debug_address && executable(entry))
+      result.entry = entry;
+  }
+  for (const char* name : {"_dl_debug_state", "__dl_rtld_db_dlactivity", "_r_debug_state",
+                           "r_debug_state", "rtld_db_dlactivity", "_rtld_debug_state"}) {
+    if (uint64_t address = symbol_address(name); executable(address)) {
+      result.breakpoint = address;
+      break;
     }
   }
-  return std::nullopt;
+  return result;
 }
 
-uint64_t GetLdSoDebugAddress(int pid) {
-  auto info = GetLdSoInfo(pid);
-  if (!info)
-    return 0;
-
-  if (uint64_t relative_addr = GetLdSoDebugRelativeAddress(info->path))
-    return info->load_address + relative_addr;
-  return 0;
-}
-
-uint64_t GetLdSoBreakpointAddress(int pid) {
-  auto info = GetLdSoInfo(pid);
-  if (!info)
-    return 0;
-
-  if (uint64_t relative_addr = GetLdSoBreakpointRelativeAddress(info->path))
-    return info->load_address + relative_addr;
-  return 0;
+bool LoaderIsChanging(const ProcessHandle& process, uint64_t debug_address) {
+  r_debug header{};
+  size_t actual = 0;
+  return debug_address &&
+         process.ReadMemory(debug_address, &header, sizeof(header), &actual).ok() &&
+         actual == sizeof(header) && header.r_version >= 1 &&
+         (header.r_state == r_debug::RT_ADD || header.r_state == r_debug::RT_DELETE);
 }
 
 std::map<uint64_t, uint64_t> ReadAuxv(int pid) { return ParseAuxv(ReadProcFile(pid, "auxv")); }
@@ -601,38 +654,6 @@ std::string SignalToString(int signal, bool include_number) {
     return out.str();
   }
   return name;
-}
-
-uint64_t GetLdSoDebugRelativeAddress(const std::string& ld_so_path) {
-  auto elf = elflib::ElfLib::Create(ld_so_path);
-  if (!elf)
-    return 0;
-
-  // LLDB and GDB have a list of different symbols to look for for different dynamic loaders.
-  // We're only currently concerned with the one loader so omit that for now.
-  if (auto sym = elf->GetDynamicSymbol("_r_debug"))
-    return sym->st_value;
-
-  return 0;
-}
-
-uint64_t GetLdSoBreakpointRelativeAddress(const std::string& ld_so_path) {
-  auto elf = elflib::ElfLib::Create(ld_so_path);
-  if (!elf)
-    return 0;
-
-  // Different loaders use different symbol names. This is the list that everybody uses:
-  static const char* kDebugStateNames[] = {
-      "_dl_debug_state", "__dl_rtld_db_dlactivity", "_r_debug_state",
-      "r_debug_state",   "rtld_db_dlactivity",      "_rtld_debug_state",
-  };
-
-  for (const char* name : kDebugStateNames) {
-    if (auto sym = elf->GetDynamicSymbol(name))
-      return sym->st_value;
-  }
-
-  return 0;
 }
 
 }  // namespace linux

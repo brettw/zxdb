@@ -5,6 +5,7 @@
 #include "src/developer/debug/debug_agent/linux_utils.h"
 
 #include <lib/fit/defer.h>
+#include <link.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -14,10 +15,84 @@
 #include "src/developer/debug/debug_agent/linux_arch.h"
 #include "src/developer/debug/debug_agent/linux_process_handle.h"
 #include "src/developer/debug/debug_agent/linux_task.h"
+#include "src/developer/debug/debug_agent/mock_process_handle.h"
 #include "src/developer/debug/shared/message_loop_linux.h"
 
 namespace debug_agent {
 namespace linux {
+
+TEST(LinuxUtils, LoaderRendezvousWithoutInterpreterSymbols) {
+  constexpr uint64_t kPhdr = 0x500040;
+  constexpr uint64_t kDebug = 0x794000;
+  constexpr uint64_t kHook = 0x793080;
+  constexpr uint64_t kEntry = 0x501000;
+  MockProcessHandle process(123);
+  std::map<uint64_t, uint64_t> auxv = {
+      {AT_PHDR, kPhdr}, {AT_PHNUM, 3}, {AT_ENTRY, kEntry}, {AT_BASE, 0x790000}};
+  std::vector<debug_ipc::AddressRegion> maps = {
+      {.base = 0x500000, .size = 0x2000, .read = true, .execute = true},
+      {.base = 0x793000, .size = 0x1000, .read = true, .execute = true}};
+  auto write = [&process](uint64_t address, const auto& value) {
+    auto bytes = reinterpret_cast<const uint8_t*>(&value);
+    process.mock_memory().AddMemory(address, {bytes, bytes + sizeof(value)});
+  };
+  Elf64_Dyn entries[] = {{.d_tag = DT_DEBUG}, {.d_tag = DT_NULL}};
+  r_debug header{};
+  header.r_version = 1;
+  header.r_brk = kHook;
+  write(kDebug, header);
+
+  // Use both fixed and relocated images, with and without an explicit PT_PHDR.
+  for (uint64_t link_base : {0u, 0x500000u}) {
+    for (auto phdr_type : {PT_NULL, PT_PHDR}) {
+      Elf64_Phdr headers[] = {
+          {.p_type = static_cast<uint32_t>(phdr_type), .p_vaddr = link_base + 0x40},
+          {.p_type = PT_LOAD, .p_vaddr = link_base, .p_filesz = 0x2000},
+          {.p_type = PT_DYNAMIC,
+           .p_vaddr = link_base + 0x100,
+           .p_filesz = sizeof(entries),
+           .p_memsz = sizeof(entries)}};
+      write(kPhdr, headers);
+      entries[0].d_un.d_ptr = 0;
+      write(0x500100, entries);
+      auto loader = GetLoaderRendezvous(process, auxv, maps);
+      EXPECT_EQ(0u, loader.breakpoint);
+      EXPECT_EQ(kEntry, loader.entry);
+      EXPECT_EQ(0x500100u + offsetof(Elf64_Dyn, d_un), loader.watch_address);
+      entries[0].d_un.d_ptr = kDebug;
+      write(0x500100, entries);
+      loader = GetLoaderRendezvous(process, auxv, maps);
+      EXPECT_EQ(kDebug, loader.debug_address);
+      EXPECT_EQ(kHook, loader.breakpoint);
+      EXPECT_EQ(0u, loader.entry);
+    }
+  }
+  header.r_version = 0;
+  write(kDebug, header);
+  EXPECT_EQ(kDebug + offsetof(r_debug, r_version),
+            GetLoaderRendezvous(process, auxv, maps).watch_address);
+  header.r_version = 1;
+  for (auto state : {r_debug::RT_ADD, r_debug::RT_DELETE, r_debug::RT_CONSISTENT}) {
+    header.r_state = state;
+    write(kDebug, header);
+    EXPECT_EQ(state != r_debug::RT_CONSISTENT, LoaderIsChanging(process, kDebug));
+  }
+  header.r_brk = kDebug;  // A data pointer cannot be a notification hook.
+  write(kDebug, header);
+  auto pending = GetLoaderRendezvous(process, auxv, maps);
+  EXPECT_EQ(0u, pending.breakpoint);
+  EXPECT_EQ(kDebug + offsetof(r_debug, r_brk), pending.watch_address);
+  entries[0].d_tag = DT_NULL;
+  write(0x500100, entries);
+  EXPECT_EQ(0u, GetLoaderRendezvous(process, auxv, maps).debug_address);
+  EXPECT_EQ(0u, GetLoaderRendezvous(process, auxv, maps).entry);
+  entries[0].d_tag = DT_DEBUG;
+  process.mock_memory().AddMemory(0x500100, {0});  // Short dynamic-table read.
+  EXPECT_EQ(0u, GetLoaderRendezvous(process, auxv, maps).debug_address);
+  write(0x500100, entries);
+  auxv[AT_PHNUM] = UINT64_MAX;
+  EXPECT_EQ(0u, GetLoaderRendezvous(process, auxv, maps).debug_address);
+}
 
 TEST(LinuxUtils, DecodeSignalOriginAndFaultCode) {
   using Type = debug_ipc::ExceptionType;

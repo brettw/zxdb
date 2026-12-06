@@ -110,6 +110,10 @@ TEST_F(ProcessImplTest, OnModules) {
   EXPECT_EQ(debug_ipc::ResumeRequest::How::kResolveAndContinue, resume.how);
   EXPECT_EQ(1U, resume.ids.size());
   EXPECT_EQ(debug_ipc::ProcessThreadId{.process = kProcessKoid}, resume.ids[0]);
+
+  notify.resume = false;
+  session().DispatchNotifyModules(notify);
+  EXPECT_EQ(1, sink()->resume_count());
 }
 
 TEST_F(ProcessImplTest, GetTLSHelpers) {

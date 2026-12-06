@@ -1369,9 +1369,11 @@ TEST(Protocol, LinuxExceptionMetadataVersioning) {
 TEST(Protocol, ExecModuleResetVersioning) {
   NotifyModules initial;
   initial.reset = true;
+  initial.resume = false;
   NotifyModules current;
   ASSERT_TRUE(SerializeDeserialize(initial, &current));
   EXPECT_TRUE(current.reset);
+  EXPECT_FALSE(current.resume);
   NotifyModules old;
   ASSERT_TRUE(SerializeDeserialize(initial, &old, 78));
   EXPECT_FALSE(old.reset);

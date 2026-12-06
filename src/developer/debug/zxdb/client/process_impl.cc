@@ -448,7 +448,7 @@ debug_ipc::ResumeRequest::How ProcessImpl::OnException(const StopInfo& info) {
   return how;
 }
 
-void ProcessImpl::OnModules(std::vector<debug_ipc::Module> modules, bool reset) {
+void ProcessImpl::OnModules(std::vector<debug_ipc::Module> modules, bool reset, bool resume) {
   if (reset) {
     for (auto& observer : session()->process_observers())
       observer.DidExec(this);
@@ -457,15 +457,13 @@ void ProcessImpl::OnModules(std::vector<debug_ipc::Module> modules, bool reset) 
   FixupEmptyModuleNames(modules);
   symbols_.SetModules(modules, false);
 
-  // The process is stopped so we have time to load symbols and enable any pending breakpoints.
-  // Now that the notification is complete, resume the process.
-  //
-  // Note that this is a "blind" resume, as the |this| does not yet know about any threads that are
-  // currently running. It will issue a sync call shortly.
-  debug_ipc::ResumeRequest request;
-  request.how = debug_ipc::ResumeRequest::How::kResolveAndContinue;
-  request.ids.push_back({.process = koid_});
-  session()->remote_api()->Resume(request, [](const Err& err, debug_ipc::ResumeReply) {});
+  if (resume) {
+    // The agent suspended the process until pending breakpoints could be installed.
+    debug_ipc::ResumeRequest request;
+    request.how = debug_ipc::ResumeRequest::How::kResolveAndContinue;
+    request.ids.push_back({.process = koid_});
+    session()->remote_api()->Resume(request, [](const Err& err, debug_ipc::ResumeReply) {});
+  }
 
   // We get the list of threads for the process we are attaching.
   SyncThreads({});

@@ -23,6 +23,9 @@
 #include "src/developer/debug/shared/result.h"
 
 namespace debug_agent {
+
+class ProcessHandle;
+
 namespace linux {
 
 // Wrapper around pidfd_open.
@@ -105,23 +108,21 @@ std::vector<std::string> GetCommandLine(int pid);
 // set an empty argv[0] and on failure.
 std::string GetArgv0(int pid);
 
-// Returns the load address of the ld.so for the given process ID. Returns 0 on failure.
-uint64_t GetLdSoLoadAddress(int pid);
-
-// Returns the load address and path for the ld.so associated with the given process ID. Returns
-// nullopt on failure.
-struct LdSoInfo {
-  uint64_t load_address = 0;
-  std::string path;
+struct LoaderRendezvous {
+  uint64_t debug_address = 0;
+  uint64_t breakpoint = 0;
+  // Pointer-sized field the interpreter will write while publishing the rendezvous.
+  uint64_t watch_address = 0;
+  // Executable entry point where the agent can retry a pending rendezvous.
+  uint64_t entry = 0;
 };
-std::optional<LdSoInfo> GetLdSoInfo(int pid);
 
-// Returns the ld.so debug address in memory for the given process. Returns 0 if not found.
-uint64_t GetLdSoDebugAddress(int pid);
+LoaderRendezvous GetLoaderRendezvous(const ProcessHandle& process,
+                                     const std::map<uint64_t, uint64_t>& auxv,
+                                     const std::vector<debug_ipc::AddressRegion>& maps);
 
-// Returns the address at which to set a breakpoint to observe load events for the given process.
-// Returns 0 if not found.
-uint64_t GetLdSoBreakpointAddress(int pid);
+// Automatic notifications must wait for a stable link map before replacing cached modules.
+bool LoaderIsChanging(const ProcessHandle& process, uint64_t debug_address);
 
 // Reads the contents of /proc/<pid>/auxv and returns the key/value store. The keys are AT_*
 // constants from <linux/auxvec.h>. Returns the empty map on failure.
@@ -140,13 +141,6 @@ std::vector<int> GetDirectoryPids(const std::filesystem::path& path = "/proc");
 // Returns the string for the given signal name. If include_number is set, this also includes the
 // numeric signal number.
 std::string SignalToString(int signal, bool include_number);
-
-// Given a local path to the dynamic loader on disk, returns the address (relative to the beginning
-// of the module in memory) of the debug address or load breakpoint address.
-//
-// The Fuchsia loader does not expose these symbols which is why they're in a Linux-specific file.
-uint64_t GetLdSoDebugRelativeAddress(const std::string& ld_so_path);
-uint64_t GetLdSoBreakpointRelativeAddress(const std::string& ld_so_path);
 
 }  // namespace linux
 }  // namespace debug_agent

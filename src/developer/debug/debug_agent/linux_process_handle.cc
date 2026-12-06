@@ -140,7 +140,7 @@ debug::Status LinuxProcessHandle::Attach(ProcessHandleObserver* observer, Attach
   if (!config.claim_exception_channel)
     return debug::Status(
         "Linux requires a full ptrace attach; observation-only attach is unsupported.");
-  std::vector<std::unique_ptr<LinuxSuspendHandle>> stops;
+  std::vector<std::unique_ptr<SuspendHandle>> stops;
   // Freeze every attached task before enumerating again. Attached parents cannot
   // create another thread, and a new kernel child remains in its initial stop.
   for (;;) {
@@ -181,6 +181,8 @@ debug::Status LinuxProcessHandle::Attach(ProcessHandleObserver* observer, Attach
     if (!added)
       break;
   }
+  if (config.initial_stops)
+    *config.initial_stops = std::move(stops);
   observer_ = observer;
   return debug::Status();
 }
@@ -212,7 +214,8 @@ debug::Status LinuxProcessHandle::Detach() {
 }
 
 uint64_t LinuxProcessHandle::GetLoaderBreakpointAddress() {
-  return linux::GetLdSoBreakpointAddress(task_->pid());
+  return linux::GetLoaderRendezvous(*this, linux::ReadAuxv(task_->pid()), GetAddressSpace(0))
+      .breakpoint;
 }
 
 std::vector<debug_ipc::AddressRegion> LinuxProcessHandle::GetAddressSpace(uint64_t address) const {
@@ -273,8 +276,9 @@ debug::Result<ProcessModules, debug::Status> LinuxProcessHandle::GetModules() co
   auto regions = ReadAddressSpace(0);
   if (regions.has_error())
     return regions.err();
-  return GetElfModulesForProcess(*this, linux::GetLdSoDebugAddress(task_->pid()), regions.value(),
-                                 linux::ReadAuxv(task_->pid())[AT_PHDR]);
+  auto auxv = linux::ReadAuxv(task_->pid());
+  auto loader = linux::GetLoaderRendezvous(*this, auxv, regions.value());
+  return GetElfModulesForProcess(*this, loader.debug_address, regions.value(), auxv[AT_PHDR]);
 }
 
 fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> LinuxProcessHandle::GetHandles()

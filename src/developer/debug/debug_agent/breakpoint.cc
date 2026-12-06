@@ -214,6 +214,12 @@ debug::Status Breakpoint::SetWatchpointLocations(const debug_ipc::BreakpointSett
   return result;
 }
 
+void Breakpoint::ForgetProcessLocations(zx_koid_t process) {
+  auto in_process = [process](const auto& location) { return location.first == process; };
+  std::erase_if(locations_, in_process);
+  std::erase_if(watchpoint_locations_, in_process);
+}
+
 bool Breakpoint::AppliesToThread(zx_koid_t pid, zx_koid_t tid) const {
   for (auto& location : settings_.locations) {
     if (location.id.process == pid) {

@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "src/developer/debug/debug_agent/module_list.h"
@@ -28,6 +29,16 @@ class ProcessHandle;
 // should return true to keep iterating, false to stop now.
 debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_addr,
                              std::function<bool(uint64_t base_addr, uint64_t lmap)> cb);
+
+// Reads DT_DEBUG from the main executable in target memory. A zero value means
+// the slot exists but the interpreter has not yet published its rendezvous.
+struct ElfDebugEntry {
+  uint64_t address;  // Address of d_un.d_ptr in the target.
+  uint64_t value;
+};
+std::optional<ElfDebugEntry> ReadElfDebugEntry(const ProcessHandle& process, uint64_t phdr,
+                                               uint64_t phnum,
+                                               const std::vector<debug_ipc::AddressRegion>& maps);
 
 // main_phdr is the address of the main executable's program headers, when known.
 // Returns an error when unreadable module data prevents enumeration.

@@ -1,0 +1,20 @@
+[zxdb] set console-mode = shell
+[zxdb] status
+Connected to
+[zxdb] break StepFirst
+Created Breakpoint
+[zxdb] run @CMAKE_CURRENT_BINARY_DIR@/linux_lifecycle_inferior loader-hook @CMAKE_CURRENT_BINARY_DIR@/libpeer_exit_library.so
+on bp 1
+[zxdb] break *loader_hook_address
+Created Breakpoint 2
+[zxdb] continue
+on bp 2
+[zxdb] continue
+on bp 2
+[zxdb] print $reg(rip) == loader_hook_address
+true
+[zxdb] bp 2 rm
+Removed
+[zxdb] continue
+exited with code 7.
+[zxdb] quit
