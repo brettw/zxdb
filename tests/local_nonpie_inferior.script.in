@@ -1,0 +1,14 @@
+[zxdb] set console-mode = shell
+[zxdb] break UnwindLeaf
+Created Breakpoint
+[zxdb] run @CMAKE_CURRENT_BINARY_DIR@/nonpie_inferior
+on bp 1
+[zxdb] backtrace
+1 UnwindCaller
+2 main
+[zxdb] backtrace --force-remote-unwind --unwinder cfi
+1 UnwindCaller
+2 main
+[zxdb] continue
+Process 1 exited with code 7.
+[zxdb] quit

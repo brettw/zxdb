@@ -306,31 +306,15 @@ bool DebugRegisters::RemoveWatchpoint(const debug::AddressRange& range, uint32_t
 }
 
 std::optional<WatchpointInfo> DebugRegisters::DecodeHitWatchpoint() const {
-  uint64_t addr = 0;
-  uint64_t length = 0;
-  int slot = 0;
-  if (X86_FLAG_VALUE(regs_.dr6, DR6B0)) {
-    addr = regs_.dr[0];
-    length = GetWatchpointLength(regs_.dr7, 0);
-    slot = 0;
-  } else if (X86_FLAG_VALUE(regs_.dr6, DR6B1)) {
-    addr = regs_.dr[1];
-    length = GetWatchpointLength(regs_.dr7, 1);
-    slot = 1;
-  } else if (X86_FLAG_VALUE(regs_.dr6, DR6B2)) {
-    addr = regs_.dr[2];
-    length = GetWatchpointLength(regs_.dr7, 2);
-    slot = 2;
-  } else if (X86_FLAG_VALUE(regs_.dr6, DR6B3)) {
-    addr = regs_.dr[3];
-    length = GetWatchpointLength(regs_.dr7, 3);
-    slot = 3;
-  } else {
-    FX_NOTREACHED() << "x86: No known hw exception set in DR6\n" << ToString();
-    return std::nullopt;
+  for (int slot = 0; slot < 4; ++slot) {
+    const bool hit = (regs_.dr6 >> slot) & 1;
+    const bool enabled = (regs_.dr7 >> (slot * 2)) & 0b11;
+    if (hit && enabled && IsWatchpoint(regs_.dr7, slot)) {
+      uint64_t address = regs_.dr[slot];
+      return WatchpointInfo({address, address + GetWatchpointLength(regs_.dr7, slot)}, slot);
+    }
   }
-
-  return WatchpointInfo({addr, addr + length}, slot);
+  return std::nullopt;
 }
 
 void DebugRegisters::SetForHitWatchpoint(int slot) {

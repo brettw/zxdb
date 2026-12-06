@@ -5,6 +5,7 @@
 #ifndef SRC_DEVELOPER_DEBUG_DEBUG_AGENT_MODULE_LIST_H_
 #define SRC_DEVELOPER_DEBUG_DEBUG_AGENT_MODULE_LIST_H_
 
+#include <map>
 #include <vector>
 
 #include "src/developer/debug/ipc/records.h"
@@ -12,6 +13,12 @@
 namespace debug_agent {
 
 class ProcessHandle;
+
+struct ProcessModules {
+  std::vector<debug_ipc::Module> modules;
+  // Indexed by load bias. Only needed when the ELF header is mapped at a different address.
+  std::map<uint64_t, uint64_t> elf_headers;
+};
 
 // Maintains a sorted list of modules loaded in a process.
 class ModuleList {
@@ -22,10 +29,12 @@ class ModuleList {
   bool Update(const ProcessHandle& process);
 
   // This vector will always be sorted by load address.
-  const ModuleVector& modules() const { return modules_; }
+  const ModuleVector& modules() const { return snapshot_.modules; }
+
+  uint64_t GetElfHeaderAddress(uint64_t load_bias) const;
 
  private:
-  ModuleVector modules_;
+  ProcessModules snapshot_;
 };
 
 }  // namespace debug_agent

@@ -50,7 +50,7 @@ TEST(ElfUtils, GetElfModulesForProcess) {
 
   auto modules = GetElfModulesForProcess(self, dl_debug_addr, self.GetAddressSpace(0));
   ASSERT_TRUE(modules.ok()) << modules.err().message();
-  ValidateModules(modules.value());
+  ValidateModules(modules.value().modules);
 }
 
 TEST(ElfUtils, GetElfModulesForProcessNoDebugAddr) {
@@ -60,7 +60,7 @@ TEST(ElfUtils, GetElfModulesForProcessNoDebugAddr) {
 
   auto modules = GetElfModulesForProcess(self, 0, self.GetAddressSpace(0));
   ASSERT_TRUE(modules.ok()) << modules.err().message();
-  ValidateModules(modules.value());
+  ValidateModules(modules.value().modules);
 }
 
 #endif
@@ -69,11 +69,9 @@ TEST(ModuleList, FailedRefreshPreservesLastModules) {
   class ModuleProcessHandle : public MockProcessHandle {
    public:
     ModuleProcessHandle() : MockProcessHandle(0x40000000) {}
-    debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetModules() const override {
-      return result;
-    }
-    debug::Result<std::vector<debug_ipc::Module>, debug::Status> result =
-        std::vector<debug_ipc::Module>{{.name = "main", .base = 0x1000}};
+    debug::Result<ProcessModules, debug::Status> GetModules() const override { return result; }
+    debug::Result<ProcessModules, debug::Status> result =
+        ProcessModules{.modules = {{.name = "main", .base = 0x1000}}};
   };
   MockDebugAgentHarness harness;
   auto handle = std::make_unique<ModuleProcessHandle>();
@@ -86,7 +84,7 @@ TEST(ModuleList, FailedRefreshPreservesLastModules) {
   process.OnModules(&reply);
   ASSERT_EQ(1u, reply.modules.size());
   EXPECT_EQ("main", reply.modules[0].name);
-  target->result = std::vector<debug_ipc::Module>();
+  target->result = ProcessModules{};
   EXPECT_TRUE(process.HandleLoaderBreakpoint(MockProcessHandle::kLoaderBreakpointAddress));
   auto notifications = harness.stream_backend()->modules();
   ASSERT_EQ(1u, notifications.size());
@@ -99,7 +97,7 @@ TEST(ModuleList, UnreadableElfHeadersPreserveSnapshot) {
   class MappedProcess : public MockProcessHandle {
    public:
     MappedProcess() : MockProcessHandle(0x40000000) {}
-    debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetModules() const override {
+    debug::Result<ProcessModules, debug::Status> GetModules() const override {
       return GetElfModulesForProcess(*this, loader, maps);
     }
     uint64_t loader = 0x8000;  // Unreadable. Enumeration falls back to the mappings.
@@ -170,8 +168,8 @@ TEST(ElfUtils, IncompleteLoaderNamesDoNotPublishPartialList) {
   std::vector<debug_ipc::AddressRegion> maps{{.base = 0x6000, .size = 0x1000, .read = true}};
   auto modules = GetElfModulesForProcess(process, 0x1000, maps);
   ASSERT_TRUE(modules.ok()) << modules.err().message();
-  ASSERT_EQ(2u, modules.value().size());
-  EXPECT_EQ("b", modules.value()[1].name);
+  ASSERT_EQ(2u, modules.value().modules.size());
+  EXPECT_EQ("b", modules.value().modules[1].name);
 }
 
 TEST(ElfUtils, MergeMmapedModules) {
@@ -183,7 +181,8 @@ TEST(ElfUtils, MergeMmapedModules) {
   constexpr uint64_t kBase2 = 0x2000000;
   constexpr uint64_t kBase3 = 0x3000000;
 
-  std::vector<debug_ipc::Module> modules;
+  ProcessModules snapshot;
+  auto& modules = snapshot.modules;
   modules.push_back(debug_ipc::Module{.name = kBinaryName, .base = kBase1, .build_id = "1234"});
   modules.push_back(debug_ipc::Module{.name = kLibCName, .base = kBase2, .build_id = "2345"});
 
@@ -227,7 +226,7 @@ TEST(ElfUtils, MergeMmapedModules) {
     }
   };
 
-  internal::MergeMmapedModules(modules, maps, get_elf_info);
+  internal::MergeMmapedModules(snapshot, maps, get_elf_info);
 
   ASSERT_EQ(3u, modules.size());
   EXPECT_EQ(modules[0].name, kBinaryName);
@@ -239,22 +238,28 @@ TEST(ElfUtils, MergeMmapedModules) {
 }
 
 TEST(ElfUtils, DifferentLoadBiases) {
-  std::vector<debug_ipc::Module> modules;
+  ProcessModules snapshot;
+  auto& modules = snapshot.modules;
   std::vector<debug_ipc::AddressRegion> maps = {
-      {.base = 0x400000, .size = 0x2000, .read = true},
+      {.base = 0x3ff000, .size = 0x1000, .read = true, .write = true},
+      {.base = 0x400000, .size = 0x2000, .read = true, .write = true},
       {.base = 0x800000, .size = 0x1000, .read = true},
       {.base = 0x801000, .size = 0x1000, .read = true},
   };
   std::vector<uint64_t> probes;
-  internal::MergeMmapedModules(modules, maps, [&](uint64_t base) {
-    probes.push_back(base);
-    uint64_t vaddr = base == 0x400000 ? 0x400000 : 0;
-    return std::optional<internal::ElfSegInfo>(
-        {.segment_headers = {{.p_type = PT_LOAD, .p_vaddr = vaddr, .p_memsz = 0x2000}}});
-  });
+  internal::MergeMmapedModules(
+      snapshot, maps,
+      [&](uint64_t base) {
+        probes.push_back(base);
+        uint64_t vaddr = base == 0x400000 ? 0x400000 : 0;
+        return std::optional<internal::ElfSegInfo>(
+            {.segment_headers = {{.p_type = PT_LOAD, .p_vaddr = vaddr, .p_memsz = 0x2000}}});
+      },
+      0x400000 + sizeof(Elf64_Ehdr));
   EXPECT_EQ((std::vector<uint64_t>{0x400000, 0x800000}), probes);
   ASSERT_EQ(2u, modules.size());
   EXPECT_EQ(0u, modules[0].base);
+  EXPECT_EQ(0x400000u, snapshot.elf_headers.at(0));
   EXPECT_EQ(0x800000u, modules[1].base);
 }
 
@@ -272,7 +277,8 @@ TEST(ElfUtils, MergeMmapedModulesWithHole) {
   // the previous base + size of the first segment.
   constexpr uint64_t kBase4 = 0x3004000;
 
-  std::vector<debug_ipc::Module> modules;
+  ProcessModules snapshot;
+  auto& modules = snapshot.modules;
   modules.push_back(debug_ipc::Module{.name = kBinaryName, .base = kBase1, .build_id = "1234"});
   modules.push_back(debug_ipc::Module{.name = kLibCName, .base = kBase2, .build_id = "2345"});
   modules.push_back(debug_ipc::Module{.name = kLibFooName, .base = kBase3, .build_id = "3456"});
@@ -338,7 +344,7 @@ TEST(ElfUtils, MergeMmapedModulesWithHole) {
     }
   };
 
-  internal::MergeMmapedModules(modules, maps, get_elf_info);
+  internal::MergeMmapedModules(snapshot, maps, get_elf_info);
 
   ASSERT_EQ(4u, modules.size());
   EXPECT_EQ(modules[0].name, kBinaryName);

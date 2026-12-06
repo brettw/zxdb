@@ -202,8 +202,7 @@ std::optional<debug_ipc::AddressRegion> ZirconProcessHandle::GetSharedAddressSpa
   return std::nullopt;
 }
 
-debug::Result<std::vector<debug_ipc::Module>, debug::Status> ZirconProcessHandle::GetModules()
-    const {
+debug::Result<ProcessModules, debug::Status> ZirconProcessHandle::GetModules() const {
   uintptr_t dl_debug_addr;
   zx_status_t status =
       process_.get_property(ZX_PROP_PROCESS_DEBUG_ADDR, &dl_debug_addr, sizeof(dl_debug_addr));

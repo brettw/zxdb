@@ -259,8 +259,7 @@ std::optional<debug_ipc::AddressRegion> LinuxProcessHandle::GetSharedAddressSpac
   return std::nullopt;
 }
 
-debug::Result<std::vector<debug_ipc::Module>, debug::Status> LinuxProcessHandle::GetModules()
-    const {
+debug::Result<ProcessModules, debug::Status> LinuxProcessHandle::GetModules() const {
   std::vector<std::unique_ptr<LinuxSuspendHandle>> stops;
   for (auto& [pid, task] : tasks_) {
     if (!task->is_attached())
@@ -274,7 +273,8 @@ debug::Result<std::vector<debug_ipc::Module>, debug::Status> LinuxProcessHandle:
   auto regions = ReadAddressSpace(0);
   if (regions.has_error())
     return regions.err();
-  return GetElfModulesForProcess(*this, linux::GetLdSoDebugAddress(task_->pid()), regions.value());
+  return GetElfModulesForProcess(*this, linux::GetLdSoDebugAddress(task_->pid()), regions.value(),
+                                 linux::ReadAuxv(task_->pid())[AT_PHDR]);
 }
 
 fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> LinuxProcessHandle::GetHandles()

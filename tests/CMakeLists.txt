@@ -118,3 +118,26 @@ foreach(SHUTDOWN_MODE IN ITEMS quit detach frontend-crash)
   set_tests_properties(local_shutdown_${SHUTDOWN_MODE} PROPERTIES
     ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1 TIMEOUT 20 LABELS integration)
 endforeach()
+
+add_executable(static_inferior static_inferior.c)
+target_compile_options(static_inferior PRIVATE -g -fno-pie -fno-stack-protector)
+set(static_inferior_layout "${CMAKE_CURRENT_SOURCE_DIR}/static_inferior.ld")
+target_link_options(static_inferior PRIVATE -nostdlib -static -no-pie -Wl,--build-id
+                    "-Wl,-T,${static_inferior_layout}")
+set_property(TARGET static_inferior APPEND PROPERTY LINK_DEPENDS "${static_inferior_layout}")
+
+add_executable(nonpie_inferior nonpie_inferior.c)
+target_compile_options(nonpie_inferior PRIVATE -g -O1 -fomit-frame-pointer -fno-pie
+                       -fasynchronous-unwind-tables -fno-optimize-sibling-calls)
+target_link_options(nonpie_inferior PRIVATE -no-pie -Wl,--build-id -Wl,--eh-frame-hdr)
+
+foreach(inferior IN ITEMS static_inferior nonpie_inferior)
+  configure_file(local_${inferior}.script.in local_${inferior}.script @ONLY)
+  add_test(NAME local_${inferior}
+    COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0
+      --symbol-cache=${CMAKE_CURRENT_BINARY_DIR}/symbol-cache
+      --symbol-path=$<TARGET_FILE:${inferior}>
+      --script-file=${CMAKE_CURRENT_BINARY_DIR}/local_${inferior}.script)
+  set_tests_properties(local_${inferior} PROPERTIES
+    ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1 TIMEOUT 15 LABELS integration)
+endforeach()

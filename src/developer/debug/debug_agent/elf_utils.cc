@@ -109,10 +109,11 @@ debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_add
   return debug::Status();
 }
 
-debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetElfModulesForProcess(
+debug::Result<ProcessModules, debug::Status> GetElfModulesForProcess(
     const ProcessHandle& process, uint64_t dl_debug_addr,
-    const std::vector<debug_ipc::AddressRegion>& address_regions) {
-  std::vector<debug_ipc::Module> modules;
+    const std::vector<debug_ipc::AddressRegion>& address_regions, uint64_t main_phdr) {
+  ProcessModules snapshot;
+  auto& modules = snapshot.modules;
 
   // Method 1: Use the dl_debug_addr, which should be the address of a |r_debug| struct.
   debug::Status loader_error;
@@ -166,12 +167,12 @@ debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetElfModulesForPro
   // A complete loader list remains usable when an unrelated mapping cannot be probed.
   // When relying on mappings for discovery, every candidate must be accounted for.
   const bool have_loader_modules = !modules.empty();
-  internal::MergeMmapedModules(modules, address_regions, std::move(get_elf_info));
+  internal::MergeMmapedModules(snapshot, address_regions, std::move(get_elf_info), main_phdr);
   if (!have_loader_modules && mapping_error.has_error())
     return mapping_error;
   if (modules.empty() && loader_error.has_error())
     return loader_error;
-  return modules;
+  return snapshot;
 }
 
 namespace internal {
@@ -198,9 +199,11 @@ namespace internal {
 //
 // To solve this, we use a variable to track the end of the last module, and skip regions that
 // overlap with the last module.
-void MergeMmapedModules(std::vector<debug_ipc::Module>& modules,
+void MergeMmapedModules(ProcessModules& snapshot,
                         const std::vector<debug_ipc::AddressRegion>& mmaps,
-                        std::function<std::optional<ElfSegInfo>(uint64_t)> get_elf_info_for_base) {
+                        std::function<std::optional<ElfSegInfo>(uint64_t)> get_elf_info_for_base,
+                        uint64_t main_phdr) {
+  auto& modules = snapshot.modules;
   std::set<uint64_t> visited_modules;
   uint64_t end_of_last_module = 0;
 
@@ -221,8 +224,11 @@ void MergeMmapedModules(std::vector<debug_ipc::Module>& modules,
       continue;
     }
 
-    // With `-fuse-ld=ld -z noseparate-code`, ELF headers live together with the text section.
-    if (!current_region.read || current_region.write) {
+    // A static executable can map its ELF and program headers in a writable load segment.
+    const bool contains_main_headers =
+        main_phdr && current_region.vmo_offset == 0 && main_phdr >= current_region.base &&
+        main_phdr - current_region.base < current_region.size;
+    if (!current_region.read || (current_region.write && !contains_main_headers)) {
       continue;
     }
 
@@ -289,6 +295,8 @@ void MergeMmapedModules(std::vector<debug_ipc::Module>& modules,
     if (vaddr_start == UINT64_MAX || vaddr_start > current_region.base)
       continue;
     const uint64_t load_bias = current_region.base - vaddr_start;
+    if (load_bias != current_region.base)
+      snapshot.elf_headers.try_emplace(load_bias, current_region.base);
     if (!visited_modules.insert(load_bias).second) {
       // ET_EXEC has a zero load bias, so its ELF header cannot be read at
       // link_map.l_addr. Fill in metadata from the actual mapped ELF header.

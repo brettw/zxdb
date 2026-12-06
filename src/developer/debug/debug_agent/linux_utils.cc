@@ -232,18 +232,6 @@ debug::Status ValidateDebugRegisters(const zx_thread_state_debug_regs_t& regs) {
   return debug::Status();
 }
 
-debug_ipc::ExceptionType DecodeHardwareTrap(const zx_thread_state_debug_regs_t& regs) {
-  for (int slot = 0; slot < 4; slot++) {
-    if ((regs.dr6 >> slot) & 1) {
-      uint64_t access = (regs.dr7 >> (16 + slot * 4)) & 0b11;
-      return access == 0 ? debug_ipc::ExceptionType::kHardwareBreakpoint
-                         : debug_ipc::ExceptionType::kWatchpoint;
-    }
-  }
-  // The kernel reports TRAP_HWBKPT only for a slot hit, so this is unexpected.
-  return debug_ipc::ExceptionType::kHardwareBreakpoint;
-}
-
 debug::Status WriteDebugRegisters(int pid, const zx_thread_state_debug_regs_t& current,
                                   const zx_thread_state_debug_regs_t& updated) {
   if (debug::Status status = ValidateDebugRegisters(updated); status.has_error())

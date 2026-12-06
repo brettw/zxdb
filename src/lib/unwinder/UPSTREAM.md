@@ -14,3 +14,7 @@ File-backed memory can supply a named decompressed section. CFI lookup uses that
 section's memory and expanded size for frame entries and instructions. A
 compressed `.eh_frame` uses a bounded linear search at its linked address so
 PC-relative fields resolve correctly. ELF class probing handles short reads.
+
+Process-backed modules can specify the mapped ELF header address separately from
+the load bias used for linked virtual addresses. This supports fixed-address
+executables during live unwinding.

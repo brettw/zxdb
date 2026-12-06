@@ -608,6 +608,12 @@ void DebuggedThread::UpdateForHitProcessBreakpoint(
     std::vector<debug_ipc::BreakpointStats>& hit_breakpoints,
     std::vector<debug_ipc::ThreadRecord>& other_affected_threads) {
   current_breakpoint_ = process_breakpoint;
+#if defined(__x86_64__)
+  // x86 data breakpoints trap after the access. Resume at the next instruction
+  // with the watchpoint armed so adjacent accesses can trap independently.
+  if (debug_ipc::IsWatchpointType(exception_type))
+    current_breakpoint_ = nullptr;
+#endif
 
   process_breakpoint->OnHit(this, exception_type, hit_breakpoints, other_affected_threads);
 

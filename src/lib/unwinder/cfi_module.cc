@@ -161,7 +161,8 @@ fit::result<Error> CfiModule::Load() {
   // ElfModule already handles the ELF header and program headers.
   // We just need them here to find the unwind sections.
   Elf64_Ehdr ehdr;
-  if (auto err = binary_elf_->Read(loaded_elf_module_.load_address(), ehdr); err.has_err()) {
+  if (auto err = binary_elf_->Read(loaded_elf_module_.module().elf_header_address, ehdr);
+      err.has_err()) {
     return fit::error(err);
   }
 

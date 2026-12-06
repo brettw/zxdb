@@ -10,6 +10,7 @@
 #include <functional>
 #include <vector>
 
+#include "src/developer/debug/debug_agent/module_list.h"
 #include "src/developer/debug/shared/result.h"
 #include "src/developer/debug/shared/status.h"
 #include "src/lib/elflib/elflib.h"
@@ -28,10 +29,11 @@ class ProcessHandle;
 debug::Status WalkElfModules(const ProcessHandle& process, uint64_t dl_debug_addr,
                              std::function<bool(uint64_t base_addr, uint64_t lmap)> cb);
 
+// main_phdr is the address of the main executable's program headers, when known.
 // Returns an error when unreadable module data prevents enumeration.
-debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetElfModulesForProcess(
+debug::Result<ProcessModules, debug::Status> GetElfModulesForProcess(
     const ProcessHandle& process, uint64_t dl_debug_addr,
-    const std::vector<debug_ipc::AddressRegion>& address_regions);
+    const std::vector<debug_ipc::AddressRegion>& address_regions, uint64_t main_phdr = 0);
 
 namespace internal {
 
@@ -40,9 +42,10 @@ struct ElfSegInfo {
   std::optional<std::string> so_name;
   std::string build_id;
 };
-void MergeMmapedModules(std::vector<debug_ipc::Module>& modules,
+void MergeMmapedModules(ProcessModules& snapshot,
                         const std::vector<debug_ipc::AddressRegion>& mmaps,
-                        std::function<std::optional<ElfSegInfo>(uint64_t)> get_elf_info_for_base);
+                        std::function<std::optional<ElfSegInfo>(uint64_t)> get_elf_info_for_base,
+                        uint64_t main_phdr = 0);
 
 }  // namespace internal
 

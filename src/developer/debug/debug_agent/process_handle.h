@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 
+#include "src/developer/debug/debug_agent/module_list.h"
 #include "src/developer/debug/ipc/records.h"
 #include "src/developer/debug/shared/result.h"
 #include "src/developer/debug/shared/status.h"
@@ -155,7 +156,7 @@ class ProcessHandle {
   // error.
   //
   // Prefer this version to calling the elf_utils variant because this one allows mocking.
-  virtual debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetModules() const = 0;
+  virtual debug::Result<ProcessModules, debug::Status> GetModules() const = 0;
 
   // Returns the handles opened by the process.
   virtual fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> GetHandles() const = 0;

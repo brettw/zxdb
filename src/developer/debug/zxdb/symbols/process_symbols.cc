@@ -74,12 +74,16 @@ void ProcessSymbols::SetModules(const std::vector<debug_ipc::Module>& modules,
     if (found_index == new_module_address_to_index.end() ||
         !RefersToSameModule(modules[found_index->second], iter->second)) {
       deleted_modules.push_back(iter);
-    } else if (found_index != new_module_address_to_index.end() &&
-               !iter->second.symbols->module_symbols()) {
+    } else if (!iter->second.symbols->module_symbols()) {
       // This is an existing module with no symbols: try to reload it in case the user has updated
       // the symbol path. Mark it as both deleted and added to force the refresh.
       deleted_modules.push_back(iter);
       new_module_indices.push_back(found_index->second);
+    } else {
+      // The first snapshot at exec can precede the loader's link_map.
+      const auto& module = modules[found_index->second];
+      iter->second.symbols->set_debug_address(module.debug_address);
+      iter->second.name = module.name;
     }
   }
 

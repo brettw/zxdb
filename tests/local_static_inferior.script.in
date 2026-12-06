@@ -1,0 +1,8 @@
+[zxdb] set console-mode = shell
+[zxdb] break _start
+Created Breakpoint
+[zxdb] run @CMAKE_CURRENT_BINARY_DIR@/static_inferior
+on bp 1
+[zxdb] continue
+Process 1 exited with code 7.
+[zxdb] quit

@@ -8,6 +8,7 @@
 #include <sys/ptrace.h>
 #include <zircon/errors.h>
 
+#include "src/developer/debug/debug_agent/debug_registers.h"
 #include "src/developer/debug/debug_agent/linux_arch.h"
 #include "src/developer/debug/debug_agent/linux_task.h"
 #include "src/developer/debug/debug_agent/linux_thread_handle.h"
@@ -24,10 +25,10 @@ LinuxExceptionHandle::LinuxExceptionHandle(fxl::RefPtr<LinuxTask> task, const si
   if (info.si_signo == SIGTRAP && (info.si_code == TRAP_BRKPT || info.si_code == TRAP_TRACE) &&
       !task_->single_step())
     type_ = debug_ipc::ExceptionType::kGeneral;
-  // A hardware trap can be an execution breakpoint or a watchpoint.
-  if (info.si_signo == SIGTRAP && info.si_code == TRAP_HWBKPT) {
-    if (std::optional<zx_thread_state_debug_regs_t> regs = task_->ReadDebugRegisters())
-      type_ = linux::DecodeHardwareTrap(*regs);
+  // A single-stepped data access can set both BS and a watchpoint slot in DR6.
+  if (info.si_signo == SIGTRAP && (info.si_code == TRAP_TRACE || info.si_code == TRAP_HWBKPT)) {
+    if (auto regs = task_->ReadDebugRegisters(); regs && DebugRegisters(*regs).DecodeHitWatchpoint())
+      type_ = debug_ipc::ExceptionType::kWatchpoint;
   }
   if (info.si_signo == SIGTRAP && info.si_code == TRAP_BRKPT) {
     if (auto regs = linux::ReadGeneralRegisters(task_->pid()); regs && regs->rip) {

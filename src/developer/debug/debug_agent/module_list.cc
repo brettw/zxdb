@@ -28,14 +28,18 @@ bool ModuleList::Update(const ProcessHandle& process) {
                << result.err().message();
     return false;
   }
-  ModuleVector new_ones = result.take_value();
-  std::sort(new_ones.begin(), new_ones.end(), [](auto& a, auto& b) { return a.base < b.base; });
+  auto next = result.take_value();
+  std::sort(next.modules.begin(), next.modules.end(),
+            [](auto& a, auto& b) { return a.base < b.base; });
 
-  if (modules_ == new_ones)
-    return false;  // No change.
+  bool changed = snapshot_.modules != next.modules;
+  snapshot_ = std::move(next);
+  return changed;
+}
 
-  modules_ = std::move(new_ones);
-  return true;
+uint64_t ModuleList::GetElfHeaderAddress(uint64_t load_bias) const {
+  auto found = snapshot_.elf_headers.find(load_bias);
+  return found == snapshot_.elf_headers.end() ? load_bias : found->second;
 }
 
 }  // namespace debug_agent

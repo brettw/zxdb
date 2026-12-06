@@ -43,11 +43,6 @@ std::optional<zx_thread_state_debug_regs_t> ReadDebugRegisters(int pid);
 // address must be aligned to the length. The error names the first invalid slot.
 debug::Status ValidateDebugRegisters(const zx_thread_state_debug_regs_t& regs);
 
-// Returns the type of a hardware trap (TRAP_HWBKPT) from the debug registers after the trap. DR6
-// gives the slot that triggered, and its DR7 access type tells a watchpoint from an execution
-// breakpoint.
-debug_ipc::ExceptionType DecodeHardwareTrap(const zx_thread_state_debug_regs_t& regs);
-
 // Changes the debug registers of a stopped, traced task from |current| to |updated|. The kernel
 // checks an address against the DR7 settings of its slot, so the function writes the registers in
 // an order that the kernel accepts. On failure, it restores |current| and returns the error.

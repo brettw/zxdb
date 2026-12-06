@@ -395,7 +395,8 @@ Using `zxdb/symbols` produces these disk, cache, and IPC side effects:
   Remote connections start with the build ID index.
 - `ProcessSymbols::SetModules()` and `RetryLoadBuildID()` load and unload module
   symbols, update `TargetSymbols`, and invoke `ProcessSymbols::Notifications`
-  callbacks.
+  callbacks. A later module snapshot can update a loaded module's name and
+  link-map address in place when its base and build ID match.
 - `DwarfExprEval::Eval()` and `SymbolDataProvider` methods issue asynchronous
   register and memory reads and writes against the target process.
 

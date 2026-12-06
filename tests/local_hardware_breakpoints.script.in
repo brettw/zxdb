@@ -11,16 +11,24 @@ Created Breakpoint 2
 Created Breakpoint 3
 [zxdb] continue
 on bp 2
-[zxdb] print watched
-1
+[zxdb] print watched == 1
+true
+[zxdb] stepi 2
+on bp 2
+[zxdb] print watched == 2
+true
+[zxdb] continue
+on bp 2
+[zxdb] print watched == 3
+true
 [zxdb] continue
 on bp 3
 [zxdb] continue
 on bp 3
 [zxdb] continue
 thread 2 on bp 2
-[zxdb] print watched
-2
+[zxdb] print watched == 4
+true
 [zxdb] print -x dr7
 0x900005
 [zxdb] continue

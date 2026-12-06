@@ -26,8 +26,10 @@ struct Module {
     kUnknown,
   };
 
-  // The load address.
+  // The load bias added to linked virtual addresses.
   uint64_t load_address;
+  // Address of the ELF header in binary_memory.
+  uint64_t elf_header_address;
 
   // Binary data accessor from either a live process or a local ELF file. Cannot be null.
   Memory* binary_memory;
@@ -39,21 +41,23 @@ struct Module {
 
   AddressSize size;
 
-  Module(uint64_t addr, Memory* binary, AddressMode mod)
-      : load_address(addr),
-        binary_memory(binary),
-        debug_info_memory(nullptr),
-        mode(mod),
-        size(ProbeElfModuleClass()) {}
+  Module(uint64_t addr, Memory* binary, AddressMode mod) : Module(addr, binary, nullptr, mod) {}
 
   Module(uint64_t addr, Memory* binary, Memory* debug_info, AddressMode mod)
+      : Module(addr, binary, debug_info, mod, addr) {}
+
+  Module(uint64_t load_bias, uint64_t header_address, Memory* process_memory)
+      : Module(load_bias, process_memory, nullptr, AddressMode::kProcess, header_address) {}
+
+ private:
+  Module(uint64_t addr, Memory* binary, Memory* debug_info, AddressMode mod, uint64_t header)
       : load_address(addr),
+        elf_header_address(header),
         binary_memory(binary),
         debug_info_memory(debug_info),
         mode(mod),
         size(ProbeElfModuleClass()) {}
 
- private:
   // The ELF Identifier Class field tells us if this binary is 32 or 64 bit.
   AddressSize ProbeElfModuleClass() const;
 };

@@ -45,6 +45,7 @@ class LoadedModuleSymbols {
 
   // Address of the link map for the module.
   uint64_t debug_address() const { return debug_address_; }
+  void set_debug_address(uint64_t address) { debug_address_ = address; }
 
   // Build ID for the module.
   const std::string& build_id() const { return build_id_; }

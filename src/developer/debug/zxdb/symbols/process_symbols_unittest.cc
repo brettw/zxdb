@@ -154,6 +154,18 @@ TEST(ProcessSymbols, SetModules) {
   EXPECT_EQ(test_file_name, loaded_symbols->module_symbols()->GetStatus().symbol_file);
   EXPECT_EQ(0, notifications.err_count());
 
+  // A loader notification completes the metadata from the initial exec stop.
+  notifications.Clear();
+  EXPECT_EQ(0u, loaded_symbols->debug_address());
+  ipc[0].debug_address = 0x8000;
+  ipc[0].name = "/lib/module1.so";
+  process.SetModules(ipc, false);
+  ASSERT_EQ(loaded_symbols, process.GetModuleForAddress(base1));
+  EXPECT_EQ(0x8000u, loaded_symbols->debug_address());
+  EXPECT_EQ(ipc[0].name, process.GetModuleName(base1));
+  EXPECT_TRUE(notifications.loaded().empty());
+  EXPECT_TRUE(notifications.unloaded().empty());
+
   // Replace with a different one at the same address.
   notifications.Clear();
   ipc[0].build_id = fake_build_id_2;

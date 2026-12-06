@@ -12,7 +12,7 @@ namespace unwinder {
 
 ElfModuleCache::ElfModuleCache(std::span<const Module> modules) {
   for (const auto& module : modules) {
-    module_map_.emplace(module.load_address, std::make_unique<LoadedElfModule>(module));
+    module_map_.emplace(module.elf_header_address, std::make_unique<LoadedElfModule>(module));
   }
 }
 

@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "src/developer/debug/debug_agent/debug_registers.h"
 #include "src/developer/debug/debug_agent/linux_arch.h"
 #include "src/developer/debug/debug_agent/linux_process_handle.h"
 #include "src/developer/debug/debug_agent/linux_task.h"
@@ -111,24 +112,23 @@ TEST(LinuxUtils, ValidateDebugRegisters) {
   EXPECT_TRUE(ValidateDebugRegisters(regs).ok());
 }
 
-TEST(LinuxUtils, DecodeHardwareTrap) {
-  // Slot 1 is a write watchpoint, and slot 2 is an execution breakpoint.
-  zx_thread_state_debug_regs_t regs{};
-  regs.dr7 = 0x4 | 0x10 | (0b01 << 20) | (0b10 << 22);
+TEST(LinuxUtils, DecodeHitWatchpoint) {
+  DebugRegisters regs;
+  auto& native = regs.GetNativeRegisters();
+  native.dr[2] = 0x2000;
+  // Slot 0 is disabled, slot 1 is an execution breakpoint and slot 2 watches eight bytes.
+  native.dr7 = 0x4 | 0x20 | (0b11 << 16) | (0b01 << 24) | (0b10 << 26);
+  native.dr6 = 0x4003;
+  EXPECT_FALSE(regs.DecodeHitWatchpoint());
 
-  regs.dr6 = 0xffff0ff0 | 0b0010;
-  EXPECT_EQ(debug_ipc::ExceptionType::kWatchpoint, DecodeHardwareTrap(regs));
-  regs.dr6 = 0xffff0ff0 | 0b0100;
-  EXPECT_EQ(debug_ipc::ExceptionType::kHardwareBreakpoint, DecodeHardwareTrap(regs));
+  native.dr6 |= 0x4;
+  auto hit = regs.DecodeHitWatchpoint();
+  ASSERT_TRUE(hit);
+  EXPECT_EQ(2, hit->slot);
+  EXPECT_EQ(debug::AddressRange(0x2000, 0x2008), hit->range);
 
-  // A read-write watchpoint is also a watchpoint.
-  regs.dr7 = 0x1 | (0b11 << 16);
-  regs.dr6 = 0xffff0ff0 | 0b0001;
-  EXPECT_EQ(debug_ipc::ExceptionType::kWatchpoint, DecodeHardwareTrap(regs));
-
-  // Without a slot in DR6, the trap stays a hardware breakpoint.
-  regs.dr6 = 0xffff0ff0;
-  EXPECT_EQ(debug_ipc::ExceptionType::kHardwareBreakpoint, DecodeHardwareTrap(regs));
+  native.dr7 |= (0b10 << 24);  // Read/write watchpoint.
+  EXPECT_EQ(hit, regs.DecodeHitWatchpoint());
 }
 
 TEST(LinuxUtils, ParsePtraceScope) {

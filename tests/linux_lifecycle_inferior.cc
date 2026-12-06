@@ -147,10 +147,11 @@ int main(int argc, char** argv) {
     }).join();
   } else if (!strcmp(argv[1], "hardware")) {
     WatchStart();
-    watched = 1;
+    // Keep the three stores adjacent regardless of compiler or optimization level.
+    asm volatile("movq $1, %0\nmovq $2, %0\nmovq $3, %0" : "=m"(watched));
     HardwareTarget();
     HardwareTarget();
-    std::thread([] { watched = 2; }).join();
+    std::thread([] { watched = 4; }).join();
     execl(argv[0], argv[0], "hardware-exec", nullptr);
     return 6;
   } else if (!strcmp(argv[1], "hardware-exec")) {

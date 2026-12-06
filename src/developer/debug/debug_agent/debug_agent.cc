@@ -1088,6 +1088,17 @@ void DebugAgent::LaunchProcess(const debug_ipc::RunBinaryRequest& request,
   if (reply->status.has_error())
     return;
 
+#if defined(__linux__)
+  // Keep the launch thread at the exec stop until its initial modules have been
+  // reported. A static executable has no later loader breakpoint.
+  auto launch_threads = new_process->process_handle().GetChildThreads();
+  if (launch_threads.empty()) {
+    reply->status = debug::Status("The launch thread exited before startup.");
+    RemoveDebuggedProcess(new_process->koid());
+    return;
+  }
+  auto exec_stop = launch_threads.front()->Suspend();
+#endif
   reply->status = launcher->Start();
   if (reply->status.has_error()) {
     RemoveDebuggedProcess(new_process->koid());
@@ -1098,13 +1109,16 @@ void DebugAgent::LaunchProcess(const debug_ipc::RunBinaryRequest& request,
   reply->process_id = new_process->koid();
   reply->process_name = new_process->process_handle().GetName();
 #if defined(__linux__)
-  debug::MessageLoop::Current()->PostTask(FROM_HERE,
-                                          [weak = GetWeakPtr(), pid = reply->process_id]() {
-                                            if (weak) {
-                                              if (auto process = weak->GetDebuggedProcess(pid))
-                                                process->PopulateCurrentThreads();
-                                            }
-                                          });
+  // The client creates the process from the launch reply before receiving notifications.
+  debug::MessageLoop::Current()->PostTask(
+      FROM_HERE, [weak = GetWeakPtr(), pid = reply->process_id, stop = std::move(exec_stop)] {
+        if (weak) {
+          if (auto process = weak->GetDebuggedProcess(pid)) {
+            process->PopulateCurrentThreads();
+            process->SuspendAndSendModules();
+          }
+        }
+      });
 #endif
 }
 

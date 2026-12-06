@@ -125,6 +125,9 @@ Callers and implementations must preserve these invariants:
   targeting that thread is removed.
 - A Linux `TRAP_HWBKPT` is a watchpoint when the DR7 access type of the slot
   that DR6 reports is a read or write, and an execution breakpoint otherwise.
+  On x86-64, a data watchpoint reports the access after the instruction executes.
+  Resuming keeps the watchpoint armed for the following instruction. A data
+  watchpoint hit during a counted instruction step interrupts the step.
 - On Linux x86-64, signals sent by a user process report a general exception.
   A kernel `SIGBUS` reports unaligned access only for `BUS_ADRALN`.
 - A failed thread stop or mapping query during Linux module enumeration preserves
@@ -146,6 +149,14 @@ Callers and implementations must preserve these invariants:
   whose clone, fork, or vfork event is still pending delivery. A private fork
   child restores the original instructions saved when the agent collected its
   parent's fork event, including when detach cancels delivery of that event.
+- Linux launch holds the initial exec stop through the launch reply and the first
+  module notification. The client can install pending breakpoints before the
+  first instruction, including for executables without an interpreter. Linux
+  uses `AT_PHDR` to recognize a writable mapping containing the executable's
+  ELF and program headers.
+- Module discovery records the mapped ELF header address alongside the load bias
+  for stack unwinding. A fixed-address executable can have a zero load bias
+  and a nonzero header address.
 - Linux exec invalidates sibling identities, saved trap bytes, step-over queues,
   and module state. A versioned module-reset notification forces the frontend
   to resolve breakpoints again even when the load addresses do not change.

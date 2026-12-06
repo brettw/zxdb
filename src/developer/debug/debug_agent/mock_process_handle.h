@@ -72,7 +72,7 @@ class MockProcessHandle : public ProcessHandle {
   uint64_t GetLoaderBreakpointAddress() override;
   std::vector<debug_ipc::AddressRegion> GetAddressSpace(uint64_t address) const override;
   std::optional<debug_ipc::AddressRegion> GetSharedAddressSpace() const override;
-  debug::Result<std::vector<debug_ipc::Module>, debug::Status> GetModules() const override;
+  debug::Result<ProcessModules, debug::Status> GetModules() const override;
   fit::result<debug::Status, std::vector<debug_ipc::InfoHandle>> GetHandles() const override;
   debug::Status ReadMemory(uintptr_t address, void* buffer, size_t len,
                            size_t* actual) const override;

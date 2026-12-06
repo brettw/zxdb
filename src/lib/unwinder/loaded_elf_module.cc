@@ -45,7 +45,7 @@ fit::result<Error, Elf64_Shdr> TryFindSectionByName(Memory* elf_memory, const Mo
   switch (elf_module->size) {
     case Module::AddressSize::k32Bit: {
       auto res = elf_utils::GetSectionByName<Elf64_Ehdr, Elf32_Shdr>(
-          elf_memory, elf_module->load_address, target_section, ehdr);
+          elf_memory, elf_module->elf_header_address, target_section, ehdr);
       if (res.is_error()) {
         return res.take_error();
       }
@@ -54,7 +54,7 @@ fit::result<Error, Elf64_Shdr> TryFindSectionByName(Memory* elf_memory, const Mo
     }
     case Module::AddressSize::k64Bit: {
       auto res = elf_utils::GetSectionByName<Elf64_Ehdr, Elf64_Shdr>(
-          elf_memory, elf_module->load_address, target_section, ehdr);
+          elf_memory, elf_module->elf_header_address, target_section, ehdr);
       if (res.is_error()) {
         return res;
       }
@@ -94,7 +94,7 @@ fit::result<Error> LoadedElfModule::LoadElfHeader() {
   // method.
   switch (module_.size) {
     case Module::AddressSize::k32Bit: {
-      auto ehdr = ReadEhdr<Elf32_Ehdr>(module_.binary_memory, module_.load_address);
+      auto ehdr = ReadEhdr<Elf32_Ehdr>(module_.binary_memory, module_.elf_header_address);
       if (ehdr.is_error()) {
         return ehdr.take_error();
       }
@@ -103,7 +103,7 @@ fit::result<Error> LoadedElfModule::LoadElfHeader() {
       break;
     }
     case Module::AddressSize::k64Bit: {
-      auto ehdr = ReadEhdr<Elf64_Ehdr>(module_.binary_memory, module_.load_address);
+      auto ehdr = ReadEhdr<Elf64_Ehdr>(module_.binary_memory, module_.elf_header_address);
       if (ehdr.is_error()) {
         return ehdr.take_error();
       }
@@ -173,7 +173,7 @@ fit::result<Error> LoadedElfModule::LoadPhdrs(const Elf64_Ehdr& ehdr) {
     // the size of the vector to be initialized already so the loop below doesn't think that the
     // vector is empty.
     phdrs_.resize(ehdr.e_phnum);
-    if (auto err = module_.binary_memory->ReadBytes(module_.load_address + ehdr.e_phoff,
+    if (auto err = module_.binary_memory->ReadBytes(module_.elf_header_address + ehdr.e_phoff,
                                                     ehdr.e_phnum * ehdr.e_phentsize, phdrs_.data());
         err.has_err()) {
       return fit::error(err);
@@ -188,7 +188,7 @@ fit::result<Error> LoadedElfModule::LoadPhdrs(const Elf64_Ehdr& ehdr) {
     phdrs_.reserve(ehdr.e_phnum);
     std::vector<Elf32_Phdr> phdr32_buf(ehdr.e_phnum);
     if (auto err =
-            module_.binary_memory->ReadBytes(module_.load_address + ehdr.e_phoff,
+            module_.binary_memory->ReadBytes(module_.elf_header_address + ehdr.e_phoff,
                                              ehdr.e_phnum * ehdr.e_phentsize, phdr32_buf.data());
         err.has_err()) {
       return fit::error(err);

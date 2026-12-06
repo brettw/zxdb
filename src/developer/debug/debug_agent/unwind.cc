@@ -60,22 +60,15 @@ unwinder::Error UnwindStack(const ProcessHandle& process, const ModuleList& modu
 #error Need unwinder memory for this platform.
 #endif
 
-  std::vector<uint64_t> module_bases;
-  module_bases.reserve(modules.modules().size());
+  std::vector<unwinder::Module> unwinder_modules;
+  unwinder_modules.reserve(modules.modules().size());
   for (const auto& module : modules.modules()) {
-    module_bases.push_back(module.base);
+    unwinder_modules.emplace_back(module.base, modules.GetElfHeaderAddress(module.base), &memory);
   }
   auto registers = unwinder::FromPlatformRegisters(regs.GetNativeRegisters());
 
   std::vector<unwinder::Frame> frames;
   if (forced_unwinder) {
-    std::vector<unwinder::Module> unwinder_modules;
-    unwinder_modules.reserve(module_bases.size());
-
-    for (uint64_t addr : module_bases) {
-      unwinder_modules.emplace_back(addr, &memory, unwinder::Module::AddressMode::kProcess);
-    }
-
     unwinder::ElfModuleCache module_cache(unwinder_modules);
     std::unique_ptr<unwinder::UnwinderBase> unwinder;
     switch (*forced_unwinder) {
@@ -106,7 +99,7 @@ unwinder::Error UnwindStack(const ProcessHandle& process, const ModuleList& modu
     frames = unwinder->Unwind(&memory, registers, max_depth + 1);
   } else {
     // Request one more frame for the CFA of the last frame.
-    frames = unwinder::Unwind(&memory, module_bases, registers, max_depth + 1);
+    frames = unwinder::Unwinder(unwinder_modules).Unwind(&memory, registers, max_depth + 1);
   }
 
   // Convert from unwinder::Frame to debug_ipc::StackFrame.

@@ -62,7 +62,7 @@ fit::result<Error, std::unique_ptr<ArmEhAbiModule>> ArmEhAbiModule::FromLoadedEl
 
 fit::result<Error> ArmEhAbiModule::Load() {
   Elf32_Ehdr ehdr;
-  if (auto err = elf_->Read(elf_ptr_, ehdr); err.has_err()) {
+  if (auto err = elf_->Read(loaded_elf_module_.module().elf_header_address, ehdr); err.has_err()) {
     return fit::error(err);
   }
 
