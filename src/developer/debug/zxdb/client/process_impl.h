@@ -44,6 +44,10 @@ class ProcessImpl : public Process, public ProcessSymbols::Notifications {
 
   // Process implementation:
   Target* GetTarget() const override { return target_; }
+  void ChangeLeader(uint64_t koid, const std::string& name) {
+    koid_ = koid;
+    name_ = name;
+  }
   uint64_t GetKoid() const override { return koid_; }
   const std::string& GetName() const override { return name_; }
   const std::vector<debug_ipc::ComponentInfo>& GetComponentInfo() const override {
@@ -149,7 +153,7 @@ class ProcessImpl : public Process, public ProcessSymbols::Notifications {
       const std::vector<std::pair<uint64_t, uint32_t>>& ranges) const;
 
   TargetImpl* const target_;  // The target owns |this|.
-  const uint64_t koid_;
+  uint64_t koid_;
   std::string name_;
   std::vector<debug_ipc::ComponentInfo> component_info_;
   std::optional<debug_ipc::AddressRegion> shared_aspace_ = std::nullopt;

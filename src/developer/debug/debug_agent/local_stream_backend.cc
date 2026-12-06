@@ -86,6 +86,14 @@ size_t LocalStreamBackend::ConsumeStreamBufferData(const char* data, size_t len)
       HandleNotifyModules(std::move(modules));
       break;
     }
+    case debug_ipc::MsgHeader::Type::kNotifyProcessLeaderChanged: {
+      debug_ipc::NotifyProcessLeaderChanged change;
+      if (!debug_ipc::Deserialize(std::move(msg_buffer), &change,
+                                  debug_ipc::kCurrentProtocolVersion))
+        FX_NOTREACHED();
+      HandleNotifyProcessLeaderChanged(std::move(change));
+      break;
+    }
     case debug_ipc::MsgHeader::Type::kNotifyProcessExiting: {
       debug_ipc::NotifyProcessExiting process;
       if (!debug_ipc::Deserialize(std::move(msg_buffer), &process,

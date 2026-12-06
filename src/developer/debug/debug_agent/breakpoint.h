@@ -85,6 +85,9 @@ class Breakpoint {
   // Notification that this breakpoint was just hit.
   HitResult OnHit();
 
+  // The same installed locations now belong to a different Linux PID.
+  void ChangeProcessKoid(zx_koid_t previous, zx_koid_t current);
+
   // exec discarded this process's address space and its physical breakpoints.
   void ForgetProcessLocations(zx_koid_t process);
 

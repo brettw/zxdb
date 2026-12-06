@@ -22,6 +22,7 @@
 #include <string>
 #include <thread>
 
+#include <linux/kcmp.h>
 #include <linux/unistd.h>
 
 #include "src/developer/debug/debug_agent/arch.h"
@@ -51,9 +52,16 @@ bool IsChildEvent(int status) {
          IsPtraceEvent(status, PTRACE_EVENT_VFORK);
 }
 
-std::optional<bool> ChildSharesMemory(int pid, int status) {
+std::optional<bool> ChildSharesMemory(int pid, int status, unsigned long child) {
   if (IsPtraceEvent(status, PTRACE_EVENT_VFORK))
     return true;
+  // clone3 takes its flags from mutable userspace memory. Compare the resulting
+  // address spaces when the kernel permits it.
+  if (child) {
+    long order = syscall(SYS_kcmp, pid, child, KCMP_VM, 0, 0);
+    if (order >= 0)
+      return order == 0;
+  }
   auto regs = linux::ReadGeneralRegisters(pid);
   if (!regs)
     return std::nullopt;
@@ -70,14 +78,7 @@ std::optional<bool> ChildSharesMemory(int pid, int status) {
   if (syscall_number == SYS_fork)
     return false;
 #endif
-#ifdef SYS_clone3
-  if (syscall_number == SYS_clone3) {
-    errno = 0;
-    auto flags = ptrace(PTRACE_PEEKDATA, pid, first_arg, nullptr);
-    if (!errno)
-      return (flags & CLONE_VM) != 0;
-  }
-#endif
+
   return std::nullopt;
 }
 
@@ -141,6 +142,10 @@ LinuxTask::LinuxTask(int tid, bool is_attached, std::shared_ptr<ProcessState> pr
 
 fxl::RefPtr<LinuxTask> LinuxTask::OpenTaskInGroup(int tid) const {
   return fxl::MakeRefCounted<LinuxTask>(tid, false, process_);
+}
+
+fxl::RefPtr<LinuxTask> LinuxTask::OpenDebuggerProcess() const {
+  return fxl::MakeRefCounted<LinuxTask>(debugger_pid(), false, debugger_process());
 }
 
 LinuxTask::~LinuxTask() {
@@ -328,6 +333,7 @@ void LinuxTask::DispatchEvent(const SignalRecord& record) {
 }
 
 void LinuxTask::OnExec(const SignalRecord& record) {
+  exec_pending_ = false;
   unsupported_abi_ = !linux::ReadGeneralRegisters(pid_).has_value();
   if (unsupported_abi_)
     LOGS(Error)
@@ -359,8 +365,8 @@ debug::Status LinuxTask::PreparePendingChild() {
     pending_child_ = fxl::MakeRefCounted<LinuxTask>(pid, true);
     pending_child_->seized_ = seized_;
     pending_child_->initial_stop_pending_ = true;
-    pending_child_->possibly_shared_clone_ = pending_child_shares_vm_.value_or(true);
-    if (!pending_child_shares_vm_.has_value() && !pending_child_instructions_.empty())
+    pending_child_->shares_parent_vm_ = pending_child_shares_vm_;
+    if (!pending_child_shares_vm_.has_value())
       pending_child_->unknown_clone_parent_ = weak_factory_.GetWeakPtr();
     pending_child_->inherited_instructions_ = std::move(pending_child_instructions_);
   }
@@ -415,7 +421,10 @@ void LinuxTask::CollectChild(int pid, int status) {
       child->inherited_instructions_.clear();  // A thread shares the parent's instructions.
       child->unknown_clone_parent_.reset();
       observer_->OnThreadStarting(std::move(exception));
-    } else if (child->possibly_shared_clone_) {
+    } else if (child->shares_parent_vm_ == true && child_status["Tgid"] == std::to_string(pid)) {
+      child->process_->debugger_process = debugger_process();
+      observer_->OnThreadStarting(std::move(exception));
+    } else if (child->shares_parent_vm_.value_or(true)) {
       unsupported_shared_clone_ = true;
       observer_->OnUnsupportedClone(std::move(exception));
       LOGS(Error) << "The clone may share its parent's memory. Both tasks remain stopped; "
@@ -575,9 +584,13 @@ LinuxTask::SignalRecord LinuxTask::MakeSignalRecord(int pid, int status) {
     }
   }
 
+  if (IsPtraceEvent(status, PTRACE_EVENT_EXEC)) {
+    exec_pending_ = true;
+    original_debug_regs_.reset();  // The kernel has already cleared the old registers.
+  }
   if (IsChildEvent(status)) {
     pending_child_pid_ = rec.event_msg.value_or(0);
-    pending_child_shares_vm_ = ChildSharesMemory(pid, status);
+    pending_child_shares_vm_ = ChildSharesMemory(pid, status, rec.event_msg.value_or(0));
     // Suspension can collect a fork while the parent is removing its breakpoints.
     // Save the copied instructions before the caller changes the parent's image.
     pending_child_instructions_.clear();

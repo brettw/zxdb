@@ -1004,6 +1004,15 @@ void Session::DispatchNotifyProcessStarting(const debug_ipc::NotifyProcessStarti
   }
 }
 
+void Session::DispatchNotifyProcessLeaderChanged(
+    const debug_ipc::NotifyProcessLeaderChanged& notify) {
+  if (auto* process = system_.ProcessImplFromKoid(notify.previous_koid)) {
+    process->ChangeLeader(notify.koid, notify.name);
+    for (auto& observer : process_observers())
+      observer.DidChangeProcessLeader(process, notify);
+  }
+}
+
 void Session::DispatchNotifyProcessExiting(const debug_ipc::NotifyProcessExiting& notify) {
   if (Process* process = system_.ProcessFromKoid(notify.process_koid))
     process->GetTarget()->OnProcessExiting(notify.return_code, notify.timestamp);

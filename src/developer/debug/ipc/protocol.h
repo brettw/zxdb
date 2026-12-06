@@ -35,7 +35,7 @@ namespace debug_ipc {
 // CURRENT_SUPPORTED_API_LEVEL is equal to the numbered API level currently represented by "NEXT".
 // If not, continue reading the comments below.
 
-constexpr uint32_t kCurrentProtocolVersion = 81;
+constexpr uint32_t kCurrentProtocolVersion = 82;
 
 // How to decide kMinimumProtocolVersion
 // -------------------------------------
@@ -132,6 +132,7 @@ concept IsDebugIpcNotificationType = requires(T t, Serializer& s, uint32_t ver) 
   FN(NotifyException)                  \
   FN(NotifyIO)                         \
   FN(NotifyModules)                    \
+  FN(NotifyProcessLeaderChanged)       \
   FN(NotifyProcessExiting)             \
   FN(NotifyProcessStarting)            \
   FN(NotifyThreadExiting)              \
@@ -191,6 +192,7 @@ struct MsgHeader {
     kNotifyTestExited = 111,
     kNotifyComponentDiscovered = 112,
     kNotifyFilterCreated = 113,
+    kNotifyProcessLeaderChanged = 114,
   };
   static const char* TypeToString(Type);
 
@@ -730,6 +732,20 @@ struct NotifyProcessStarting {
     if (ver >= 76) {
       ser | filter_ids | attach_config;
     }
+  }
+};
+
+// The same Linux address space, threads and breakpoint locations continue under a new PID.
+struct NotifyProcessLeaderChanged {
+  static constexpr uint32_t kSupportedSinceVersion = 82;
+  uint64_t timestamp = kTimestampDefault;
+  uint64_t previous_koid = 0;
+  uint64_t koid = 0;
+  std::string name;
+  std::optional<int64_t> exit_code;  // Absent when the previous leader execs.
+
+  void Serialize(Serializer& ser, uint32_t ver) {
+    ser | timestamp | previous_koid | koid | name | exit_code;
   }
 };
 

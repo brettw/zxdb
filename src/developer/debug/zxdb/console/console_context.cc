@@ -674,6 +674,15 @@ void ConsoleContext::WillDestroyTarget(Target* target) {
   }
 }
 
+void ConsoleContext::DidChangeProcessLeader(Process* process,
+                                            const debug_ipc::NotifyProcessLeaderChanged& notify) {
+  std::string reason =
+      notify.exit_code ? "exited with code " + std::to_string(*notify.exit_code) : "exec'd";
+  Console::get()->Output(fxl::StringPrintf(
+      "PID %" PRIu64 " %s. Process %d continues with PID %" PRIu64 ".", notify.previous_koid,
+      reason.c_str(), IdForTarget(process->GetTarget()), notify.koid));
+}
+
 void ConsoleContext::DidCreateProcess(Process* process, uint64_t timestamp) {
   TargetRecord* record = GetTargetRecord(process->GetTarget());
   if (!record) {

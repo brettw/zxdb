@@ -21,6 +21,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include <fbl/unique_fd.h>
@@ -87,7 +88,13 @@ class ChildGuard {
 class ProcessObserver : public ProcessHandleObserver {
  public:
   explicit ProcessObserver(debug::MessageLoopLinux& loop) : loop(loop) {}
-  debug::Status OnVfork(bool starting) override { return debug::Status(); }
+  debug::Status OnVfork(bool starting) override {
+    if (starting)
+      ++vfork_starts;
+    else
+      ++vfork_finishes;
+    return {};
+  }
   void OnExec() override { ++execs; }
   void OnProcessTerminated() override {
     ++exits;
@@ -97,6 +104,7 @@ class ProcessObserver : public ProcessHandleObserver {
   }
   void OnThreadStarting(std::unique_ptr<ExceptionHandle> exception) override {
     ++starts;
+    EXPECT_EQ(process->GetKoid(), exception->GetProcessHandle()->GetKoid());
     auto thread = exception->GetThreadHandle();
     EXPECT_TRUE(thread->WaitForSuspension(DebuggedDeadline()));
     EXPECT_TRUE(thread->GetGeneralRegisters());
@@ -130,6 +138,8 @@ class ProcessObserver : public ProcessHandleObserver {
   debug::MessageLoopLinux& loop;
   std::unique_ptr<ProcessHandle> process;
   std::vector<std::unique_ptr<ProcessObserver>> children;
+  int vfork_starts = 0;
+  int vfork_finishes = 0;
   int execs = 0;
   int exits = 0;
   int thread_exits = 0;
@@ -151,7 +161,7 @@ class LinuxTaskTest : public testing::Test {
     RunInferior(observer, mode, expected_threads, expected_children);
   }
   void RunInferior(ProcessObserver& observer, const char* mode, int expected_threads,
-                   int expected_children = 0) {
+                   int expected_children = 0, int expected_code = 7) {
     LinuxBinaryLauncher launcher;
     ASSERT_TRUE(launcher.Setup({LINUX_LIFECYCLE_INFERIOR, mode}).ok());
     observer.process = launcher.GetProcess();
@@ -168,7 +178,7 @@ class LinuxTaskTest : public testing::Test {
     loop.Run();
     EXPECT_FALSE(timed_out);
     EXPECT_EQ(1, observer.exits);
-    EXPECT_EQ(7, observer.return_code);
+    EXPECT_EQ(expected_code, observer.return_code);
     EXPECT_EQ(expected_threads, observer.starts);
     EXPECT_EQ(expected_threads - observer.execs * (std::string(mode) == "worker-exec"),
               observer.thread_exits);
@@ -180,6 +190,56 @@ class LinuxTaskTest : public testing::Test {
     int status;
     EXPECT_EQ(-1, waitpid(pid, &status, WNOHANG));
     EXPECT_EQ(ECHILD, errno);
+  }
+  void RunSharedImageHandoff(const char* mode, int expected_code = 7) {
+    struct Observer : ProcessObserver {
+      using ProcessObserver::ProcessObserver;
+      void OnProcessLeaderChanged(uint64_t previous, std::optional<int64_t> code) override {
+        old_pid = previous;
+        exit_code = code;
+        EXPECT_EQ(0, kill(process->GetKoid(), SIGUSR1));
+      }
+      uint64_t old_pid = 0;
+      std::optional<int64_t> exit_code;
+    };
+    Observer observer(loop);
+    LinuxBinaryLauncher launcher;
+    ASSERT_TRUE(launcher.Setup({LINUX_LIFECYCLE_INFERIOR, mode}).ok());
+    observer.process = launcher.GetProcess();
+    ASSERT_TRUE(observer.process->Attach(&observer, {}).ok());
+    auto original = observer.process->GetKoid();
+    ChildGuard cleanup(original);
+    ASSERT_TRUE(launcher.Start().ok());
+    bool timed_out = false;
+    loop.PostTimer(FROM_HERE, 3000, [&] {
+      timed_out = true;
+      loop.QuitNow();
+    });
+    loop.Run();
+    ASSERT_FALSE(timed_out);
+    EXPECT_EQ(original, observer.old_pid);
+    EXPECT_NE(original, observer.process->GetKoid());
+    EXPECT_EQ(7, observer.return_code);
+    EXPECT_EQ(1, observer.starts);
+    if (std::string_view(mode) == "clone-vm-parent-exec") {
+      EXPECT_FALSE(observer.exit_code);
+      ASSERT_EQ(1u, observer.children.size());
+      auto& exec = *observer.children.front();
+      EXPECT_EQ(original, exec.process->GetKoid());
+      if (!exec.exits) {
+        exec.quit_on_exit = true;
+        loop.Run();
+      }
+      ASSERT_FALSE(timed_out);
+      EXPECT_EQ(7, exec.return_code);
+    } else {
+      EXPECT_EQ(expected_code, observer.exit_code);
+      EXPECT_TRUE(observer.children.empty());
+    }
+    if (std::string_view(mode) == "clone-vm-parent-vfork") {
+      EXPECT_EQ(1, observer.vfork_starts);
+      EXPECT_EQ(1, observer.vfork_finishes);
+    }
   }
   debug::MessageLoopLinux loop;
 };
@@ -222,6 +282,27 @@ TEST_F(LinuxTaskTest, CloneAndFinalReap) {
 }
 TEST_F(LinuxTaskTest, LeaderExitWaitsForWorker) { RunInferior("leader-exit", 1); }
 TEST_F(LinuxTaskTest, CloneProcessUsesItsOwnTgid) { RunInferior("clone-process", 0, 1); }
+TEST_F(LinuxTaskTest, SharedVmCloneRunsInParentTarget) { RunInferior("clone-vm", 1); }
+TEST_F(LinuxTaskTest, KillReapsSharedVmClone) {
+  struct Observer : ProcessObserver {
+    using ProcessObserver::ProcessObserver;
+    void OnThreadStarting(std::unique_ptr<ExceptionHandle> exception) override {
+      ProcessObserver::OnThreadStarting(std::move(exception));
+      ASSERT_TRUE(process->Kill().ok());
+    }
+  } observer(loop);
+  RunInferior(observer, "clone-vm-parent-exit", 1, 0, 128 + SIGKILL);
+}
+TEST_F(LinuxTaskTest, SharedVmCloneExecStartsProcess) { RunInferior("clone-vm-exec", 1, 1); }
+TEST_F(LinuxTaskTest, SharedImageSurvivesParentExec) {
+  RunSharedImageHandoff("clone-vm-parent-exec");
+}
+TEST_F(LinuxTaskTest, SharedImageSurvivesParentExit) {
+  RunSharedImageHandoff("clone-vm-parent-exit");
+}
+TEST_F(LinuxTaskTest, SharedImageSurvivesParentExitDuringVfork) {
+  RunSharedImageHandoff("clone-vm-parent-vfork", 128 + SIGKILL);
+}
 TEST_F(LinuxTaskTest, ForkCollectsInitialStop) { RunInferior("fork", 0, 1); }
 TEST_F(LinuxTaskTest, GroupStopAndContinue) { RunInferior("group-stop"); }
 TEST_F(LinuxTaskTest, ForwardSignal) { RunInferior("signal"); }
@@ -1037,11 +1118,10 @@ TEST_F(LinuxTaskTest, DetachWithPendingForkAndVfork) {
   }
 }
 
-TEST_F(LinuxTaskTest, SharedVmCloneStopsAndDetachesSafely) {
-  class UnsupportedObserver : public ProcessObserver {
-   public:
+TEST_F(LinuxTaskTest, DetachReleasesSharedVmClone) {
+  struct CloneObserver : ProcessObserver {
     using ProcessObserver::ProcessObserver;
-    void OnException(std::unique_ptr<ExceptionHandle> exception) override {
+    void OnThreadStarting(std::unique_ptr<ExceptionHandle> exception) override {
       held = std::move(exception);
       loop.QuitNow();
     }
@@ -1049,7 +1129,7 @@ TEST_F(LinuxTaskTest, SharedVmCloneStopsAndDetachesSafely) {
   };
   LinuxBinaryLauncher launcher;
   ASSERT_TRUE(launcher.Setup({LINUX_LIFECYCLE_INFERIOR, "clone-vm"}).ok());
-  UnsupportedObserver observer(loop);
+  CloneObserver observer(loop);
   observer.process = launcher.GetProcess();
   ASSERT_TRUE(observer.process->Attach(&observer, {}).ok());
   int pid = observer.process->GetKoid();

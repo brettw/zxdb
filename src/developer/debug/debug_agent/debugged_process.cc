@@ -88,9 +88,23 @@ DebuggedProcessCreateInfo::DebuggedProcessCreateInfo(std::unique_ptr<ProcessHand
 
 // DebuggedProcess ---------------------------------------------------------------------------------
 
+// Descendants can inherit both write ends. Keep a single reader per pipe until
+// the last followed process with that capture is released.
+struct DebuggedProcess::CapturedOutput {
+  std::vector<DebuggedProcess*> owners;
+  std::unique_ptr<BufferedStdioHandle> out;
+  std::unique_ptr<BufferedStdioHandle> err;
+
+  std::unique_ptr<BufferedStdioHandle>& Stream(debug_ipc::NotifyIO::Type type) {
+    return type == debug_ipc::NotifyIO::Type::kStdout ? out : err;
+  }
+};
+
 DebuggedProcess::DebuggedProcess(DebugAgent* debug_agent) : debug_agent_(debug_agent) {}
 
 DebuggedProcess::~DebuggedProcess() {
+  if (output_)
+    std::erase(output_->owners, this);
   if (process_handle_) {
     if (auto status = DetachFromProcess(); status.has_error()) {
       LOGS(Error) << "Cannot safely release process: " << status.message();
@@ -203,8 +217,6 @@ bool DebuggedProcess::IsAttached() const {
 }
 
 void DebuggedProcess::OnResume(const debug_ipc::ResumeRequest& request) {
-  if (!vfork_stops_.empty())
-    return;
   for (auto& [address, breakpoint] : software_breakpoints_) {
     if (!breakpoint->currently_stepping_over_thread()) {
       if (auto status = breakpoint->Reinstall(); status.has_error()) {
@@ -626,6 +638,7 @@ SoftwareBreakpointInstructions DebuggedProcess::GetSoftwareBreakpointInstruction
 }
 
 debug::Status DebuggedProcess::OnVfork(bool starting) {
+  vfork_active_ = starting;
   if (starting) {
     for (auto& [tid, thread] : threads_) {
       vfork_stops_.push_back(thread->InternalSuspend(true));
@@ -633,26 +646,39 @@ debug::Status DebuggedProcess::OnVfork(bool starting) {
         return debug::Status("Could not stop vfork parent threads.");
     }
     for (auto& [address, breakpoint] : software_breakpoints_) {
-      if (!breakpoint->Installed(0))
-        continue;
-      vfork_breakpoints_.push_back(breakpoint->GetWeakPtr());
       if (auto status = breakpoint->RestoreMemory(); status.has_error())
         return status;
     }
   } else {
-    for (auto& breakpoint : vfork_breakpoints_) {
-      if (breakpoint) {
-        auto status = static_cast<SoftwareBreakpoint*>(breakpoint.get())->Reinstall();
-        if (status.has_error()) {
+    for (auto& [address, breakpoint] : software_breakpoints_) {
+      if (!breakpoint->currently_stepping_over_thread()) {
+        if (auto status = breakpoint->Reinstall(); status.has_error()) {
           ClientSuspendAllThreads();
+          vfork_stops_.clear();
           return status;
         }
       }
     }
-    vfork_breakpoints_.clear();
     vfork_stops_.clear();
   }
   return debug::Status();
+}
+
+void DebuggedProcess::OnProcessLeaderChanged(uint64_t previous, std::optional<int64_t> exit_code) {
+  debug_agent_->ChangeProcessKoid(previous, koid());
+#if defined(__linux__)
+  for (auto* bp :
+       {loader_entry_breakpoint_.get(), loader_breakpoint_.get(), loader_watchpoint_.get()}) {
+    if (bp)
+      bp->ChangeProcessKoid(previous, koid());
+  }
+#endif
+  debug_agent_->SendNotification(
+      debug_ipc::NotifyProcessLeaderChanged{.timestamp = GetNowTimestamp(),
+                                            .previous_koid = previous,
+                                            .koid = koid(),
+                                            .name = process_handle_->GetName(),
+                                            .exit_code = exit_code});
 }
 
 void DebuggedProcess::OnExec() {
@@ -661,6 +687,8 @@ void DebuggedProcess::OnExec() {
   for (auto& [address, breakpoint] : software_breakpoints_)
     breakpoint->ForgetMemory();
   step_over_queue_.clear();
+  vfork_active_ = false;
+  vfork_stops_.clear();
   for (auto& [tid, thread] : threads_) {
     debug_ipc::NotifyThreadExiting notify;
     notify.record.id = {.process = koid(), .thread = tid};
@@ -692,10 +720,10 @@ void DebuggedProcess::OnExec() {
 void DebuggedProcess::OnProcessTerminated() {
   DEBUG_LOG(Process) << LogPreamble(this) << "Terminating.";
 #if defined(__linux__)
-  if (stdout_)
-    stdout_->DrainRead();
-  if (stderr_)
-    stderr_->DrainRead();
+  if (output_ && output_->out)
+    output_->out->DrainRead();
+  if (output_ && output_->err)
+    output_->err->DrainRead();
 #endif
   debug_ipc::NotifyProcessExiting notify;
   notify.process_koid = koid();
@@ -730,7 +758,7 @@ void DebuggedProcess::OnThreadStarting(std::unique_ptr<ExceptionHandle> exceptio
     new_thread->ClientSuspend(true);
   }
 
-  if (!vfork_stops_.empty())
+  if (vfork_active_)
     vfork_stops_.push_back(new_thread->InternalSuspend(true));
   for (auto& [address, breakpoint] : software_breakpoints_)
     breakpoint->SuspendNewThread(new_thread.get());
@@ -762,9 +790,10 @@ void DebuggedProcess::OnThreadExiting(std::unique_ptr<ExceptionHandle> exception
   // Clean up our DebuggedThread object.
   auto found_thread = threads_.find(thread_id);
   if (found_thread != threads_.end()) {
-    found_thread->second->FinishStepOver();
-    PruneStepOverQueue(found_thread->second.get());
-    threads_.erase(thread_id);
+    auto departing = std::move(found_thread->second);
+    threads_.erase(found_thread);
+    departing->FinishStepOver();
+    PruneStepOverQueue(departing.get());
     for (auto& [address, breakpoint] : hardware_breakpoints_)
       breakpoint->ForgetThread(thread_id);
     for (auto& [range, watchpoint] : watchpoints_)
@@ -808,8 +837,13 @@ void DebuggedProcess::OnException(std::unique_ptr<ExceptionHandle> exception) {
 
 void DebuggedProcess::OnProcessStarting(std::unique_ptr<ProcessHandle> new_process_handle) {
 #if defined(__linux__)
+  auto pid = new_process_handle->GetKoid();
   debug_agent_->OnProcessChanged(DebugAgent::ProcessChangedHow::kStarting,
                                  std::move(new_process_handle));
+  if (auto* child = debug_agent_->GetDebuggedProcess(pid); child && output_ && !child->output_) {
+    child->output_ = output_;
+    output_->owners.push_back(child);
+  }
 #endif
 }
 
@@ -895,55 +929,37 @@ std::vector<debug_ipc::ProcessThreadId> DebuggedProcess::ClientSuspendAllThreads
 }
 
 void DebuggedProcess::SetStdout(OwnedStdioHandle handle) {
-  stdout_ = std::make_unique<BufferedStdioHandle>(std::move(handle));
-  // We bind |this| into the callbacks. This is OK because the DebuggedProcess
-  // owns both sockets, meaning that it's assured to outlive the sockets.
-  stdout_->set_data_available_callback([this]() { OnStdout(false); });
-  stdout_->set_error_callback([this]() { OnStdout(true); });
-  if (!stdout_->Start()) {
-    LOGS(Warn) << "Could not listen on stdout for process " << process_handle_->GetName();
-    stdout_.reset();
-  }
+  SetOutput(debug_ipc::NotifyIO::Type::kStdout, std::move(handle));
 }
 
 void DebuggedProcess::SetStderr(OwnedStdioHandle handle) {
-  stderr_ = std::make_unique<BufferedStdioHandle>(std::move(handle));
-  stderr_->set_data_available_callback([this]() { OnStderr(false); });
-  stderr_->set_error_callback([this]() { OnStderr(true); });
-  if (!stderr_->Start()) {
-    LOGS(Warn) << "Could not listen on stderr for process " << process_handle_->GetName();
-    stderr_.reset();
-  }
+  SetOutput(debug_ipc::NotifyIO::Type::kStderr, std::move(handle));
 }
 
-void DebuggedProcess::OnStdout(bool close) {
-  if (close) {
-    // Note: in the "close" case, the stdout_ object will already be internally reset.
-    DEBUG_LOG(Process) << LogPreamble(this) << "stdout closed.";
-    stdout_.reset();
-    return;
+void DebuggedProcess::SetOutput(debug_ipc::NotifyIO::Type type, OwnedStdioHandle handle) {
+  if (!output_) {
+    output_ = std::make_shared<CapturedOutput>();
+    output_->owners.push_back(this);
   }
-
-  auto data = ReadSocketInput(stdout_.get());
-  FX_DCHECK(!data.empty());
-  DEBUG_LOG(Process) << LogPreamble(this)
-                     << "Got stdout: " << std::string(data.data(), data.size());
-  SendIO(debug_ipc::NotifyIO::Type::kStdout, std::move(data));
-}
-
-void DebuggedProcess::OnStderr(bool close) {
-  if (close) {
-    // Note: in the "close" case, the stderr_ object will already be internally reset.
-    DEBUG_LOG(Process) << LogPreamble(this) << "stderr closed.";
-    stderr_.reset();
-    return;
+  auto& stream = output_->Stream(type);
+  stream = std::make_unique<BufferedStdioHandle>(std::move(handle));
+  // The capture owns both the stream and its callbacks. The first remaining
+  // owner reports the bytes since a pipe doesn't identify the writer.
+  std::weak_ptr<CapturedOutput> weak = output_;
+  stream->set_data_available_callback([weak, type]() {
+    if (auto capture = weak.lock()) {
+      auto data = ReadSocketInput(capture->Stream(type).get());
+      capture->owners.front()->SendIO(type, data);
+    }
+  });
+  stream->set_error_callback([weak, type]() {
+    if (auto capture = weak.lock())
+      capture->Stream(type).reset();
+  });
+  if (!stream->Start()) {
+    LOGS(Warn) << "Could not listen to process output for " << process_handle_->GetName();
+    stream.reset();
   }
-
-  auto data = ReadSocketInput(stderr_.get());
-  FX_DCHECK(!data.empty());
-  DEBUG_LOG(Process) << LogPreamble(this)
-                     << "Got stderr: " << std::string(data.data(), data.size());
-  SendIO(debug_ipc::NotifyIO::Type::kStderr, std::move(data));
 }
 
 void DebuggedProcess::SendIO(debug_ipc::NotifyIO::Type type, const std::vector<char>& data) {

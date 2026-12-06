@@ -505,6 +505,16 @@ void DebugAgent::OnThreadStatus(const debug_ipc::ThreadStatusRequest& request,
   }
 }
 
+void DebugAgent::ChangeProcessKoid(zx_koid_t previous, zx_koid_t current) {
+  auto process = procs_.extract(previous);
+  FX_CHECK(!process.empty());
+  process.key() = current;
+  auto inserted = procs_.insert(std::move(process));
+  FX_CHECK(inserted.inserted);
+  for (auto& [id, breakpoint] : breakpoints_)
+    breakpoint.ChangeProcessKoid(previous, current);
+}
+
 void DebugAgent::ForgetProcessBreakpointLocations(zx_koid_t process) {
   for (auto& [id, breakpoint] : breakpoints_)
     breakpoint.ForgetProcessLocations(process);

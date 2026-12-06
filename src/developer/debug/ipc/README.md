@@ -83,6 +83,9 @@ Callers and protocol definitions must preserve these invariants:
   kCurrentProtocolVersion]`. Version-gated fields serialize conditionally (`if
   (ver >= ...)`), and messages with `kSupportedSinceVersion` return an empty
   byte vector on older versions.
+- Version 82 adds `NotifyProcessLeaderChanged`. The old and new PIDs identify
+  the same live address space and its existing threads. An exit code reports
+  the previous leader's exit. An absent code indicates exec.
 - Version 81 adds `NotifyModules::resume` to preserve a user breakpoint stop
   during a simultaneous loader notification.
 - Version 80 adds `ResumeRequest::forward_on_step` to deliver a pending program

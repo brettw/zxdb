@@ -117,8 +117,20 @@ std::vector<std::unique_ptr<ThreadHandle>> LinuxProcessHandle::GetChildThreads()
 }
 
 debug::Status LinuxProcessHandle::Kill() {
-  if (kill(task_->pid(), SIGKILL) != 0)
-    return debug::ErrnoStatus(errno);
+  // Signal each group still in the target. Its former leader's PID can be reused
+  // once its final wait has been collected.
+  bool signaled = false;
+  for (const auto& [tid, member] : tasks_) {
+    if (tid != member->tgid() || member->terminated_)
+      continue;
+    if (kill(tid, SIGKILL) == 0)
+      signaled = true;
+    else if (errno != ESRCH)
+      return debug::ErrnoStatus(errno);
+  }
+  if (!signaled && !killing_)
+    return debug::ErrnoStatus(ESRCH);
+  killing_ = true;
   if (task_->is_attached() && !observer_) {
     // A failed fork setup has no frontend owner to consume terminal events.
     int status;
@@ -215,8 +227,16 @@ debug::Status LinuxProcessHandle::Detach() {
   return debug::Status();
 }
 
+int LinuxProcessHandle::MemoryPid() const {
+  for (const auto& [pid, member] : tasks_) {
+    if (!member->is_exiting() && !member->exec_pending_)
+      return pid;
+  }
+  return -1;
+}
+
 uint64_t LinuxProcessHandle::GetLoaderBreakpointAddress() {
-  return linux::GetLoaderRendezvous(*this, linux::ReadAuxv(task_->pid()), GetAddressSpace(0))
+  return linux::GetLoaderRendezvous(*this, linux::ReadAuxv(MemoryPid()), GetAddressSpace(0))
       .breakpoint;
 }
 
@@ -226,7 +246,7 @@ std::vector<debug_ipc::AddressRegion> LinuxProcessHandle::GetAddressSpace(uint64
 
 debug::Result<std::vector<debug_ipc::AddressRegion>, debug::Status>
 LinuxProcessHandle::ReadAddressSpace(uint64_t address) const {
-  auto maps = linux::GetMapsChecked(task_->pid());
+  auto maps = linux::GetMapsChecked(MemoryPid());
   if (maps.has_error())
     return maps.err();
   std::vector<debug_ipc::AddressRegion> result;
@@ -249,7 +269,10 @@ LinuxProcessHandle::ReadAddressSpace(uint64_t address) const {
 }
 
 std::optional<bool> LinuxProcessHandle::IsAddressMapped(uint64_t address) const {
-  auto maps = linux::GetMapsChecked(task_->pid());
+  int pid = MemoryPid();
+  if (pid < 0)
+    return false;
+  auto maps = linux::GetMapsChecked(pid);
   if (maps.has_error())
     return std::nullopt;
   for (const auto& entry : maps.value()) {
@@ -278,7 +301,7 @@ debug::Result<ProcessModules, debug::Status> LinuxProcessHandle::GetModules() co
   auto regions = ReadAddressSpace(0);
   if (regions.has_error())
     return regions.err();
-  auto auxv = linux::ReadAuxv(task_->pid());
+  auto auxv = linux::ReadAuxv(MemoryPid());
   auto loader = linux::GetLoaderRendezvous(*this, auxv, regions.value());
   return GetElfModulesForProcess(*this, loader.debug_address, regions.value(), auxv[AT_PHDR]);
 }
@@ -302,7 +325,7 @@ debug::Status LinuxProcessHandle::ReadMemory(uintptr_t address, void* buffer, si
   remote_iov.iov_base = reinterpret_cast<void*>(address);
   remote_iov.iov_len = len;
 
-  auto read_result = process_vm_readv(task_->pid(), &local_iov, 1, &remote_iov, 1, 0);
+  auto read_result = process_vm_readv(MemoryPid(), &local_iov, 1, &remote_iov, 1, 0);
   int read_error = read_result < 0 ? errno : 0;
   if (read_result > 0)
     *actual = static_cast<size_t>(read_result);
@@ -315,7 +338,7 @@ debug::Status LinuxProcessHandle::ReadMemory(uintptr_t address, void* buffer, si
     if (!task->is_attached() || task->is_exiting())
       continue;
     LinuxSuspendHandle stop(task);
-    if (!task->is_suspended())
+    if (!task->is_suspended() || task->exec_pending_)
       continue;
     auto bytes = static_cast<uint8_t*>(buffer);
     while (*actual < len) {
@@ -344,7 +367,7 @@ debug::Status LinuxProcessHandle::WriteMemory(uintptr_t address, const void* buf
   fxl::RefPtr<LinuxTask> memory_task;
   for (auto& [pid, task] : tasks_) {
     stops.push_back(std::make_unique<LinuxSuspendHandle>(task));
-    if (task->is_exiting())
+    if (task->is_exiting() || task->exec_pending_)
       continue;
     if (!task->is_suspended())
       return task->last_error();
@@ -398,7 +421,7 @@ std::vector<debug_ipc::MemoryBlock> LinuxProcessHandle::ReadMemoryBlocks(uint64_
   // boundary so a hole cannot hide readable memory after it.
   uint64_t end = address + size;
   std::vector<uint64_t> boundaries;
-  for (const auto& map : linux::GetMaps(task_->pid())) {
+  for (const auto& map : linux::GetMaps(MemoryPid())) {
     if (map.range.begin() > address && map.range.begin() < end)
       boundaries.push_back(map.range.begin());
     if (map.range.end() > address && map.range.end() < end)
@@ -558,34 +581,93 @@ void LinuxProcessHandle::OnVforkStarting(std::unique_ptr<LinuxExceptionHandle> e
   auto child = exception->task();
   vfork_children_[child->pid()] = child;
   child->SetObserver(this);
+  if (vfork_children_.size() == 1)
+    SuspendForVfork();
+}
+
+void LinuxProcessHandle::SuspendForVfork() {
   if (auto status = observer_->OnVfork(true); status.has_error()) {
     LOGS(Error) << "Cannot prepare shared vfork image: " << status.message();
-    kill(child->pid(), SIGKILL);
+    for (const auto& [pid, child] : vfork_children_)
+      kill(pid, SIGKILL);
   }
 }
 
 void LinuxProcessHandle::OnVforkFinished(fxl::RefPtr<LinuxTask> child, bool exec) {
-  auto status = observer_->OnVfork(false);
-  if (status.has_error())
-    LOGS(Error) << "Cannot restore parent after vfork: " << status.message();
   vfork_children_.erase(child->pid());
+  if (vfork_children_.empty()) {
+    if (auto status = observer_->OnVfork(false); status.has_error())
+      LOGS(Error) << "Cannot restore parent after vfork: " << status.message();
+  }
   if (exec)
     observer_->OnProcessStarting(std::make_unique<LinuxProcessHandle>(child));
   else
     child->SetObserver(nullptr);
 }
 
-void LinuxProcessHandle::OnExec(LinuxTask* task, int former_tid) {
-  for (auto& [pid, old_task] : tasks_) {
-    if (old_task.get() != task) {
-      old_task->Forget();
-      old_task->SetObserver(nullptr);
-    }
+fxl::RefPtr<LinuxTask> LinuxProcessHandle::FindSurvivingLeader() const {
+  fxl::RefPtr<LinuxTask> fallback;
+  for (const auto& [tid, member] : tasks_) {
+    if (tid == task_->pid() || tid != member->tgid())
+      continue;
+    if (!member->is_exiting() && !member->exec_pending_)
+      return member;
+    fallback = member;
   }
-  tasks_.clear();
-  tasks_[task->pid()] = task_;
-  if (observer_)
+  return fallback;
+}
+
+void LinuxProcessHandle::ChangeLeader(fxl::RefPtr<LinuxTask> leader,
+                                      std::optional<int64_t> exit_code) {
+  int previous = task_->pid();
+  task_ = std::move(leader);
+  for (const auto& [tid, member] : tasks_) {
+    member->process_->debugger_process = member->tgid() == task_->pid() ? nullptr : task_->process_;
+  }
+  observer_->OnProcessLeaderChanged(previous, exit_code);
+}
+
+void LinuxProcessHandle::RemoveExecThreads(LinuxTask* leader, bool notify) {
+  std::vector<fxl::RefPtr<LinuxTask>> removed;
+  // A worker exec changes its TID to the TGID and destroys only its own kernel siblings.
+  for (auto it = tasks_.begin(); it != tasks_.end();) {
+    auto task = it->second;
+    if (task->tgid() != leader->tgid()) {
+      ++it;
+      continue;
+    }
+    it = tasks_.erase(it);
+    if (task.get() != leader) {
+      task->Forget();
+      task->SetObserver(nullptr);
+    }
+    if (notify)
+      removed.push_back(std::move(task));
+  }
+  // Finishing a step-over can write to the old image. Remove the entire execing group first.
+  for (const auto& task : removed) {
+    ++task->suspend_count_;
+    observer_->OnThreadExiting(
+        std::make_unique<LinuxExceptionHandle>(debug_ipc::ExceptionType::kThreadExiting, task));
+  }
+}
+
+void LinuxProcessHandle::OnExec(LinuxTask* task, int former_tid) {
+  auto successor = task == task_.get() ? FindSurvivingLeader() : nullptr;
+  if (!successor && task == task_.get()) {
+    RemoveExecThreads(task, false);
+    tasks_[task->pid()] = task_;
     observer_->OnExec();
+    return;
+  }
+
+  // Only the execing group has a new image. Keep the surviving threads, stops,
+  // and breakpoints in their existing debugger process.
+  RemoveExecThreads(task, true);
+  if (successor)
+    ChangeLeader(std::move(successor), std::nullopt);
+  task->process_->debugger_process.reset();
+  observer_->OnProcessStarting(std::make_unique<LinuxProcessHandle>(fxl::RefPtr<LinuxTask>(task)));
 }
 
 void LinuxProcessHandle::OnExited(LinuxTask* task,
@@ -595,10 +677,20 @@ void LinuxProcessHandle::OnExited(LinuxTask* task,
   tasks_.erase(task->pid());
   if (!observer_)
     return;
-  // Linux delays the leader's final wait status until all threads have exited.
-  if (task->pid() == task_->pid()) {
-    // Thread is the main thread of this process.
-    observer_->OnProcessTerminated();
+  if (killing_ && task_->is_exiting()) {
+    if (tasks_.empty())
+      observer_->OnProcessTerminated();
+    else
+      observer_->OnThreadExiting(std::move(exception));
+    return;
+  }
+  if (task == task_.get()) {
+    if (auto successor = FindSurvivingLeader()) {
+      observer_->OnThreadExiting(std::move(exception));
+      ChangeLeader(std::move(successor), task->process_exit_code());
+    } else {
+      observer_->OnProcessTerminated();
+    }
   } else {
     observer_->OnThreadExiting(std::move(exception));
   }
@@ -622,6 +714,8 @@ void LinuxProcessHandle::OnThreadStarting(std::unique_ptr<LinuxExceptionHandle> 
   // the process.
   tasks_[exception->task()->pid()] = exception->task();
   exception->task()->SetObserver(this);
+  if (killing_ && exception->task()->pid() == exception->task()->tgid())
+    kill(exception->task()->pid(), SIGKILL);
   observer_->OnThreadStarting(std::move(exception));
 }
 

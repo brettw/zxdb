@@ -38,6 +38,7 @@ class LocalStreamBackend : public debug::BufferedStream {
   virtual void HandleNotifyFilterCreated(debug_ipc::NotifyFilterCreated) {}
   virtual void HandleNotifyIO(debug_ipc::NotifyIO) {}
   virtual void HandleNotifyModules(debug_ipc::NotifyModules) {}
+  virtual void HandleNotifyProcessLeaderChanged(debug_ipc::NotifyProcessLeaderChanged) {}
   virtual void HandleNotifyProcessExiting(debug_ipc::NotifyProcessExiting) {}
   virtual void HandleNotifyProcessStarting(debug_ipc::NotifyProcessStarting) {}
   virtual void HandleNotifyThreadExiting(debug_ipc::NotifyThreadExiting) {}

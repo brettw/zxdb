@@ -1,9 +1,8 @@
 # Standalone zxdb
 
 This repository builds the Fuchsia debugger as a standalone Linux executable for x86-64
-and little-endian arm64 with an integrated local debug agent. It includes the console,
-Debug Adapter Protocol (DAP) server, ELF/DWARF symbols, expression evaluation,
-symbol downloads, and minidump reading.
+and little-endian arm64. It includes the console, Debug Adapter Protocol (DAP) server, ELF/DWARF
+symbols, expression evaluation, symbol downloads, and minidump reading.
 
 zxdb reads DWARF from ELF executables, shared libraries, and separate debug
 files, including `.dwo` and `.dwp`. The loader accepts little-endian ELF32 and ELF64.
@@ -95,9 +94,14 @@ that command. The program's signal handler then runs, or the kernel takes
 the default action. zxdb consumes traps from its own breakpoints and steps.
 The `second-chance-exceptions` setting applies to Fuchsia targets.
 
-The Linux agent follows threads, private forks, and vfork on both architectures.
-If a process creates a non-thread child with `CLONE_VM` outside vfork, zxdb
-stops the parent and child. Use `detach` to release them safely.
+On native x86-64 and arm64, the Linux agent follows threads, private forks,
+vfork, and children created with `CLONE_VM`. A child that shares memory
+outside vfork appears as a thread of the same debugger process. Both can run
+and hit the same breakpoint. If either execs, zxdb separates the two images.
+When the original group exits or execs, the surviving image keeps its zxdb
+process number, stopped threads, and breakpoints. The console reports the PID
+of the group that now represents it. If the kernel doesn't expose whether a
+clone shares memory, zxdb holds the parent and child stopped until detach.
 
 To debug a program that is already running, use `attach <pid>` or
 `attach <name>`. A name matches part of the command name or the executable

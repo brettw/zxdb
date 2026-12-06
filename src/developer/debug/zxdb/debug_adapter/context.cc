@@ -520,6 +520,11 @@ void DebugAdapterContext::OnThreadPaused(Thread* thread) {
 
 void DebugAdapterContext::DidUpdateStackFrames(Thread* thread) { DeleteFrameIdsForThread(thread); }
 
+void DebugAdapterContext::DidChangeProcessLeader(
+    Process* process, const debug_ipc::NotifyProcessLeaderChanged& notify) {
+  DidCreateProcess(process, notify.timestamp);
+}
+
 void DebugAdapterContext::DidCreateProcess(Process* process, uint64_t timestamp) {
   dap::ProcessEvent event;
   event.name = process->GetName();

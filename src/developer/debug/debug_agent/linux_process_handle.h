@@ -65,6 +65,14 @@ class LinuxProcessHandle final : public ProcessHandle, public LinuxTaskObserver 
   debug::Result<std::vector<debug_ipc::AddressRegion>, debug::Status> ReadAddressSpace(
       uint64_t address) const;
 
+  // A member that still owns the current image, including during deferred exec delivery.
+  int MemoryPid() const;
+
+  fxl::RefPtr<LinuxTask> FindSurvivingLeader() const;
+  void ChangeLeader(fxl::RefPtr<LinuxTask> leader, std::optional<int64_t> exit_code);
+  void SuspendForVfork();
+  void RemoveExecThreads(LinuxTask* leader, bool notify);
+
   // LinuxTaskObserver implementation.
   void OnUnsupportedClone(std::unique_ptr<LinuxExceptionHandle> exception) override;
   void OnVforkStarting(std::unique_ptr<LinuxExceptionHandle> exception) override;
@@ -84,6 +92,7 @@ class LinuxProcessHandle final : public ProcessHandle, public LinuxTaskObserver 
   std::map<int, fxl::RefPtr<LinuxTask>> vfork_children_;
   std::map<int, std::unique_ptr<LinuxExceptionHandle>> unsupported_children_;
 
+  bool killing_ = false;
   ProcessHandleObserver* observer_ = nullptr;
 };
 

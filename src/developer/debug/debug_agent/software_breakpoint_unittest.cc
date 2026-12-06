@@ -135,6 +135,21 @@ void CheckVectorContainsElements(const debug::FileLineFunction& location, const 
 
 }  // namespace
 
+TEST(ProcessBreakpoint, DeferNewBreakpointDuringVfork) {
+  TestProcessDelegate delegate;
+  Breakpoint breakpoint(&delegate);
+  ASSERT_TRUE(breakpoint.SetSettings({.type = debug_ipc::BreakpointType::kSoftware}).ok());
+  MockProcess process(nullptr, 1234, "process");
+  LoadOriginalMemory(process.mock_process_handle());
+  ProcessHandleObserver& observer = process;
+  ASSERT_TRUE(observer.OnVfork(true).ok());
+  ASSERT_TRUE(process.RegisterBreakpoint(&breakpoint, kAddress).ok());
+  EXPECT_TRUE(MemoryContainsOriginal(process.mock_process_handle(), kAddress));
+  ASSERT_TRUE(observer.OnVfork(false).ok());
+  EXPECT_TRUE(MemoryContainsBreak(process.mock_process_handle(), kAddress));
+  process.UnregisterBreakpoint(&breakpoint, kAddress);
+}
+
 TEST(ProcessBreakpoint, InstallAndFixup) {
   TestProcessDelegate process_delegate;
 

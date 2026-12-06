@@ -57,7 +57,7 @@ debug::Status SoftwareBreakpoint::Update() {
 
   if (sw_bp_count == 0 && installed_) {
     return Uninstall();
-  } else if (sw_bp_count > 0 && !installed_) {
+  } else if (sw_bp_count > 0 && !installed_ && !process_->vfork_active()) {
     return Install();
   }
 
@@ -137,7 +137,7 @@ debug::Status SoftwareBreakpoint::UninstallFromMemorySpace(ProcessHandle& proces
 }
 
 void SoftwareBreakpoint::FixupMemoryBlock(debug_ipc::MemoryBlock* block) {
-  if (block->data.empty())
+  if (!installed_ || block->data.empty())
     return;  // Nothing to do.
   FX_DCHECK(static_cast<size_t>(block->size) == block->data.size());
 

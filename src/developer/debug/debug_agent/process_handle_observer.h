@@ -6,6 +6,7 @@
 #define SRC_DEVELOPER_DEBUG_DEBUG_AGENT_PROCESS_HANDLE_OBSERVER_H_
 
 #include <memory>
+#include <optional>
 
 #include "src/developer/debug/debug_agent/arch_types.h"
 #include "src/developer/debug/shared/status.h"
@@ -20,6 +21,9 @@ class ProcessHandleObserver {
  public:
   virtual SoftwareBreakpointInstructions GetSoftwareBreakpointInstructions() const { return {}; }
   virtual debug::Status OnVfork(bool starting) = 0;
+  // Linux retains the debugger process for a shared image when its representative
+  // exits or execs. The process handle now reports the surviving group's PID.
+  virtual void OnProcessLeaderChanged(uint64_t previous, std::optional<int64_t> exit_code) {}
   virtual void OnExec() = 0;
   virtual void OnProcessTerminated() = 0;
   virtual void OnThreadStarting(std::unique_ptr<ExceptionHandle> exception) = 0;

@@ -125,8 +125,9 @@ void HardwareBreakpoint::EndStepOver(DebuggedThread* thread) {
   thread->set_stepping_over_breakpoint(false);
   current_stepping_over_threads_.erase(thread->koid());
 
-  // We reinstall this breakpoint for the thread.
-  Install(thread);
+  // A departing thread can already be executing a different image under the same TID.
+  if (process_->GetThread(thread->koid()) == thread)
+    Install(thread);
 
   // Tell the process we're done stepping over.
   process_->OnBreakpointFinishedSteppingOver();

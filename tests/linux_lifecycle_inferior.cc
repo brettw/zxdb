@@ -9,6 +9,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <thread>
@@ -142,18 +144,98 @@ int main(int argc, char** argv) {
       _exit(7);
     }).detach();
     pthread_exit(nullptr);
-  } else if (!strcmp(argv[1], "clone-process") || !strcmp(argv[1], "clone-vm")) {
+  } else if (!strcmp(argv[1], "clone-process") || !strncmp(argv[1], "clone-vm", 8)) {
     size_t size = 1024 * 1024;
     void* stack = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stack == MAP_FAILED)
       return 3;
-    int flags = !strcmp(argv[1], "clone-vm") ? CLONE_VM : 0;
-    pid_t pid = clone([](void*) { return 7; }, static_cast<char*>(stack) + size, flags, nullptr);
+    const bool shared = strcmp(argv[1], "clone-process") != 0;
+    const bool split = !strncmp(argv[1], "clone-vm-parent-", 16);
+    const bool breakpoint = !strcmp(argv[1], "clone-vm-breakpoint");
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    if ((split || breakpoint) && sigprocmask(SIG_BLOCK, &set, nullptr) != 0)
+      return 3;
+    auto run_child = [](void* argument) {
+      auto args = static_cast<char**>(argument);
+      if (!strcmp(args[1], "clone-vm-parent-stopped")) {
+        StepFirst();
+        return write(STDOUT_FILENO, "survivor resumed\n", 17) == 17 ? 7 : 3;
+      }
+      if (!strcmp(args[1], "clone-vm-parent-vfork")) {
+        pid_t original = getppid();
+        pid_t child = vfork();
+        if (child == 0) {
+          kill(original, SIGKILL);
+          // Stay in the shared image until the tracer reaps the original leader.
+          for (int i = 0; i != 3000; ++i) {
+            if (kill(original, 0) < 0)
+              _exit(7);
+            usleep(1000);
+          }
+          _exit(3);
+        }
+        int status;
+        if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
+            WEXITSTATUS(status) != 7)
+          return 3;
+      }
+      if (!strcmp(args[1], "clone-vm-exec")) {
+        execl(args[0], args[0], "output", nullptr);
+        return 3;
+      }
+      if (!strncmp(args[1], "clone-vm-parent-", 16) || !strcmp(args[1], "clone-vm-breakpoint")) {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR1);
+        int sig;
+        if (sigwait(&set, &sig) != 0)
+          return 3;
+        StepFirst();
+      }
+      return 7;
+    };
+    int flags = (shared ? CLONE_VM : 0) | (breakpoint ? SIGCHLD : 0);
+    pid_t pid = clone(run_child, static_cast<char*>(stack) + size, flags, argv);
+    if (pid < 0)
+      return 3;
+    if (split) {
+      if (!strcmp(argv[1], "clone-vm-parent-stopped")) {
+        HardwareTarget();
+        _exit(21);
+      }
+      if (!strcmp(argv[1], "clone-vm-parent-vfork")) {
+        for (;;)
+          pause();
+      }
+      if (!strcmp(argv[1], "clone-vm-parent-exit"))
+        _exit(7);
+      char child_pid[32];
+      snprintf(child_pid, sizeof(child_pid), "%d", pid);
+      const char* mode =
+          !strcmp(argv[1], "clone-vm-parent-breakpoint") ? "wake-child" : "wait-child";
+      execl(argv[0], argv[0], mode, child_pid, nullptr);
+      return 3;
+    }
+    if (breakpoint && kill(pid, SIGUSR1) < 0)
+      return 3;
     int status;
-    if (pid < 0 || waitpid(pid, &status, __WCLONE) != pid || !WIFEXITED(status) ||
+    if (waitpid(pid, &status, __WALL) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 7)
+      return 3;
+    if (breakpoint)
+      StepFirst();
+    munmap(stack, size);
+  } else if ((!strcmp(argv[1], "wait-child") || !strcmp(argv[1], "wake-child")) && argc == 3) {
+    bool wake_child = !strcmp(argv[1], "wake-child");
+    if (wake_child && kill(atoi(argv[2]), SIGUSR1) < 0)
+      return 3;
+    int status;
+    if (waitpid(atoi(argv[2]), &status, __WALL) < 0 || !WIFEXITED(status) ||
         WEXITSTATUS(status) != 7)
       return 3;
-    munmap(stack, size);
+    if (wake_child)
+      StepFirst();
   } else if (!strcmp(argv[1], "fork")) {
     pid_t pid = fork();
     if (pid == 0)

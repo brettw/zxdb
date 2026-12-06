@@ -40,6 +40,8 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
  public:
   int pid() const { return pid_; }
   int tgid() const { return process_->tgid; }
+  int debugger_pid() const { return debugger_process()->tgid; }
+  fxl::RefPtr<LinuxTask> OpenDebuggerProcess() const;
   int process_exit_code() const { return process_->exit_code; }
 
   // Open an unattached task in this thread group. Process identity and exit status
@@ -110,13 +112,20 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   };
 
   friend LinuxBinaryLauncher;
+  friend class LinuxProcessHandle;
   friend LinuxExceptionHandle;
   friend LinuxSuspendHandle;
 
   struct ProcessState {
     const int tgid;
+    // Set only for another kernel thread group using the debugger target's image.
+    std::shared_ptr<ProcessState> debugger_process;
     int exit_code = -1;
   };
+
+  const std::shared_ptr<ProcessState>& debugger_process() const {
+    return process_->debugger_process ? process_->debugger_process : process_;
+  }
 
   // Depending on how a task is created, it might already be attached via ptrace. If so, set
   // is_attached to prevent re-attempting to attach.
@@ -169,8 +178,8 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
 
   // Tokens express intent; stopped_ records a collected kernel stop.
   bool unsupported_abi_ = false;
-  bool possibly_shared_clone_ = false;
-  // Only needed when the clone flags were unreadable and the child may own copied traps.
+  std::optional<bool> shares_parent_vm_;
+  // Parent of a clone whose address-space relationship could not be established.
   fxl::WeakPtr<LinuxTask> unknown_clone_parent_;
   bool unsupported_shared_clone_ = false;
   bool initial_stop_pending_ = false;
@@ -194,6 +203,8 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   // The debug registers from before the first write. See WriteDebugRegisters().
   std::optional<zx_thread_state_debug_regs_t> original_debug_regs_;
 
+  // A synchronous suspension can collect exec before the observer receives the event.
+  bool exec_pending_ = false;
   bool exiting_ = false;
 
   fxl::WeakPtrFactory<LinuxTask> weak_factory_;

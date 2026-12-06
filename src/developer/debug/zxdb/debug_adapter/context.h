@@ -97,6 +97,8 @@ class DebugAdapterContext : public ThreadObserver,
   void DidUpdateStackFrames(Thread* thread) override;
 
   // ProcessObserver implementation:
+  void DidChangeProcessLeader(Process* process,
+                              const debug_ipc::NotifyProcessLeaderChanged& notify) override;
   void DidCreateProcess(Process* process, uint64_t timestamp) override;
   void WillDestroyProcess(Process* process, DestroyReason reason, int exit_code,
                           uint64_t timestamp) override;

@@ -84,7 +84,7 @@ std::unique_ptr<ThreadHandle> LinuxExceptionHandle::GetThreadHandle() const {
 }
 
 std::unique_ptr<ProcessHandle> LinuxExceptionHandle::GetProcessHandle() const {
-  return std::make_unique<LinuxProcessHandle>(task_->OpenTaskInGroup(task_->tgid()));
+  return std::make_unique<LinuxProcessHandle>(task_->OpenDebuggerProcess());
 }
 
 debug_ipc::ExceptionType LinuxExceptionHandle::GetType(const ThreadHandle& thread) const {
@@ -125,7 +125,7 @@ debug_ipc::ExceptionRecord LinuxExceptionHandle::GetRecord() const {
   return record;
 }
 
-uint64_t LinuxExceptionHandle::GetPid() const { return task_->tgid(); }
+uint64_t LinuxExceptionHandle::GetPid() const { return task_->debugger_pid(); }
 
 uint64_t LinuxExceptionHandle::GetTid() const { return task_->pid(); }
 }  // namespace debug_agent

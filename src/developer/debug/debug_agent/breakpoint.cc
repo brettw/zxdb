@@ -214,6 +214,25 @@ debug::Status Breakpoint::SetWatchpointLocations(const debug_ipc::BreakpointSett
   return result;
 }
 
+void Breakpoint::ChangeProcessKoid(zx_koid_t previous, zx_koid_t current) {
+  for (auto& location : settings_.locations) {
+    if (location.id.process == previous)
+      location.id.process = current;
+  }
+  auto move_locations = [previous, current](auto& locations) {
+    for (auto it = locations.begin(); it != locations.end();) {
+      auto entry = it++;
+      if (entry->first == previous) {
+        auto node = locations.extract(entry);
+        node.value().first = current;
+        locations.insert(std::move(node));
+      }
+    }
+  };
+  move_locations(locations_);
+  move_locations(watchpoint_locations_);
+}
+
 void Breakpoint::ForgetProcessLocations(zx_koid_t process) {
   auto in_process = [process](const auto& location) { return location.first == process; };
   std::erase_if(locations_, in_process);

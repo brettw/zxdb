@@ -182,6 +182,7 @@ class Session : public SettingStoreObserver {
   void DispatchNotifyException(const debug_ipc::NotifyException& notify, bool set_metadata = true);
   void DispatchNotifyModules(const debug_ipc::NotifyModules& notify);
   void DispatchNotifyProcessStarting(const debug_ipc::NotifyProcessStarting& notify);
+  void DispatchNotifyProcessLeaderChanged(const debug_ipc::NotifyProcessLeaderChanged& notify);
   void DispatchNotifyProcessExiting(const debug_ipc::NotifyProcessExiting& notify);
   void DispatchNotifyIO(const debug_ipc::NotifyIO& notify);
   void DispatchNotifyLog(const debug_ipc::NotifyLog& notify);

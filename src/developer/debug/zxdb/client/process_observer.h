@@ -26,6 +26,9 @@ class ProcessObserver {
   // Called after a process is created.
   virtual void DidCreateProcess(Process* process, uint64_t timestamp) {}
 
+  virtual void DidChangeProcessLeader(Process* process,
+                                      const debug_ipc::NotifyProcessLeaderChanged& notify) {}
+
   // Called after exec replaces the image, before the new module symbols load.
   virtual void DidExec(Process* process) {}
 

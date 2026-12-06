@@ -127,7 +127,8 @@ foreach(store RANGE 1 4)
   math(EXPR watched_at_store_${store} "${store} - ${watchpoint_before_store}")
 endforeach()
 
-foreach(SCENARIO IN ITEMS fault_step vfork_breakpoint exec_breakpoint hardware_breakpoints
+foreach(SCENARIO IN ITEMS fault_step vfork_breakpoint shared_clone_breakpoint shared_clone_handoff shared_clone_stopped
+                          exec_breakpoint hardware_breakpoints
                           ${extra_hardware_test} loader_hook)
   configure_file(local_${SCENARIO}.script.in local_${SCENARIO}.script @ONLY)
   add_test(NAME local_${SCENARIO}

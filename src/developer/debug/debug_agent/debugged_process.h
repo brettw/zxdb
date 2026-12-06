@@ -61,6 +61,7 @@ class DebuggedProcess : public ProcessHandleObserver {
   explicit DebuggedProcess(DebugAgent*);
   virtual ~DebuggedProcess();
 
+  bool vfork_active() const { return vfork_active_; }
   zx_koid_t koid() const { return process_handle_->GetKoid(); }
   DebugAgent* debug_agent() const { return debug_agent_; }
 
@@ -218,6 +219,7 @@ class DebuggedProcess : public ProcessHandleObserver {
   SoftwareBreakpointInstructions GetSoftwareBreakpointInstructions() const override;
   debug::Status OnVfork(bool starting) override;
   void OnExec() override;
+  void OnProcessLeaderChanged(uint64_t previous, std::optional<int64_t> exit_code) override;
   void OnProcessTerminated() override;
   void OnThreadStarting(std::unique_ptr<ExceptionHandle> exception) override;
   void OnThreadExiting(std::unique_ptr<ExceptionHandle> exception) override;
@@ -232,8 +234,7 @@ class DebuggedProcess : public ProcessHandleObserver {
   void InstallLoaderBreakpoint(bool allow_entry);
 #endif
 
-  void OnStdout(bool close);
-  void OnStderr(bool close);
+  void SetOutput(debug_ipc::NotifyIO::Type type, OwnedStdioHandle handle);
 
   // Sends a IO notification over to the client.
   void SendIO(debug_ipc::NotifyIO::Type, const std::vector<char>& data);
@@ -264,7 +265,7 @@ class DebuggedProcess : public ProcessHandleObserver {
   bool suspend_new_threads_ = false;
   bool reset_modules_ = false;
   std::vector<std::unique_ptr<SuspendHandle>> vfork_stops_;
-  std::vector<fxl::WeakPtr<ProcessBreakpoint>> vfork_breakpoints_;
+  bool vfork_active_ = false;
 
   // Maps addresses to the ProcessBreakpoint at a location.
   std::map<uint64_t, std::unique_ptr<SoftwareBreakpoint>> software_breakpoints_;
@@ -274,8 +275,8 @@ class DebuggedProcess : public ProcessHandleObserver {
   std::deque<StepOverTicket> step_over_queue_;
 
   // Non-null only if the corresponding stream is hooked up.
-  std::unique_ptr<BufferedStdioHandle> stdout_;
-  std::unique_ptr<BufferedStdioHandle> stderr_;
+  struct CapturedOutput;
+  std::shared_ptr<CapturedOutput> output_;
 
   // Whether this process was obtained from limbo or not. The agent will check this information
   // when it tries to kill this process in order to determine whether the ZX_ERR_BAD_ACCESS is

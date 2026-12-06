@@ -57,6 +57,7 @@ class DebugAgent : public RemoteAPI, public Breakpoint::ProcessDelegate, public 
   fxl::WeakPtr<DebugAgent> GetWeakPtr();
 
   SystemInterface& system_interface() { return *system_interface_; }
+  void ChangeProcessKoid(zx_koid_t previous, zx_koid_t current);
   void ForgetProcessBreakpointLocations(zx_koid_t process);
   const std::map<uint32_t, Breakpoint>& breakpoints() { return breakpoints_; }
 

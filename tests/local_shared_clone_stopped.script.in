@@ -1,0 +1,18 @@
+[zxdb] set console-mode = shell
+[zxdb] break --one-shot --stop=thread HardwareTarget
+Created Breakpoint
+[zxdb] break --one-shot --stop=thread StepFirst
+Created Breakpoint
+[zxdb] run @CMAKE_CURRENT_BINARY_DIR@/linux_lifecycle_inferior clone-vm-parent-stopped
+## allow-out-of-order-output
+on bp 1
+on bp 2
+[zxdb] thread 1 continue
+exited with code 21. Process 1 continues with PID
+[zxdb] thread 2 backtrace
+StepFirst
+[zxdb] thread 2 continue
+## allow-out-of-order-output
+survivor resumed
+Process 1 exited with code 7.
+[zxdb] quit

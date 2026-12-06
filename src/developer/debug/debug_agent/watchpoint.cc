@@ -125,7 +125,8 @@ debug::Status Watchpoint::DisableForStep(DebuggedThread* thread) {
 }
 
 void Watchpoint::RestoreAfterStep(DebuggedThread* thread) {
-  if (current_stepping_over_threads_.erase(thread->koid()))
+  if (current_stepping_over_threads_.erase(thread->koid()) &&
+      process_->GetThread(thread->koid()) == thread)
     Install(thread);
 }
 

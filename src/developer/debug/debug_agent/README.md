@@ -185,9 +185,19 @@ Callers and implementations must preserve these invariants:
   child restores the original instructions saved when the agent collected its
   parent's fork event, including when detach cancels delivery of that event.
 - Linux system information reports the kernel name and release from `uname`.
-  An exception identifies its process by the thread group ID. Opening a handle
-  to inspect that process leaves ptrace event delivery with its owner. The
-  handle retains the thread group ID and shares the leader's final wait status.
+  Exceptions identify the debugger process that owns the address space. An
+  inspection handle shares that process's exit status and leaves ptrace events
+  with the attached handle.
+- A traced non-thread `CLONE_VM` child outside vfork joins its parent's
+  debugger process. Its kernel thread group remains distinct for exec, exit
+  and signal delivery. Exec splits off the group that replaced its image. If
+  the original group leaves first, a surviving group supplies the PID of the
+  existing debugger process. Its thread stops, signal dispositions, installed
+  breakpoints, step-over queue, and vfork holds stay with the image. Followed
+  descendants that inherit captured output share its pipe reader. Detach releases all groups in the target.
+  When the kernel denies `KCMP_VM`, the agent can identify legacy `clone` from
+  register arguments. It holds an indeterminate non-thread clone through detach
+  because another thread could have changed the `clone3` argument block.
 - The Linux launcher opens the configured stdin path for each launch.
   The default is `/dev/null`. Stdout and stderr use the usual capture pipes.
   Opening a named pipe returns immediately. Start the writer before launch

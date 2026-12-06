@@ -188,6 +188,9 @@ Public headers expose these client classes and observers:
 
 ## Invariants
 
+A Linux shared-image leader change updates the PID and name on the existing
+process. Its threads, frames, symbols and breakpoint locations stay valid.
+
 Callers and implementations must preserve these invariants:
 
 - `Session` and `System` maintain a 1:1 lifecycle correspondence, and `Session`
