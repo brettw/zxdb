@@ -14,6 +14,7 @@
 #include "src/developer/debug/debug_agent/job_handle.h"
 #include "src/developer/debug/debug_agent/process_handle.h"
 #include "src/developer/debug/ipc/records.h"
+#include "src/developer/debug/shared/platform.h"
 
 namespace debug_agent {
 
@@ -30,6 +31,8 @@ class SystemInterface {
 
   // SystemInterface shouldn't be movable because ComponentManager keeps a pointer to us.
   SystemInterface(SystemInterface&&) = delete;
+
+  virtual debug::Platform GetPlatform() const { return debug::CurrentSystemPlatform(); }
 
   // Returns system statistics.
   virtual uint32_t GetNumCpus() const = 0;

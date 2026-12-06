@@ -35,7 +35,7 @@ namespace debug_ipc {
 // CURRENT_SUPPORTED_API_LEVEL is equal to the numbered API level currently represented by "NEXT".
 // If not, continue reading the comments below.
 
-constexpr uint32_t kCurrentProtocolVersion = 79;
+constexpr uint32_t kCurrentProtocolVersion = 80;
 
 // How to decide kMinimumProtocolVersion
 // -------------------------------------
@@ -342,7 +342,7 @@ struct PauseReply {
 struct ResumeRequest {
   enum class How : uint32_t {
     kResolveAndContinue = 0,  // Marks the exception as handled and continues executions.
-    kForwardAndContinue,      // Marks the exception as second-chance and continues executions.
+    kForwardAndContinue,      // Forwards the exception to the program and continues execution.
     kStepInstruction,         // Step |count| machine instructions.
     kStepInRange,             // Step until control exits an address range.
 
@@ -371,8 +371,13 @@ struct ResumeRequest {
   uint64_t range_begin = 0;
   uint64_t range_end = 0;
 
+  // Deliver the pending program exception when resuming in a step mode.
+  bool forward_on_step = false;
+
   void Serialize(Serializer& ser, uint32_t ver) {
     ser | ids | how | count | range_begin | range_end;
+    if (ver >= 80)
+      ser | forward_on_step;
   }
 };
 struct ResumeReply {

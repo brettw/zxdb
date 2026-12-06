@@ -87,10 +87,10 @@ fit::result<debug::Status, debug_ipc::ExceptionStrategy> LinuxExceptionHandle::G
 }
 
 debug::Status LinuxExceptionHandle::SetStrategy(debug_ipc::ExceptionStrategy strategy) {
-  if (strategy != debug_ipc::ExceptionStrategy::kSecondChance)
-    return debug::Status("Unsupported Linux exception strategy.");
-  resolution_ = Resolution::kTryNext;
-  return debug::Status();
+  if (strategy == debug_ipc::ExceptionStrategy::kFirstChance)
+    return {};
+  return debug::Status(debug::Status::kNotSupported,
+                       "Linux supports only first-chance exceptions.");
 }
 
 debug_ipc::ExceptionRecord LinuxExceptionHandle::GetRecord() const {

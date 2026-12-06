@@ -51,10 +51,12 @@ const char kContinueHelp[] = R"(
 Options
 
   --forward | -f
-      This is a directive that the relevant exception(s) should not be marked
-      as handled, but rather forwarded as 'second-chance' in which the
-      process-level handler is given a chance to resolve the exception before
-      the debugger inspects it again.
+      On Linux, deliver the pending program signal even when resuming an
+      interrupted stepping command. With no stepping command active, plain
+      "continue" already forwards faults such as SIGSEGV. The debugger
+      consumes traps from its own breakpoints and steps.
+      On Fuchsia, forward the exception to the program and let the debugger
+      inspect it again if it remains unhandled.
 
 Examples
 

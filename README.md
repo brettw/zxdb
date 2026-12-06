@@ -70,6 +70,14 @@ only to programs that it launched. An exception is a debugger with
 When the kernel denies an attach, the error message names this setting as a
 possible cause and tells how to remove the restriction.
 
+On Linux, zxdb stops at a page fault before the program receives `SIGSEGV`.
+Inspect the fault with `backtrace` or `regs`. Plain `continue` delivers the
+signal when no stepping command is active. If a command such as `until`
+was interrupted, use `continue --forward` to deliver the signal and resume
+that command. The program's signal handler then runs, or the kernel takes
+the default action. zxdb consumes traps from its own breakpoints and steps.
+The `second-chance-exceptions` setting applies to Fuchsia targets.
+
 To debug a program that is already running, use `attach <pid>` or
 `attach <name>`. A name matches part of the command name or the executable
 path. With `attach --exact`, the name must equal one of these or its base name.

@@ -14,6 +14,12 @@
 namespace {
 volatile sig_atomic_t signals = 0;
 void SignalHandler(int) { signals = signals + 1; }
+
+// FaultFirst and PageFault each start with a two-byte instruction.
+void SkipFault(int, siginfo_t*, void* context) {
+  static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_RIP] += 2;
+  signals = signals + 1;
+}
 }  // namespace
 
 extern "C" __attribute__((naked, noinline)) void StepFirst() { asm volatile("nop\nnop\nret"); }
@@ -27,6 +33,12 @@ extern "C" __attribute__((noinline)) void WatchStart() { asm volatile(""); }
 extern "C" __attribute__((noinline)) void HardwareTarget() { asm volatile(""); }
 
 extern "C" __attribute__((naked, noinline)) void FaultFirst() { asm volatile("ud2\nret"); }
+
+extern "C" __attribute__((naked, noinline)) void PageFault(const void*) {
+  asm volatile("movl (%rdi), %eax\nret");
+}
+
+unsigned long page_fault_address = reinterpret_cast<unsigned long>(&PageFault);
 
 int main(int argc, char** argv) {
   if (argc < 2)
@@ -60,10 +72,7 @@ int main(int argc, char** argv) {
   } else if (!strcmp(argv[1], "fault-step")) {
     struct sigaction action{};
     action.sa_flags = SA_SIGINFO;
-    action.sa_sigaction = [](int, siginfo_t*, void* context) {
-      static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_RIP] += 2;
-      signals = signals + 1;
-    };
+    action.sa_sigaction = SkipFault;
     sigaction(SIGILL, &action, nullptr);
     std::atomic<bool> done = false;
     std::thread peer([&] {
@@ -75,6 +84,18 @@ int main(int argc, char** argv) {
     peer.join();
     if (signals != 1)
       return 5;
+  } else if (!strcmp(argv[1], "page-fault")) {
+    void* page = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    struct sigaction action{};
+    action.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    action.sa_sigaction = SkipFault;
+    if (page == MAP_FAILED || sigaction(SIGSEGV, &action, nullptr) != 0)
+      return 3;
+    PageFault(page);
+    if (signals != 1)
+      return 5;
+    PageFault(page);  // SA_RESETHAND restored the fatal default disposition.
+    return 6;
   } else if (!strcmp(argv[1], "group-stop")) {
     raise(SIGSTOP);
   } else if (!strcmp(argv[1], "stepi")) {
@@ -131,7 +152,9 @@ int main(int argc, char** argv) {
   } else if (!strcmp(argv[1], "trap")) {
     signal(SIGTRAP, SignalHandler);
     asm volatile(".byte 0xf1");
-    if (signals != 1)
+    asm volatile("int3");
+    raise(SIGTRAP);
+    if (signals != 3)
       return 5;
   } else if (!strcmp(argv[1], "exec-same")) {
     StepFirst();

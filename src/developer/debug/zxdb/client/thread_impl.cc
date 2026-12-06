@@ -100,16 +100,10 @@ void ThreadImpl::Continue(bool forward_exception) {
   request.ids.push_back({.process = process_->GetKoid(), .thread = koid_});
 
   if (controllers_.empty()) {
-    if (!forward_exception && current_stop_info_) {
-      if (current_stop_info_->exception_type != debug_ipc::ExceptionType::kNone &&
-          !debug_ipc::IsDebug(current_stop_info_->exception_type)) {
-        // Debug exceptions are excluded since we never want to forward those.
-        forward_exception = true;
-      }
-    }
-
-    request.how = forward_exception ? debug_ipc::ResumeRequest::How::kForwardAndContinue
-                                    : debug_ipc::ResumeRequest::How::kResolveAndContinue;
+    if (current_stop_info_ &&
+        current_stop_info_->exception_type != debug_ipc::ExceptionType::kNone &&
+        !debug_ipc::IsDebug(current_stop_info_->exception_type))
+      forward_exception = true;
   } else {
     // When there are thread controllers, ask the most recent one for how to continue.
     //
@@ -132,6 +126,10 @@ void ThreadImpl::Continue(bool forward_exception) {
     // "wrong" this current behavior isn't necessarily bad.
     controllers_.back()->Log("Continuing with this controller as primary.");
     ThreadController::ContinueOp op = controllers_.back()->GetContinueOp();
+    // Delivering an exception requires running the thread. A single instruction gives a
+    // controller that requested a synthetic stop its next opportunity to inspect the stack.
+    if (op.synthetic_stop_ && forward_exception && IsBlockedOnException())
+      op = ThreadController::ContinueOp::StepInstruction();
     if (op.synthetic_stop_) {
       // Synthetic stop. Skip notifying the backend and broadcast a stop notification for the
       // current state.
@@ -144,12 +142,17 @@ void ThreadImpl::Continue(bool forward_exception) {
         }
       });
       return;
-    } else {
-      // Dispatch the continuation message.
-      request.how = op.how;
-      request.range_begin = op.range.begin();
-      request.range_end = op.range.end();
     }
+    request.how = op.how;
+    request.range_begin = op.range.begin();
+    request.range_end = op.range.end();
+  }
+
+  if (forward_exception) {
+    if (debug_ipc::ResumeRequest::MakesStep(request.how))
+      request.forward_on_step = true;
+    else
+      request.how = debug_ipc::ResumeRequest::How::kForwardAndContinue;
   }
 
   ClearState();

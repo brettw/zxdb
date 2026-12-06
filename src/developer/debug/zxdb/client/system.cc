@@ -100,10 +100,11 @@ const char* ClientSettings::System::kLanguage_Auto = "auto";
 
 const char* ClientSettings::System::kSecondChanceExceptions = "second-chance-exceptions";
 static const char* kSecondChanceExceptionsDescription =
-    R"(  List of exception types that should be handled as second-chance by
-  default; anything not in this list will be handled as first-chance. For
-  brevity two-to-three letter shorthands are used represent the types; valid
-  shorthands are:
+    R"(  On Fuchsia, the debugger lets the program handle these exception types
+  first and stops if they remain unhandled. On Linux, the debugger stops
+  before signal delivery. Use "continue --forward" to deliver the signal.
+
+  Supported Fuchsia exception types:
 
    • "gen": general
    • "pf": page faults
@@ -272,12 +273,40 @@ fxl::RefPtr<SettingSchema> CreateSchema() {
 
 // System Implementation ---------------------------------------------------------------------------
 
+bool System::SystemSettings::IsUnavailableExceptionSetting(const std::string& key) const {
+  return key == ClientSettings::System::kSecondChanceExceptions &&
+         session_->platform() != debug::Platform::kFuchsia &&
+         session_->platform() != debug::Platform::kUnknown;
+}
+
+SettingValue System::SystemSettings::GetStorageValue(const std::string& key) const {
+  if (IsUnavailableExceptionSetting(key))
+    return SettingValue(std::vector<std::string>{});
+  return MapSettingStore::GetStorageValue(key);
+}
+
+Err System::SystemSettings::SetStorageValue(const std::string& key, SettingValue value) {
+  if (IsUnavailableExceptionSetting(key)) {
+    if (!value.get_list().empty())
+      return Err(ErrType::kNotSupported, "Second-chance exceptions require a Fuchsia target.");
+    return {};
+  }
+  return MapSettingStore::SetStorageValue(key, std::move(value));
+}
+
+Err System::SystemSettings::ClearStorageValue(const std::string& key) {
+  // Keep the Fuchsia preference while another target shows an empty list.
+  if (IsUnavailableExceptionSetting(key))
+    return {};
+  return MapSettingStore::ClearStorageValue(key);
+}
+
 System::System(Session* session)
     : ClientObject(session),
       download_manager_(this),
       symbols_(std::bind_front(&DownloadManager::RequestDownload, &download_manager_),
                ParseQualifiedFunctionName),
-      settings_(GetSchema(), nullptr),
+      settings_(session),
       weak_factory_(this) {
   // Create the default target.
   AddNewTarget(std::make_unique<TargetImpl>(this));
@@ -789,18 +818,21 @@ void System::OnSettingChanged(const SettingStore& store, const std::string& sett
   } else if (setting_name == ClientSettings::System::kDebugMode) {
     debug::SetDebugLogging(store.GetBool(setting_name));
   } else if (setting_name == ClientSettings::System::kSecondChanceExceptions) {
-    debug_ipc::UpdateGlobalSettingsRequest request;
+    if (session()->is_minidump() || session()->platform() != debug::Platform::kFuchsia)
+      return;
     auto updates = ParseExceptionStrategyUpdates(store.GetList(setting_name));
     if (updates.has_error()) {
-      // TODO: handle me.
+      LOGS(Warn) << updates.err().msg();
       return;
     }
-    request.exception_strategies = updates.value();
+    debug_ipc::UpdateGlobalSettingsRequest request;
+    request.exception_strategies = updates.take_value();
     session()->remote_api()->UpdateGlobalSettings(
         request, [](const Err& err, debug_ipc::UpdateGlobalSettingsReply reply) {
-          if (reply.status.has_error()) {
-            // TODO: handle me.
-          }
+          if (err.has_error())
+            LOGS(Warn) << "Could not set exception strategies: " << err.msg();
+          else if (reply.status.has_error())
+            LOGS(Warn) << "Could not set exception strategies: " << reply.status.message();
         });
   } else if (setting_name == ClientSettings::System::kContextLines) {
     const int64_t lines = store.GetInt(ClientSettings::System::kContextLines);

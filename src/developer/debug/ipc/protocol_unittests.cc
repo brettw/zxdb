@@ -288,6 +288,7 @@ TEST(Protocol, ResumeRequest) {
   initial.count = 100;
   initial.range_begin = 0x12345;
   initial.range_end = 0x123456;
+  initial.forward_on_step = true;
 
   ResumeRequest second;
   ASSERT_TRUE(SerializeDeserialize(initial, &second));
@@ -296,6 +297,11 @@ TEST(Protocol, ResumeRequest) {
   EXPECT_EQ(initial.count, second.count);
   EXPECT_EQ(initial.range_begin, second.range_begin);
   EXPECT_EQ(initial.range_end, second.range_end);
+  EXPECT_TRUE(second.forward_on_step);
+
+  ResumeRequest older;
+  ASSERT_TRUE(SerializeDeserialize(initial, &older, 79));
+  EXPECT_FALSE(older.forward_on_step);
 }
 
 // ProcessTree -------------------------------------------------------------------------------------

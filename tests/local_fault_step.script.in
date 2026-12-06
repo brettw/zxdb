@@ -9,4 +9,20 @@ on bp 1
 Linux signal 4
 [zxdb] continue --forward
 Process 1 exited with code 7.
+[zxdb] break main
+Created Breakpoint
+[zxdb] run @CMAKE_CURRENT_BINARY_DIR@/linux_lifecycle_inferior page-fault
+on bp 2
+[zxdb] until StepFirst
+Linux signal 11 (si_code 2)
+[zxdb] print $reg(rip) == page_fault_address
+true
+[zxdb] set second-chance-exceptions = pf
+Second-chance exceptions require a Fuchsia target.
+[zxdb] continue --forward
+Linux signal 11 (si_code 2)
+[zxdb] print $reg(rip) == page_fault_address
+true
+[zxdb] continue --forward
+exited with code 139.
 [zxdb] quit

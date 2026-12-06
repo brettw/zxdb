@@ -48,6 +48,8 @@ class DebuggedThread {
   ExceptionHandle* exception_handle() { return exception_handle_.get(); }
   const ExceptionHandle* exception_handle() const { return exception_handle_.get(); }
   void set_exception_handle(std::unique_ptr<ExceptionHandle> exception) {
+    debugger_trap_ = false;
+    forward_exception_ = false;
     exception_handle_ = std::move(exception);
   }
 
@@ -189,6 +191,11 @@ class DebuggedThread {
 
   // Active if the thread is currently on an exception.
   std::unique_ptr<ExceptionHandle> exception_handle_;
+
+  // These flags belong to the current exception. A one-shot breakpoint can already
+  // have been deleted by the time the client resumes its trap.
+  bool debugger_trap_ = false;
+  bool forward_exception_ = false;
 
   // Indicates when we're single-stepping over a breakpoint. This is required because it's
   // internally generated and needs to override the run_mode_.

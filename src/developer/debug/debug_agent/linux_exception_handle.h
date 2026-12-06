@@ -37,6 +37,7 @@ class LinuxExceptionHandle : public ExceptionHandle {
   debug::Status SetResolution(Resolution resolution) override;
   fit::result<debug::Status, debug_ipc::ExceptionStrategy> GetStrategy() const override;
   debug::Status SetStrategy(debug_ipc::ExceptionStrategy strategy) override;
+  debug::Status Forward() override { return SetResolution(Resolution::kTryNext); }
   debug_ipc::ExceptionRecord GetRecord() const override;
   uint64_t GetPid() const override;
   uint64_t GetTid() const override;

@@ -9,6 +9,26 @@ on bp 1
 StepFirst
 [zxdb] print $reg(rip) == step_first_address + 1
 true
-[zxdb] continue
+[zxdb] continue --forward
 Process 1 exited with code 7.
+[zxdb] run @CMAKE_CURRENT_BINARY_DIR@/linux_lifecycle_inferior stepi
+on bp 1
+[zxdb] continue --forward
+exited with code 7.
+[zxdb] bp 1 rm
+Removed
+[zxdb] break --one-shot main
+Created Breakpoint
+[zxdb] run @CMAKE_CURRENT_BINARY_DIR@/linux_lifecycle_inferior trap
+on bp 2
+[zxdb] continue --forward
+Linux signal 5 (si_code 1)
+[zxdb] continue --forward
+🛑 main
+[zxdb] exception-info
+Linux signal 5 (si_code 128)
+[zxdb] continue --forward
+Linux signal 5 (si_code -6)
+[zxdb] continue
+exited with code 7.
 [zxdb] quit

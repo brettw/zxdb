@@ -375,6 +375,28 @@ TEST_F(ThreadImplTest, ContinueOverException) {
             debug_ipc::ResumeRequest::How::kResolveAndContinue);
 }
 
+TEST_F(ThreadImplTest, ForwardExceptionDuringRangeStep) {
+  constexpr uint64_t kProcessKoid = 1234;
+  constexpr uint64_t kThreadKoid = 5678;
+  constexpr AddressRange kRange(0x1000, 0x1010);
+  InjectProcess(kProcessKoid);
+  Thread* thread = InjectThread(kProcessKoid, kThreadKoid);
+  std::vector<std::unique_ptr<Frame>> frames;
+  frames.push_back(std::make_unique<MockFrame>(
+      &session(), thread, Location(Location::State::kAddress, kRange.begin()), 0x8000));
+  InjectExceptionWithStack(kProcessKoid, kThreadKoid, debug_ipc::ExceptionType::kPageFault,
+                           std::move(frames), true);
+  thread->AddController(std::make_unique<StepThreadController>(AddressRanges(kRange)),
+                        [](const Err& err) { ASSERT_FALSE(err.has_error()); });
+
+  thread->Continue(true);
+  const auto& resume = mock_remote_api()->last_resume();
+  EXPECT_EQ(debug_ipc::ResumeRequest::How::kStepInRange, resume.how);
+  EXPECT_EQ(kRange.begin(), resume.range_begin);
+  EXPECT_EQ(kRange.end(), resume.range_end);
+  EXPECT_TRUE(resume.forward_on_step);
+}
+
 TEST_F(ThreadImplTest, ContinueWithTestProcess) {
   constexpr uint64_t kProcessKoid = 1234;
   Process* process = InjectProcessWithModule(kProcessKoid, 0x100000);

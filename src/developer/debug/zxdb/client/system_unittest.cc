@@ -283,6 +283,29 @@ TEST_F(SystemTest, UpdateSecondChanceExceptions) {
   }
 }
 
+TEST_F(SystemTest, SecondChanceExceptionsFollowTargetPlatform) {
+  auto& settings = session().system().settings();
+  const auto* key = ClientSettings::System::kSecondChanceExceptions;
+  ASSERT_TRUE(settings.SetList(key, {"ui"}).ok());
+  sink()->global_setting_requests_.clear();
+
+  SimulateConnection(debug::Platform::kLinux);
+  EXPECT_TRUE(settings.GetList(key).empty());
+  EXPECT_EQ(ErrType::kNotSupported, settings.SetList(key, {"pf"}).type());
+  EXPECT_TRUE(settings.SetList(key, {}).ok());
+  EXPECT_TRUE(settings.ClearValue(key).ok());
+  EXPECT_TRUE(settings.GetList(key).empty());
+  EXPECT_TRUE(sink()->global_setting_requests().empty());
+
+  SimulateConnection(debug::Platform::kFuchsia);
+  EXPECT_EQ((std::vector<std::string>{"ui"}), settings.GetList(key));
+  ASSERT_EQ(1u, sink()->global_setting_requests().size());
+  for (const auto& update : sink()->global_setting_requests().front().exception_strategies) {
+    EXPECT_EQ(update.type == debug_ipc::ExceptionType::kUndefinedInstruction,
+              update.value == debug_ipc::ExceptionStrategy::kSecondChance);
+  }
+}
+
 TEST_F(SystemTest, UpdateSourceCodeContextLines) {
   System& system = session().system();
 

@@ -258,7 +258,19 @@ class System : public ClientObject,
   DownloadManager download_manager_;
   SystemSymbols symbols_;
 
-  MapSettingStore settings_;
+  class SystemSettings : public MapSettingStore {
+   public:
+    explicit SystemSettings(Session* session) : MapSettingStore(GetSchema()), session_(session) {}
+
+   private:
+    SettingValue GetStorageValue(const std::string& key) const override;
+    Err SetStorageValue(const std::string& key, SettingValue value) override;
+    Err ClearStorageValue(const std::string& key) override;
+    bool IsUnavailableExceptionSetting(const std::string& key) const;
+
+    Session* session_;
+  };
+  SystemSettings settings_;
 
   fxl::WeakPtrFactory<System> weak_factory_;
 

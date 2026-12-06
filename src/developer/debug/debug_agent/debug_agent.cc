@@ -191,7 +191,7 @@ void DebugAgent::OnHello(const debug_ipc::HelloRequest& request, debug_ipc::Hell
   // Signature is default-initialized.
   reply->version = ipc_version_;
   reply->arch = arch::GetCurrentArch();
-  reply->platform = debug::CurrentSystemPlatform();
+  reply->platform = system_interface_->GetPlatform();
 
 #if defined(__Fuchsia__)
   reply->page_size = zx_system_get_page_size();
@@ -644,6 +644,15 @@ void DebugAgent::OnLoadInfoHandleTable(const debug_ipc::LoadInfoHandleTableReque
 
 void DebugAgent::OnUpdateGlobalSettings(const debug_ipc::UpdateGlobalSettingsRequest& request,
                                         debug_ipc::UpdateGlobalSettingsReply* reply) {
+  if (system_interface_->GetPlatform() != debug::Platform::kFuchsia) {
+    if (!std::ranges::all_of(request.exception_strategies, [](const auto& update) {
+          return update.value == debug_ipc::ExceptionStrategy::kFirstChance;
+        })) {
+      reply->status = debug::Status(debug::Status::kNotSupported,
+                                    "Second-chance exceptions require a Fuchsia target.");
+    }
+    return;  // All exceptions already use first chance.
+  }
   for (const auto& update : request.exception_strategies) {
     exception_strategies_[update.type] = update.value;
   }

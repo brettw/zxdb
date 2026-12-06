@@ -174,6 +174,25 @@ TEST_F(LinuxTaskTest, GroupStopAndContinue) { RunInferior("group-stop"); }
 TEST_F(LinuxTaskTest, ForwardSignal) { RunInferior("signal"); }
 TEST_F(LinuxTaskTest, ProgramIcebpIsNotDebuggerStep) { RunInferior("trap"); }
 
+TEST_F(LinuxTaskTest, ExceptionStrategySettings) {
+  using Strategy = debug_ipc::ExceptionStrategy;
+  using Type = debug_ipc::ExceptionType;
+  DebugAgent agent(std::make_unique<LinuxSystemInterface>());
+  RemoteAPI& api = agent;
+  debug_ipc::UpdateGlobalSettingsRequest request;
+  debug_ipc::UpdateGlobalSettingsReply reply;
+  api.OnUpdateGlobalSettings(request, &reply);
+  EXPECT_TRUE(reply.status.ok());
+  request.exception_strategies.push_back({Type::kGeneral, Strategy::kFirstChance});
+  api.OnUpdateGlobalSettings(request, &reply);
+  EXPECT_TRUE(reply.status.ok());
+  request.exception_strategies.push_back({Type::kPageFault, Strategy::kSecondChance});
+  api.OnUpdateGlobalSettings(request, &reply);
+  EXPECT_EQ(debug::Status::kNotSupported, reply.status.type());
+  EXPECT_EQ(Strategy::kFirstChance, agent.GetExceptionStrategy(Type::kPageFault));
+  EXPECT_EQ(Strategy::kFirstChance, agent.GetExceptionStrategy(Type::kGeneral));
+}
+
 TEST_F(LinuxTaskTest, UnattachedSuspensionIsNotKernelStop) {
   auto task = fxl::MakeRefCounted<LinuxTask>(getpid());
   LinuxThreadHandle thread(task);

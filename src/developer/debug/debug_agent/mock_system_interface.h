@@ -23,6 +23,7 @@ class MockSystemInterface final : public SystemInterface {
   MockComponentManager& mock_component_manager() { return component_manager_; }
 
   // SystemInterface implementation:
+  debug::Platform GetPlatform() const override { return debug::Platform::kFuchsia; }
   uint32_t GetNumCpus() const override { return 2; }
   uint64_t GetPhysicalMemory() const override { return 1073741824; }  // 1GB
   std::unique_ptr<JobHandle> GetRootJob() const override;

@@ -143,6 +143,11 @@ Callers and implementations must preserve these invariants:
   watchpoint hit during a counted instruction step interrupts the step.
 - On Linux x86-64, signals sent by a user process report a general exception.
   A kernel `SIGBUS` reports unaligned access only for `BUS_ADRALN`.
+- The Linux agent reports page faults at the signal-delivery stop. It rejects
+  a second-chance strategy before applying any part of a settings update.
+  Forwarding delivers the pending program signal once when the thread resumes.
+  The agent consumes its own step and breakpoint traps, including traps from
+  breakpoints removed while the thread was stopped.
 - A failed thread stop or mapping query during Linux module enumeration preserves
   the last successful module list. If the loader list is missing or incomplete,
   the agent can discover modules from mappings. A failed ELF header or program

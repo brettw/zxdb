@@ -50,6 +50,12 @@ class ExceptionHandle {
   // Sets the handling strategy.
   virtual debug::Status SetStrategy(debug_ipc::ExceptionStrategy strategy) = 0;
 
+  // Forward a stopped exception on resume. Zircon can return an unhandled exception
+  // to the debugger. Linux delivers the pending signal to the tracee.
+  virtual debug::Status Forward() {
+    return SetStrategy(debug_ipc::ExceptionStrategy::kSecondChance);
+  }
+
   // Returns this exception info for IPC.
   //
   // Race conditions or other errors can conspire to mean the exception records are not valid. In

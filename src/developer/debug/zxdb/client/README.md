@@ -199,6 +199,11 @@ Callers and implementations must preserve these invariants:
   its context, decoder, and printer.
 - `System` always contains at least one `Target`. `System::DeleteTarget` fails
   if the target is running or is the only remaining `Target` in `System`.
+- The effective `second-chance-exceptions` list is empty on Linux. The client
+  keeps the user's Fuchsia preference across target connections and sends it
+  only to a live Fuchsia agent.
+- Explicit signal forwarding applies to the pending exception even when an
+  interrupted thread controller chooses the next step or address range.
 - A `Target` persists across process runs (`State::kNone`, `kStarting`,
   `kAttaching`, `kRunning`). A `Process` object exists only while a process is
   active, and `Process::GetTarget()` is never null.

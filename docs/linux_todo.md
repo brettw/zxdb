@@ -182,19 +182,6 @@ Sources: [Linux thread registers][linux-thread], [Linux general-register mapping
   Sources: [Linux attachment][linux-process], [Fuchsia attachment][zircon-process],
   [priority-to-attachment mapping][debugged-process].
 
-- [ ] **L18 · P2 · Define second-chance exception behavior.**
-  Fuchsia reads/writes the exception strategy through Zircon. Linux always
-  reports first chance; setting second chance merely forwards the signal on
-  resume. This is not a later debugger stop after application handling. The
-  shared `second-chance-exceptions` setting needs platform-aware semantics.
-  Linux signal number/code/address/sender reporting and `continue --forward`
-  are already implemented.
-  **Close when:** provide and test a clearly defined Linux policy for handled
-  and fatal signals, or reject the Fuchsia strategy setting on Linux while
-  retaining explicit forwarding. Do not promise Zircon exception-channel order.
-  Sources: [Linux exceptions][linux-exception],
-  [Fuchsia exceptions][zircon-exception], [shared settings][system].
-
 - [ ] **L19 · P2 · Define process grouping and job-scoped filters.**
   Fuchsia exposes a job tree, job IDs, job attachment, and recursive job/component
   filters. Linux exposes a synthetic root with a flat `/proc` process list,
@@ -294,7 +281,7 @@ Sources: [Linux thread registers][linux-thread], [Linux general-register mapping
   fault details only where they can be obtained reliably, or document the
   remaining diagnostic differences. Test representative memory and arithmetic
   faults and user-generated signals. Do not synthesize unavailable trap-register
-  values. This is separate from the second-chance policy in L18.
+  values.
   Sources: [Linux exception records][linux-exception],
   [Fuchsia x86-64 fault records][zircon-x64],
   [Fuchsia ARM64 fault records][zircon-arm64], [exception formatting][format-exception].
@@ -315,7 +302,7 @@ implementation exists; it is not a claim that every edge case was tested here.
 | `SysInfo` | Version placeholder (L16) |
 | `AddressSpace`, `Modules` | Implemented mappings and ELF module discovery; extra accounting/shared-space gaps (L22–L23) |
 | `LoadInfoHandleTable` | No Linux implementation (L21) |
-| `UpdateGlobalSettings` | Shared handler exists; second-chance semantics differ (L18) |
+| `UpdateGlobalSettings` | Linux accepts first-chance settings and rejects second-chance requests |
 | `SaveMinidump` | Missing Linux writer (L11) |
 | `ReadRegisters`, `WriteRegisters` | General, x87 floating-point, vector, and debug registers |
 | `RunBinary` | Native Linux launcher exists |

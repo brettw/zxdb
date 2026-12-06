@@ -76,10 +76,9 @@ class Thread : public ClientObject {
   // synchronous suspending and because a different continue message could race with the reply.
   virtual void Pause(fit::callback<void()> on_paused) = 0;
 
-  // Continues the thread, optionally forwarding the associated exception as
-  // second-chance, allowing the process-level handler a chance to resolve the
-  // exception before sending it back to the debugger; else, the exception is
-  // marked as handled and the thread is resumed.
+  // Resumes the active controller, or continues execution if there is none. With no
+  // controller, a non-debug exception is forwarded by default. Explicit forwarding
+  // delivers a program signal on Linux or requests second-chance handling on Fuchsia.
   virtual void Continue(bool forward_exception) = 0;
 
   struct AddControllerOptions {
