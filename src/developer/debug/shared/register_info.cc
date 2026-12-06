@@ -58,6 +58,7 @@ const RegisterInfo kRegisterInfo[] = {
     {.id = RegisterID::kARMv8_sp,  .name = "sp",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_sp,  .bits = 64, .dwarf_id = 31, .format = RegisterFormat::kWordAddress},
     {.id = RegisterID::kARMv8_pc,  .name = "pc",  .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_pc,  .bits = 64, .dwarf_id = 32, .format = RegisterFormat::kWordAddress},
     {.id = RegisterID::kARMv8_tpidr, .name = "tpidr", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_tpidr, .bits = 64, .dwarf_id = 36},
+    {.id = RegisterID::kARMv8_code_mask, .name = "code_mask", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_code_mask, .bits = 64, .format = RegisterFormat::kSpecial},
 
     {.id = RegisterID::kARMv8_cpsr, .name = "cpsr", .arch = Arch::kArm64, .canonical_id = RegisterID::kARMv8_cpsr, .bits = 64, .format = RegisterFormat::kSpecial},
 

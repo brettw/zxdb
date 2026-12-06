@@ -30,8 +30,8 @@ class FramePointerUnwinder : public UnwinderBase {
   void AsyncStep(AsyncMemory* stack, const Registers& current,
                  const LoadedElfModule& loaded_elf_module,
                  fit::callback<void(Error, Registers)> cb);
-  Error ReadNextFpAndSp(Memory* stack, uint64_t& fp, uint64_t& next_fp, uint64_t& next_pc,
-                        const LoadedElfModule& loaded_elf_module);
+  Error ReadNextFpAndSp(Memory* stack, const Registers& current, uint64_t& fp, uint64_t& next_fp,
+                        uint64_t& next_pc, const LoadedElfModule& loaded_elf_module);
 };
 
 }  // namespace unwinder

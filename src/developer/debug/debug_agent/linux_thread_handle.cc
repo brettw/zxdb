@@ -102,8 +102,13 @@ std::vector<debug::RegisterValue> LinuxThreadHandle::ReadRegisters(
     const std::vector<debug::RegisterCategory>& cats_to_get) const {
   std::vector<debug::RegisterValue> result;
   if (std::ranges::find(cats_to_get, debug::RegisterCategory::kGeneral) != cats_to_get.end()) {
-    if (auto regs = GetGeneralRegisters())
+    if (auto regs = GetGeneralRegisters()) {
       regs->CopyTo(result);
+#if defined(__aarch64__)
+      if (auto mask = linux::ReadInstructionPacMask(task_->pid()))
+        result.emplace_back(debug::RegisterID::kARMv8_code_mask, *mask);
+#endif
+    }
   }
   bool want_fp = std::ranges::contains(cats_to_get, debug::RegisterCategory::kFloatingPoint);
   bool want_vector = std::ranges::contains(cats_to_get, debug::RegisterCategory::kVector);

@@ -75,8 +75,15 @@ unwinder::Registers ConvertRegisters(debug::Arch arch,
       break;
     case debug::Arch::kArm64:
       res = unwinder::Registers(unwinder::Registers::Arch::kArm64);
-      for (int i = 0; i < static_cast<int>(unwinder::RegisterID::kArm64_last); i++) {
-        res->Set(static_cast<unwinder::RegisterID>(i), static_cast<uint64_t>((regs)[i].GetValue()));
+      for (const auto& reg : regs) {
+        if (reg.id == debug::RegisterID::kARMv8_code_mask) {
+          res->set_arm64_code_mask(static_cast<uint64_t>(reg.GetValue()));
+        } else if (const auto* info = debug::InfoForRegister(reg.id);
+                   info && info->arch == arch &&
+                   info->dwarf_id < static_cast<unsigned>(unwinder::RegisterID::kArm64_last)) {
+          res->Set(static_cast<unwinder::RegisterID>(info->dwarf_id),
+                   static_cast<uint64_t>(reg.GetValue()));
+        }
       }
       break;
     case debug::Arch::kRiscv64:
@@ -120,6 +127,11 @@ std::vector<debug_ipc::StackFrame> ConvertFrames(const std::vector<unwinder::Fra
       if (auto* info = debug::DWARFToRegisterInfo(arch, static_cast<uint32_t>(reg_id))) {
         frame_regs.emplace_back(info->id, val);
       }
+    }
+
+    if (res.empty() && frame.regs.arch() == unwinder::Registers::Arch::kArm64) {
+      if (auto mask = frame.regs.arm64_code_mask())
+        frame_regs.emplace_back(debug::RegisterID::kARMv8_code_mask, *mask);
     }
 
     auto pc_is_return_address = frame.pc_is_return_address ? StackFrame::AddressType::kReturn

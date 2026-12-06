@@ -4,6 +4,10 @@
 
 #include "src/developer/debug/debug_agent/unwind.h"
 
+#if defined(__linux__) && defined(__aarch64__)
+#include "src/developer/debug/debug_agent/linux_utils.h"
+#endif
+
 #include "lib/syslog/cpp/macros.h"
 #include "src/developer/debug/debug_agent/arch.h"
 #include "src/developer/debug/debug_agent/general_registers.h"
@@ -66,6 +70,10 @@ unwinder::Error UnwindStack(const ProcessHandle& process, const ModuleList& modu
     unwinder_modules.emplace_back(module.base, modules.GetElfHeaderAddress(module.base), &memory);
   }
   auto registers = unwinder::FromPlatformRegisters(regs.GetNativeRegisters());
+
+#if defined(__linux__) && defined(__aarch64__)
+  registers.set_arm64_code_mask(linux::ReadInstructionPacMask(thread.GetKoid()));
+#endif
 
   std::vector<unwinder::Frame> frames;
   if (forced_unwinder) {

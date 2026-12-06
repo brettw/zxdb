@@ -71,8 +71,10 @@ class Memory {
     return Success();
   }
 
-  [[nodiscard]] Error ReadSLEB128AndAdvance(uint64_t& addr, int64_t& res);
-  [[nodiscard]] Error ReadULEB128AndAdvance(uint64_t& addr, uint64_t& res);
+  [[nodiscard]] Error ReadSLEB128AndAdvance(uint64_t& addr, int64_t& res,
+                                            uint64_t end = UINT64_MAX);
+  [[nodiscard]] Error ReadULEB128AndAdvance(uint64_t& addr, uint64_t& res,
+                                            uint64_t end = UINT64_MAX);
 
   // Read the data in DWARF encoding. data_rel_base is only used in .eh_frame_hdr.
   [[nodiscard]] Error ReadEncodedAndAdvance(uint64_t& addr, uint64_t& res, uint8_t enc,

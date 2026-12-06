@@ -446,6 +446,22 @@ TEST(LinuxMemory, PartialReadAndInvalidRanges) {
   }
 }
 
+TEST(LinuxCapabilities, RetryFailedSlotProbe) {
+  for (uint32_t slots : {0u, 6u}) {
+    arch::HardwareSlotCount count;
+    int attempts = 0;
+    auto probe = [&]() -> std::optional<uint32_t> {
+      if (++attempts == 1)
+        return std::nullopt;
+      return slots;
+    };
+    EXPECT_EQ(0u, count.Get(probe));
+    EXPECT_EQ(slots, count.Get(probe));
+    EXPECT_EQ(slots, count.Get(probe));
+    EXPECT_EQ(2, attempts);
+  }
+}
+
 TEST(LinuxCapabilities, HardwareSlots) {
 #if defined(__x86_64__)
   // x86-64 has four debug address registers.

@@ -79,6 +79,13 @@ RegisterID GetReturnAddressRegister(Registers::Arch arch) {
 
 }  // namespace
 
+uint64_t Registers::StripReturnAddressPac(uint64_t address) const {
+  if (arch_ != Arch::kArm64 || !arm64_code_mask_.value_or(0))
+    return address;
+  // NT_ARM_PAC_MASK describes TTBR0 addresses. The top byte can also contain PAC or tag bits.
+  return address & ~(*arm64_code_mask_ | UINT64_C(0xff00000000000000));
+}
+
 Error Registers::Get(RegisterID reg_id, uint64_t& val) const {
   auto it = regs_.find(reg_id);
   if (it == regs_.end()) {

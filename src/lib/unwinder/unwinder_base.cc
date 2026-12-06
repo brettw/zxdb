@@ -84,6 +84,7 @@ Error TryUnwinder(UnwinderBase* unwinder, Memory* stack, const Frame& current, F
     return err;
   }
 
+  next.regs.set_arm64_code_mask(current.regs.arm64_code_mask());
   next.trust = unwinder->trust();
   FixupFrame(unwinder->module_cache(), next);
 
@@ -92,7 +93,9 @@ Error TryUnwinder(UnwinderBase* unwinder, Memory* stack, const Frame& current, F
 
 void TryAsyncUnwinder(UnwinderBase* unwinder, AsyncMemory* stack, const Frame& current,
                       fit::callback<void(Error, Frame)> cb) {
+  const auto mask = current.regs.arm64_code_mask();
   unwinder->AsyncStep(stack, current, [=, cb = std::move(cb)](Error err, Registers next) mutable {
+    next.set_arm64_code_mask(mask);
     Frame next_frame(std::move(next), false, unwinder->trust());
 
     if (err.has_err()) {
@@ -101,10 +104,8 @@ void TryAsyncUnwinder(UnwinderBase* unwinder, AsyncMemory* stack, const Frame& c
       return;
     }
 
-    next_frame.trust = unwinder->trust();
     FixupFrame(unwinder->module_cache(), next_frame);
     cb(Success(), std::move(next_frame));
-    return;
   });
 }
 

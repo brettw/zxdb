@@ -719,6 +719,7 @@ endif()
 gtest_discover_tests(zxdb_tests DISCOVERY_TIMEOUT 60 TEST_FILTER "${zxdb_test_filter}")
 
 add_executable(debug_agent_tests
+  "${PROJECT_SOURCE_DIR}/src/lib/unwinder/cfi_parser_unittest.cc"
   ../debug_agent/align_unittest.cc
   ../debug_agent/aligned_chunk_unittest.cc
   ../debug_agent/debug_agent_filter_unittest.cc

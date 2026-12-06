@@ -8,7 +8,7 @@
 
 #include <asm/ptrace.h>
 
-#include "src/developer/debug/debug_agent/arch.h"
+#include "src/developer/debug/debug_agent/linux_arch.h"
 #include "src/developer/debug/debug_agent/linux_utils.h"
 #include "src/developer/debug/shared/logging/logging.h"
 #include "src/lib/files/eintr_wrapper.h"
@@ -32,27 +32,26 @@ std::optional<user_hwdebug_state> ReadBank(pid_t pid, int note) {
 
 // SysInfo can arrive before there is an inferior. Linux exposes the slot counts
 // through a stopped tracee and reports separate instruction and data banks.
-const auto& SlotCounts() {
-  static const auto counts = [] {
-    std::pair<unsigned, unsigned> result{};
-    pid_t child = fork();
-    if (child == 0) {
-      if (ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) == 0)
-        raise(SIGSTOP);
-      _exit(0);
-    }
-    int status;
-    if (child > 0 && HANDLE_EINTR(waitpid(child, &status, 0)) == child && WIFSTOPPED(status)) {
-      if (auto bank = ReadBank(child, NT_ARM_HW_BREAK))
-        result.first = bank->dbg_info & 0xff;
-      if (auto bank = ReadBank(child, NT_ARM_HW_WATCH))
-        result.second = bank->dbg_info & 0xff;
-      kill(child, SIGKILL);
-      HANDLE_EINTR(waitpid(child, &status, 0));
-    }
-    return result;
-  }();
-  return counts;
+std::optional<uint32_t> ProbeSlotCount(int note) {
+  pid_t child = fork();
+  if (child < 0)
+    return std::nullopt;
+  if (child == 0) {
+    if (ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) == 0)
+      raise(SIGSTOP);
+    _exit(0);
+  }
+
+  int status;
+  if (HANDLE_EINTR(waitpid(child, &status, 0)) != child || !WIFSTOPPED(status))
+    return std::nullopt;
+
+  auto bank = ReadBank(child, note);
+  kill(child, SIGKILL);
+  HANDLE_EINTR(waitpid(child, &status, 0));
+  if (!bank)
+    return std::nullopt;
+  return bank->dbg_info & 0xff;
 }
 
 // SETREGSET takes a prefix of the bank. Stop at the last changed slot so
@@ -82,6 +81,14 @@ debug::Status WriteBank(int pid, int note, const zx_thread_state_debug_regs_t& f
 }  // namespace
 
 namespace linux {
+
+std::optional<uint64_t> ReadInstructionPacMask(int tid) {
+  user_pac_mask masks{};
+  iovec io{&masks, sizeof(masks)};
+  if (ptrace(PTRACE_GETREGSET, tid, NT_ARM_PAC_MASK, &io) == -1 || io.iov_len != sizeof(masks))
+    return std::nullopt;
+  return masks.insn_mask;
+}
 
 std::optional<zx_thread_state_debug_regs_t> ReadDebugRegisters(int pid) {
   auto bp = ReadBank(pid, NT_ARM_HW_BREAK);
@@ -123,8 +130,15 @@ debug::Status WriteDebugRegisters(int pid, const zx_thread_state_debug_regs_t& c
 
 namespace arch {
 
-uint32_t GetHardwareBreakpointCount() { return SlotCounts().first; }
-uint32_t GetHardwareWatchpointCount() { return SlotCounts().second; }
+uint32_t GetHardwareBreakpointCount() {
+  static HardwareSlotCount count;
+  return count.Get([] { return ProbeSlotCount(NT_ARM_HW_BREAK); });
+}
+
+uint32_t GetHardwareWatchpointCount() {
+  static HardwareSlotCount count;
+  return count.Get([] { return ProbeSlotCount(NT_ARM_HW_WATCH); });
+}
 
 }  // namespace arch
 }  // namespace debug_agent

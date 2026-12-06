@@ -18,3 +18,8 @@ PC-relative fields resolve correctly. ELF class probing handles short reads.
 Process-backed modules can specify the mapped ELF header address separately from
 the load bias used for linked virtual addresses. This supports fixed-address
 executables during live unwinding.
+
+Arm64 CFI tracks explicit and toggled DWARF return-address signing states.
+When the target supplies an instruction PAC mask, CFI uses it for signed
+return addresses. Frame-pointer unwinding also applies it before checking
+whether a saved return address points into executable code.

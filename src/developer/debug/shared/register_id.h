@@ -90,6 +90,7 @@ enum class RegisterID : uint32_t {
 
   // Thread Pointer/ID register
   kARMv8_tpidr = 1067,
+  kARMv8_code_mask = 1068,  // Linux instruction pointer authentication mask (read-only).
 
   // FP (None on ARMv8).
 

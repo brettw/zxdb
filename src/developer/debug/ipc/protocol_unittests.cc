@@ -12,6 +12,7 @@
 #include "src/developer/debug/ipc/message_writer.h"
 #include "src/developer/debug/ipc/protocol.h"
 #include "src/developer/debug/ipc/records.h"
+#include "src/developer/debug/ipc/unwinder_support.h"
 #include "src/developer/debug/shared/register_test_support.h"
 #include "src/developer/debug/shared/serialization.h"
 #include "src/developer/debug/shared/zx_status.h"
@@ -961,6 +962,22 @@ TEST(Protocol, ReadRegistersRequest) {
 
   EXPECT_EQ(initial.id, second.id);
   EXPECT_EQ(initial.categories, second.categories);
+}
+
+TEST(Protocol, Arm64TopFrameCodeMask) {
+  using unwinder::Frame;
+  const std::optional<uint64_t> masks[] = {std::nullopt, 0, 0x0070000000000000};
+  for (auto mask : masks) {
+    std::vector<debug::RegisterValue> registers;
+    if (mask)
+      registers.emplace_back(RegisterID::kARMv8_code_mask, *mask);
+    auto regs = ConvertRegisters(debug::Arch::kArm64, registers);
+    auto frames = ConvertFrames({Frame(regs, false, Frame::Trust::kContext),
+                                 Frame(regs, true, Frame::Trust::kCFI)});
+    ASSERT_EQ(2u, frames.size());
+    EXPECT_EQ(registers, frames[0].regs);
+    EXPECT_TRUE(frames[1].regs.empty());
+  }
 }
 
 TEST(Protocol, ReadRegistersReply) {

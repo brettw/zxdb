@@ -157,10 +157,24 @@ set_property(TARGET static_inferior APPEND PROPERTY LINK_DEPENDS "${static_infer
 add_executable(nonpie_inferior nonpie_inferior.c)
 target_compile_options(nonpie_inferior PRIVATE -g -O1 -fomit-frame-pointer -fno-pie
                        -fasynchronous-unwind-tables -fno-optimize-sibling-calls)
+set(stack_test_inferiors static_inferior nonpie_inferior)
+if(ZXDB_ARCH STREQUAL "arm64")
+  add_executable(fp_inferior nonpie_inferior.c)
+  target_compile_options(fp_inferior PRIVATE -g -O1 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer
+                         -fno-optimize-sibling-calls -mbranch-protection=pac-ret)
+  list(APPEND stack_test_inferiors fp_inferior)
+  target_compile_options(nonpie_inferior PRIVATE -mbranch-protection=pac-ret)
+endif()
 target_link_options(nonpie_inferior PRIVATE -no-pie -Wl,--build-id -Wl,--eh-frame-hdr)
 
-foreach(inferior IN ITEMS static_inferior nonpie_inferior)
-  configure_file(local_${inferior}.script.in local_${inferior}.script @ONLY)
+foreach(inferior IN LISTS stack_test_inferiors)
+  set(script_template ${inferior})
+  set(unwind_method cfi)
+  if(inferior STREQUAL "fp_inferior")
+    set(script_template nonpie_inferior)
+    set(unwind_method fp)
+  endif()
+  configure_file(local_${script_template}.script.in local_${inferior}.script @ONLY)
   add_test(NAME local_${inferior}
     COMMAND zxdb --local --enable-debug-adapter --debug-adapter-port=0
       --symbol-cache=${CMAKE_CURRENT_BINARY_DIR}/symbol-cache

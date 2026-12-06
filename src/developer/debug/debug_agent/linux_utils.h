@@ -45,6 +45,10 @@ debug::Status WriteFloatingPointRegisters(int pid, const user_fpregs_struct& reg
 debug::Status ValidateDebugRegisters(const zx_thread_state_debug_regs_t& regs);
 #endif
 
+#if defined(__aarch64__)
+std::optional<uint64_t> ReadInstructionPacMask(int tid);
+#endif
+
 std::optional<zx_thread_state_debug_regs_t> ReadDebugRegisters(int pid);
 
 // Changes the debug registers of a stopped, traced task from |current| to |updated|. On failure,

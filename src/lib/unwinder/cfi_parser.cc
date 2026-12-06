@@ -37,7 +37,8 @@ Error ReadRegisterIDAndAdvance(Memory* elf, uint64_t& addr, RegisterID& reg) {
 
 CfiParser::CfiParser(Registers::Arch arch, Module::AddressSize size, uint64_t code_alignment_factor,
                      int64_t data_alignment_factor)
-    : code_alignment_factor_(code_alignment_factor),
+    : arch_(arch),
+      code_alignment_factor_(code_alignment_factor),
       data_alignment_factor_(data_alignment_factor),
       address_size_(size) {
   // Initialize those callee-preserved registers as kSameValue.
@@ -447,18 +448,41 @@ Error CfiParser::ParseInstructions(Memory* elf, uint64_t instructions_begin,
         instructions_begin += length;
         continue;
       }
+      case 0x2b: {  // DW_CFA_AARCH64_set_ra_state
+        if (arch_ != Registers::Arch::kArm64)
+          break;
+        uint64_t state;
+        if (auto err = elf->ReadULEB128AndAdvance(instructions_begin, state, instructions_end);
+            err.has_err())
+          return err;
+        // The factored PC offset is used for authentication. Removing PAC only needs the state.
+        int64_t offset;
+        if (auto err = elf->ReadSLEB128AndAdvance(instructions_begin, offset, instructions_end);
+            err.has_err())
+          return err;
+        if (state > 2)
+          return Error("unknown AArch64 return address signing state");
+        auto& rule = register_locations_[RegisterID::kArm64_ra_sign_state];
+        rule.type = RegisterLocation::Type::kConstant;
+        rule.constant = state;
+        continue;
+      }
+      case 0x2c:    // DW_CFA_AARCH64_negate_ra_state_with_pc
       case 0x2d: {  // DW_CFA_AARCH64_negate_ra_state
-        // TODO(https://fxbug.dev/442418152): Handle DW_CFA_AARCH64_negate_ra_state.
-        // DW_CFA_AARCH64_negate_ra_state is an ARM DWARF extension:
-        // https://github.com/ARM-software/abi-aa/blob/main/aadwarf64/aadwarf64.rst#44call-frame-instructions
-        // (which reuses the same opcode as DW_CFA_GNU_window_save) for adjusting the PC when
-        // pointer authentication (PAC) is enabled. The instruction is supposed to modify the
-        // RA_SIGN_STATE pseudoregister, also defined by the same ARM DWARF extension:
-        // https://github.com/ARM-software/abi-aa/blob/main/aadwarf64/aadwarf64.rst#41dwarf-register-names
-        //
-        // Currently, this is ignored by this unwinder, which doesn't seem to cause any immediate
-        // harm, but we may need to take special actions if this ends up being an issue:
-        // https://github.com/llvm/llvm-project/blob/37664cd991246aeba988b963d534cb10b4ab0681/libunwind/src/DwarfInstructions.hpp#L304
+        if (arch_ != Registers::Arch::kArm64)
+          break;
+        auto& rule = register_locations_[RegisterID::kArm64_ra_sign_state];
+        if (rule.type == RegisterLocation::Type::kUndefined) {
+          rule.type = RegisterLocation::Type::kConstant;
+          rule.constant = 0;
+        } else if (rule.type != RegisterLocation::Type::kConstant) {
+          return Error("invalid AArch64 return address signing rule");
+        }
+        // Toggle between unsigned (0) and signed with SP (1) or SP and PC (2).
+        const uint64_t signed_state = opcode == 0x2d ? 1 : 2;
+        if (rule.constant != 0 && rule.constant != signed_state)
+          return Error("incompatible AArch64 return address signing state");
+        rule.constant ^= signed_state;
         continue;
       }
     }
@@ -483,6 +507,9 @@ Error CfiParser::Step(Memory* stack, RegisterID return_address_register, const R
     switch (location.type) {
       case RegisterLocation::Type::kUndefined:
         next.Unset(reg);
+        break;
+      case RegisterLocation::Type::kConstant:
+        next.Set(reg, location.constant);
         break;
       case RegisterLocation::Type::kSameValue:
         if (uint64_t val; current.Get(reg, val).ok()) {
@@ -531,6 +558,13 @@ Error CfiParser::Step(Memory* stack, RegisterID return_address_register, const R
     next.SetSP(cfa);
   }
 
+  uint64_t signing_state = 0;
+  if (arch_ == Registers::Arch::kArm64 &&
+      register_locations_.contains(RegisterID::kArm64_ra_sign_state)) {
+    next.Get(RegisterID::kArm64_ra_sign_state, signing_state);
+    next.Unset(RegisterID::kArm64_ra_sign_state);
+  }
+
   // Usually the PC will be undefined and should be recovered from |return_address_register|, as PC
   // is technically not part of the DWARF standard.  However, in starnix restricted executor we want
   // to unwind into restricted mode and recover both LR and PC for the restricted frame, so PC is
@@ -549,7 +583,7 @@ Error CfiParser::Step(Memory* stack, RegisterID return_address_register, const R
       // registers to the previous frame. Since the value of return_address_register is changed
       // during the call, it's not possible to recover it any more.
       next.Unset(return_address_register);
-      next.SetPC(return_address);
+      next.SetPC(signing_state ? current.StripReturnAddressPac(return_address) : return_address);
     }
   }
 

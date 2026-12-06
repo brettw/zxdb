@@ -100,7 +100,11 @@ Callers and implementations must preserve these invariants:
   does not require read permission on the executable.
   Linux x86-64 reports four hardware slots. Execution breakpoints and
   watchpoints share them. Linux arm64 reports independent instruction and
-  data slot counts from `NT_ARM_HW_BREAK` and `NT_ARM_HW_WATCH`.
+  data slot counts from `NT_ARM_HW_BREAK` and `NT_ARM_HW_WATCH`. Each bank
+  caches a successful count, including zero, and retries failed probes.
+  When the kernel provides `NT_ARM_PAC_MASK`, the agent exposes the instruction
+  pointer mask as the read-only general register `code_mask` in the top frame.
+  Client and agent unwinders use it for CFI and frame-pointer backtraces.
 - When the kernel denies a Linux attach with EPERM, the error names the
   process that already traces the target, and a worker thread is named with its
   process. If no process traces it, a Yama `ptrace_scope` of 1 to 3 adds a note,

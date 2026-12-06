@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <ranges>
 
 #include "src/lib/unwinder/error.h"
@@ -78,6 +79,7 @@ enum class RegisterID : uint8_t {
   kArm64_sp = 31,
   kArm64_pc = 32,
   kArm64_last,
+  kArm64_ra_sign_state = 34,
   // Alias.
   kArm64_lr = kArm64_x30,
 
@@ -154,6 +156,11 @@ class Registers {
 
   Arch arch() const { return arch_; }
 
+  // Instruction PAC bits supplied by the target for this unwind.
+  std::optional<uint64_t> arm64_code_mask() const { return arm64_code_mask_; }
+  void set_arm64_code_mask(std::optional<uint64_t> mask) { arm64_code_mask_ = mask; }
+  uint64_t StripReturnAddressPac(uint64_t address) const;
+
   // Delegate size(), begin() and end() to regs_.
   auto size() const { return regs_.size(); }
   auto begin() const { return regs_.begin(); }
@@ -197,6 +204,7 @@ class Registers {
   std::string GetRegName(RegisterID reg_id) const;
 
   Arch arch_;
+  std::optional<uint64_t> arm64_code_mask_;
   std::map<RegisterID, uint64_t> regs_;
 };
 

@@ -8,6 +8,9 @@
 #include <signal.h>
 #include <zircon/syscalls/debug.h>
 
+#include <mutex>
+#include <optional>
+
 #include "src/developer/debug/debug_agent/arch.h"
 #include "src/developer/debug/shared/status.h"
 
@@ -18,6 +21,22 @@
 
 namespace debug_agent {
 namespace arch {
+
+// Each arm64 hardware debug bank can be unavailable temporarily. A successful
+// read of zero is a valid count and can be cached like any other success.
+class HardwareSlotCount {
+ public:
+  uint32_t Get(auto probe) {
+    std::lock_guard lock(mutex_);
+    if (!count_)
+      count_ = probe();
+    return count_.value_or(0);
+  }
+
+ private:
+  std::mutex mutex_;
+  std::optional<uint32_t> count_;
+};
 
 // Native Linux register fields exposed through the debugger protocol.
 bool SetGeneralRegister(PlatformGeneralRegisters& regs, debug::RegisterID id, uint64_t value);

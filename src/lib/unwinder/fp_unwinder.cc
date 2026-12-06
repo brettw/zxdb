@@ -68,7 +68,8 @@ Error FramePointerUnwinder::Step(Memory* stack, const Registers& current, Regist
 
   uint64_t next_fp;
   uint64_t next_pc;
-  if (auto err = ReadNextFpAndSp(stack, *fp, next_fp, next_pc, loaded_elf_module); err.has_err()) {
+  if (auto err = ReadNextFpAndSp(stack, current, *fp, next_fp, next_pc, loaded_elf_module);
+      err.has_err()) {
     return err;
   }
 
@@ -110,7 +111,7 @@ void FramePointerUnwinder::AsyncStep(AsyncMemory* stack, const Registers& curren
   stack->FetchMemoryRanges({{*fp, kDefaultReadSize}}, [=, cb = std::move(cb)]() mutable {
     uint64_t next_fp;
     uint64_t next_pc;
-    if (auto err = ReadNextFpAndSp(stack, *fp, next_fp, next_pc, loaded_elf_module);
+    if (auto err = ReadNextFpAndSp(stack, current, *fp, next_fp, next_pc, loaded_elf_module);
         err.has_err()) {
       cb(err, Registers(current.arch()));
       return;
@@ -124,8 +125,8 @@ void FramePointerUnwinder::AsyncStep(AsyncMemory* stack, const Registers& curren
   });
 }
 
-Error FramePointerUnwinder::ReadNextFpAndSp(Memory* stack, uint64_t& fp, uint64_t& next_fp,
-                                            uint64_t& next_pc,
+Error FramePointerUnwinder::ReadNextFpAndSp(Memory* stack, const Registers& current, uint64_t& fp,
+                                            uint64_t& next_fp, uint64_t& next_pc,
                                             const LoadedElfModule& loaded_elf_module) {
   switch (loaded_elf_module.size()) {
     case Module::AddressSize::k32Bit: {
@@ -156,6 +157,7 @@ Error FramePointerUnwinder::ReadNextFpAndSp(Memory* stack, uint64_t& fp, uint64_
         return err;
       }
 
+      next_pc = current.StripReturnAddressPac(next_pc);
       break;
     }
     default:

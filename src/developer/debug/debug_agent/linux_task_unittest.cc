@@ -4,6 +4,7 @@
 
 #include "src/developer/debug/debug_agent/linux_task.h"
 
+#include <elf.h>
 #include <inttypes.h>
 #include <lib/fit/defer.h>
 #include <signal.h>
@@ -11,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -41,6 +43,20 @@
 
 namespace debug_agent {
 namespace {
+
+#if defined(__aarch64__)
+// Compare SysInfo with the kernel's bank header independently of the agent's full-bank decoder.
+void CheckHardwareSlotCount(pid_t tid, int note, uint32_t reported) {
+  uint32_t header[2] = {};
+  iovec io{header, sizeof(header)};
+  if (ptrace(PTRACE_GETREGSET, tid, note, &io) == -1) {
+    EXPECT_TRUE(errno == EINVAL || errno == EIO || errno == ENODEV) << strerror(errno);
+    return;
+  }
+  ASSERT_EQ(sizeof(header), io.iov_len);
+  EXPECT_EQ(header[0] & 0xffu, reported);
+}
+#endif
 
 // Own only this test's child. Fatal assertions and timeouts must not leave it alive.
 class ChildGuard {
@@ -360,8 +376,10 @@ TEST_F(LinuxTaskTest, AttachExistingWorkersAndRegisters) {
 #if defined(__aarch64__)
       using ID = debug::RegisterID;
       EXPECT_NE(0u, regs->GetRegister(ID::kARMv8_tpidr).value());
-      // Two disjoint byte ranges can share the same hardware-aligned address.
+      CheckHardwareSlotCount(thread->GetKoid(), NT_ARM_HW_BREAK, arch::GetHardwareBreakpointCount());
+      CheckHardwareSlotCount(thread->GetKoid(), NT_ARM_HW_WATCH, arch::GetHardwareWatchpointCount());
       auto bank = thread->GetDebugRegisters();
+      // Two disjoint byte ranges can share the same hardware-aligned address.
       if (bank && bank->GetNativeRegisters().hw_wps_count >= 2) {
         auto base = regs->sp() & ~uint64_t{7};
         debug::AddressRange low(base + 1, base + 2), high(base + 6, base + 7);

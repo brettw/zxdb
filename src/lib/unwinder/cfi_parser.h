@@ -47,6 +47,7 @@ class CfiParser {
     enum class Type {
       kUndefined,   // the previous value is scratched, i.e. DW_CFA_undefined.
       kSameValue,   // the previous value is preserved, i.e. DW_CFA_same_value.
+      kConstant,    // An architecture-defined constant, such as AArch64 RA_SIGN_STATE.
       kRegister,    // the previous value is stored in another register, i.e. DW_CFA_register.
       kOffset,      // the previous value is saved at CFA+offset, i.e. DW_CFA_offset.
       kValOffset,   // the previous value is just CFA+offset, i.e., DW_CFA_val_offset.
@@ -57,13 +58,16 @@ class CfiParser {
     // The ID of the other register. Only valid when type is kRegister.
     RegisterID reg_id;
 
-    // Only valid when type is kOffset or kValOffset.
-    int64_t offset;
+    union {
+      int64_t offset;     // kOffset or kValOffset, relative to the CFA.
+      uint64_t constant;  // kConstant.
+    };
 
     // Only valid when type is kExpression or kValExpression.
     DwarfExpr expression;
   };
 
+  const Registers::Arch arch_;
   const uint64_t code_alignment_factor_;
   const int64_t data_alignment_factor_;
 

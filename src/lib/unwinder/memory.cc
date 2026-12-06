@@ -28,34 +28,49 @@ Error LocalMemory::ReadBytes(uint64_t addr, uint64_t size, void* dst) {
   return Success();
 }
 
-Error Memory::ReadULEB128AndAdvance(uint64_t& addr, uint64_t& res) {
+Error Memory::ReadULEB128AndAdvance(uint64_t& addr, uint64_t& res, uint64_t end) {
   res = 0;
   uint64_t shift = 0;
   uint8_t byte;
   do {
+    if (addr >= end)
+      return Error("truncated LEB128");
     if (auto err = ReadAndAdvance(addr, byte); err.has_err()) {
       return err;
     }
-    res |= (byte & 0x7F) << shift;
-    shift += 7;
+    const uint64_t payload = byte & 0x7f;
+    if ((shift == 63 && payload > 1) || (shift > 63 && payload != 0))
+      return Error("ULEB128 overflow");
+    if (shift < 64) {
+      res |= payload << shift;
+      shift += 7;
+    }
   } while (byte & 0x80);
   return Success();
 }
 
-Error Memory::ReadSLEB128AndAdvance(uint64_t& addr, int64_t& res) {
+Error Memory::ReadSLEB128AndAdvance(uint64_t& addr, int64_t& res, uint64_t end) {
   // Use unsigned number for bit operations.
   uint64_t& res_u = reinterpret_cast<uint64_t&>(res);
   res_u = 0;
   uint64_t shift = 0;
   uint8_t byte;
   do {
+    if (addr >= end)
+      return Error("truncated LEB128");
     if (auto err = ReadAndAdvance(addr, byte); err.has_err()) {
       return err;
     }
-    res_u |= (byte & 0x7F) << shift;
-    shift += 7;
+    const uint64_t payload = byte & 0x7f;
+    if ((shift == 63 && payload != 0 && payload != 0x7f) ||
+        (shift > 63 && payload != (res < 0 ? 0x7fu : 0u)))
+      return Error("SLEB128 overflow");
+    if (shift < 64) {
+      res_u |= payload << shift;
+      shift += 7;
+    }
   } while (byte & 0x80);
-  if (byte & 0x40) {
+  if (shift < 64 && (byte & 0x40)) {
     // sign extend
     res_u |= ~0ULL << shift;
   }
