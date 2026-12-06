@@ -66,6 +66,7 @@ class LinuxProcessHandle final : public ProcessHandle, public LinuxTaskObserver 
   void OnUnsupportedClone(std::unique_ptr<LinuxExceptionHandle> exception) override;
   void OnVforkStarting(std::unique_ptr<LinuxExceptionHandle> exception) override;
   void OnVforkFinished(fxl::RefPtr<LinuxTask> child, bool exec) override;
+  SoftwareBreakpointInstructions GetSoftwareBreakpointInstructions() const override;
   bool HasTask(int pid) const override { return tasks_.contains(pid); }
   void OnExec(LinuxTask* task, int former_tid) override;
   void OnExited(LinuxTask* task, std::unique_ptr<LinuxExceptionHandle> exception) override;

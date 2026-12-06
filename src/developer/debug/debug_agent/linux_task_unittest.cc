@@ -27,6 +27,7 @@
 #include "src/developer/debug/debug_agent/linux_binary_launcher.h"
 #include "src/developer/debug/debug_agent/linux_exception_handle.h"
 #include "src/developer/debug/debug_agent/linux_process_handle.h"
+#include "src/developer/debug/debug_agent/linux_system_interface.h"
 #include "src/developer/debug/debug_agent/linux_thread_handle.h"
 #include "src/developer/debug/debug_agent/linux_utils.h"
 #include "src/developer/debug/debug_agent/mock_debug_agent_harness.h"
@@ -99,8 +100,7 @@ class ProcessObserver : public ProcessHandleObserver {
     }
     EXPECT_TRUE(exception->SetResolution(ExceptionHandle::Resolution::kTryNext).ok());
   }
-  void OnProcessStarting(std::unique_ptr<ProcessHandle> handle,
-                         bool inherited_breakpoints) override {
+  void OnProcessStarting(std::unique_ptr<ProcessHandle> handle) override {
     auto child = std::make_unique<ProcessObserver>(loop);
     child->quit_on_exit = false;
     child->process = std::move(handle);
@@ -383,6 +383,17 @@ TEST_F(LinuxTaskTest, DebugRegisters) {
       EXPECT_EQ(address, regs[debug::RegisterID::kX64_dr0]);
       EXPECT_EQ(0u, regs[debug::RegisterID::kX64_dr1]);
       EXPECT_EQ(kWriteWatch8, regs[debug::RegisterID::kX64_dr7]);
+
+      // Lose the kernel stop while keeping the agent token. The register read
+      // must fail and a retry at the next stop must still restore DR7.
+      ASSERT_EQ(0, ptrace(PTRACE_CONT, pid, nullptr, nullptr));
+      auto error = observer.process->Detach();
+      EXPECT_EQ("Could not read debug registers for detach.", error.message());
+      EXPECT_TRUE(observer.process->IsAttached());
+      ASSERT_EQ(0, ptrace(PTRACE_INTERRUPT, pid, nullptr, nullptr));
+      int stopped;
+      ASSERT_EQ(pid, waitpid(pid, &stopped, __WALL));
+      ASSERT_TRUE(WIFSTOPPED(stopped));
     }
 
     // The detach restores the debug registers. Otherwise, the write of the child stops it with
@@ -617,6 +628,117 @@ testing::AssertionResult HasPendingEvent(pid_t pid, int event) {
     return testing::AssertionFailure()
            << "si_code=" << info.si_code << " si_status=" << info.si_status;
   return testing::AssertionSuccess();
+}
+
+class KillObserver : public DebugAgentObserver {
+ public:
+  void OnNotification(const debug_ipc::NotifyProcessExiting& notify) override {
+    exits.push_back(notify);
+    debug::MessageLoop::Current()->QuitNow();
+  }
+  std::vector<debug_ipc::NotifyProcessExiting> exits;
+};
+
+TEST_F(LinuxTaskTest, KillCollectsLaunchedAndAttachedProcesses) {
+  for (bool launch : {true, false}) {
+    SCOPED_TRACE(launch);
+    KillObserver observer;
+    DebugAgent agent(std::make_unique<LinuxSystemInterface>());
+    agent.AddObserver(&observer);
+    fbl::unique_fd ready(eventfd(0, EFD_CLOEXEC));
+    ASSERT_TRUE(ready.is_valid());
+    pid_t pid;
+    if (launch) {
+      debug_ipc::RunBinaryReply reply;
+      agent.OnRunBinary({.argv = {"/bin/sleep", "60"}}, &reply);
+      ASSERT_TRUE(reply.status.ok()) << reply.status.message();
+      pid = reply.process_id;
+    } else {
+      pid = fork();
+      ASSERT_GE(pid, 0);
+      if (pid == 0) {
+        std::thread worker([&] {
+          if (eventfd_write(ready.get(), 1))
+            _exit(1);
+          for (;;)
+            pause();
+        });
+        worker.join();
+        _exit(1);
+      }
+    }
+    ChildGuard cleanup(pid);
+    auto koid = static_cast<uint64_t>(pid);
+    if (!launch) {
+      eventfd_t value;
+      ASSERT_EQ(0, eventfd_read(ready.get(), &value));
+      debug_ipc::AttachReply reply;
+      agent.OnAttach({.koid = koid}, &reply);
+      ASSERT_TRUE(reply.status.ok()) << reply.status.message();
+    }
+    loop.RunUntilNoTasks();
+    debug_ipc::KillReply reply;
+    agent.OnKill({.process_koid = koid}, &reply);
+    ASSERT_TRUE(reply.status.ok()) << reply.status.message();
+    loop.PostTimer(FROM_HERE, 3000, [&] { loop.QuitNow(); });
+    loop.Run();
+    ASSERT_EQ(1u, observer.exits.size());
+    EXPECT_EQ(koid, observer.exits[0].process_koid);
+    EXPECT_EQ(128 + SIGKILL, observer.exits[0].return_code);
+    EXPECT_FALSE(agent.GetDebuggedProcess(koid));
+    int status;
+    EXPECT_EQ(-1, waitpid(pid, &status, WNOHANG));
+    EXPECT_EQ(ECHILD, errno);
+  }
+}
+
+TEST_F(LinuxTaskTest, DetachRestoresPendingForkBreakpoint) {
+  // Both generations inherit the same address. The parent waits until the agent
+  // has patched it, then the child inspects its private copy after detach.
+  static volatile uint8_t probe = 0x90;
+  fbl::unique_fd gate(eventfd(0, EFD_CLOEXEC));
+  ASSERT_TRUE(gate.is_valid());
+  pid_t pid = fork();
+  ASSERT_GE(pid, 0);
+  if (pid == 0) {
+    eventfd_t value;
+    if (eventfd_read(gate.get(), &value) != 0 || probe != arch::kBreakInstruction)
+      _exit(1);
+    pid_t child = fork();
+    if (child == 0)
+      _exit(probe == 0x90 ? 7 : 1);
+    int status;
+    _exit(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+                  WEXITSTATUS(status) == 7 && probe == 0x90
+              ? 7
+              : 1);
+  }
+  ChildGuard cleanup(pid);
+  DebugAgent agent(std::make_unique<LinuxSystemInterface>());
+  auto koid = static_cast<uint64_t>(pid);
+  debug_ipc::AttachReply attach;
+  agent.OnAttach({.koid = koid}, &attach);
+  ASSERT_TRUE(attach.status.ok()) << attach.status.message();
+  loop.RunUntilNoTasks();
+  debug_ipc::AddOrChangeBreakpointRequest request;
+  request.breakpoint.id = 1;
+  request.breakpoint.locations.push_back(
+      {.id = {.process = koid}, .address = reinterpret_cast<uint64_t>(&probe)});
+  debug_ipc::AddOrChangeBreakpointReply bp;
+  agent.OnAddOrChangeBreakpoint(request, &bp);
+  ASSERT_TRUE(bp.status.ok()) << bp.status.message();
+  debug_ipc::ResumeReply resume;
+  agent.OnResume({}, &resume);
+  ASSERT_EQ(0, eventfd_write(gate.get(), 1));
+  ASSERT_TRUE(HasPendingEvent(pid, PTRACE_EVENT_FORK));
+  debug_ipc::DetachReply detach;
+  agent.OnDetach({.koid = koid}, &detach);
+  ASSERT_TRUE(detach.status.ok()) << detach.status.message();
+  loop.RunUntilNoTasks();
+  int status;
+  ASSERT_EQ(pid, waitpid(pid, &status, 0));
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(7, WEXITSTATUS(status));
 }
 
 TEST_F(LinuxTaskTest, DetachWithPendingWorkerExec) {

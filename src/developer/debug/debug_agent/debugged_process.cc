@@ -281,6 +281,7 @@ void DebuggedProcess::OnReadMemory(const debug_ipc::ReadMemoryRequest& request,
 }
 
 void DebuggedProcess::OnKill(const debug_ipc::KillRequest& request, debug_ipc::KillReply* reply) {
+#if !defined(__linux__)
   // Stop observing before killing the process to avoid getting exceptions after we stopped
   // listening to them.
   process_handle_->Detach();
@@ -289,7 +290,8 @@ void DebuggedProcess::OnKill(const debug_ipc::KillRequest& request, debug_ipc::K
   // threads. This makes cleanup code more straightforward, as there are no
   // threads to resume/handle.
   threads_.clear();
-
+#endif
+  // Linux collects the terminal wait status through the attached task.
   reply->status = process_handle_->Kill();
 }
 
@@ -540,6 +542,15 @@ void DebuggedProcess::OnBreakpointFinishedSteppingOver() {
   }
 }
 
+SoftwareBreakpointInstructions DebuggedProcess::GetSoftwareBreakpointInstructions() const {
+  SoftwareBreakpointInstructions instructions;
+  for (const auto& [address, breakpoint] : software_breakpoints_) {
+    if (breakpoint->Installed(0))
+      instructions.emplace(address, breakpoint->original_instruction());
+  }
+  return instructions;
+}
+
 debug::Status DebuggedProcess::OnVfork(bool starting) {
   if (starting) {
     for (auto& [tid, thread] : threads_) {
@@ -716,29 +727,8 @@ void DebuggedProcess::OnException(std::unique_ptr<ExceptionHandle> exception) {
   thread->OnException(std::move(exception));
 }
 
-void DebuggedProcess::OnProcessStarting(std::unique_ptr<ProcessHandle> new_process_handle,
-                                        bool inherited_breakpoints) {
-  // This is called only on Linux when we observe a fork. Fuchsia new processes are detected by
-  // the job.
+void DebuggedProcess::OnProcessStarting(std::unique_ptr<ProcessHandle> new_process_handle) {
 #if defined(__linux__)
-  // The new process will be a copy of the current one, including all software breakpoints
-  // installed in this one. In response to this notification, we will either resume and detach from
-  // the forked process (in which case we better not leave those software breakpoint instructions
-  // in), or we will continue with debugging it and breakpoint system will reinstall the breakpoints
-  // (in which case it will get incorrect "old data" under the breakpoint unless we put the data
-  // back now).
-  //
-  // Either way, undo all software breakpoints in the new process that referred to our current one.
-  if (inherited_breakpoints) {
-    for (const auto& [addr, sw_bp] : software_breakpoints_) {
-      if (auto status = sw_bp->UninstallFromMemorySpace(*new_process_handle); status.has_error()) {
-        LOGS(Error) << "Cannot restore fork child instructions: " << status.message();
-        new_process_handle->Kill();
-        return;
-      }
-    }
-  }
-
   debug_agent_->OnProcessChanged(DebugAgent::ProcessChangedHow::kStarting,
                                  std::move(new_process_handle));
 #endif

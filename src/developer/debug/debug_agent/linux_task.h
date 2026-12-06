@@ -10,6 +10,7 @@
 
 #include <optional>
 
+#include "src/developer/debug/debug_agent/arch_types.h"
 #include "src/developer/debug/shared/message_loop.h"
 #include "src/developer/debug/shared/status.h"
 #include "src/lib/fxl/memory/ref_counted.h"
@@ -66,6 +67,9 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   // them. An exec clears the registers and the saved values.
   std::optional<zx_thread_state_debug_regs_t> ReadDebugRegisters() const;
   debug::Status WriteDebugRegisters(const zx_thread_state_debug_regs_t& regs);
+
+  // Restore a private fork copy before publishing or detaching the stopped child.
+  debug::Status RestoreInheritedInstructions();
 
   bool is_suspended() const { return stopped_ && !terminated_; }
   // Invalidate an identity that disappeared during exec without ptrace side effects.
@@ -164,6 +168,10 @@ class LinuxTask final : public fxl::RefCountedThreadSafe<LinuxTask> {
   int resume_signal_ = 0;
   debug::Status last_error_;
   std::optional<pid_t> pending_child_pid_;
+  bool pending_child_shares_vm_ = false;
+  SoftwareBreakpointInstructions pending_child_instructions_;
+  // A fork child owns this snapshot until it has restored the copied instructions.
+  SoftwareBreakpointInstructions inherited_instructions_;
   fxl::RefPtr<LinuxTask> pending_child_;
   fxl::WeakPtr<LinuxTask> vfork_parent_;
   bool single_step_ = false;

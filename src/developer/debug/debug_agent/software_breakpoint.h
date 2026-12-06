@@ -26,6 +26,8 @@ class SoftwareBreakpoint : public ProcessBreakpoint {
   // Software breakpoint is either installed for all threads or no one.
   bool Installed(zx_koid_t thread_koid) const override { return installed_; }
 
+  arch::BreakInstructionType original_instruction() const { return previous_data_; }
+
   // virtual picture of memory is needed, this function will replace the replacement from this
   // breakpoint if it appears in the given block. Otherwise does nothing.
   void FixupMemoryBlock(debug_ipc::MemoryBlock* block);

@@ -525,6 +525,11 @@ debug::Status LinuxProcessHandle::WriteMemoryByWord(pid_t pid, uintptr_t address
   return debug::Status();
 }
 
+SoftwareBreakpointInstructions LinuxProcessHandle::GetSoftwareBreakpointInstructions() const {
+  return observer_ ? observer_->GetSoftwareBreakpointInstructions()
+                   : SoftwareBreakpointInstructions{};
+}
+
 void LinuxProcessHandle::OnUnsupportedClone(std::unique_ptr<LinuxExceptionHandle> exception) {
   auto child = exception->task();
   child->SetObserver(this);
@@ -547,7 +552,7 @@ void LinuxProcessHandle::OnVforkFinished(fxl::RefPtr<LinuxTask> child, bool exec
     LOGS(Error) << "Cannot restore parent after vfork: " << status.message();
   vfork_children_.erase(child->pid());
   if (exec)
-    observer_->OnProcessStarting(std::make_unique<LinuxProcessHandle>(child), false);
+    observer_->OnProcessStarting(std::make_unique<LinuxProcessHandle>(child));
   else
     child->SetObserver(nullptr);
 }
@@ -582,7 +587,13 @@ void LinuxProcessHandle::OnExited(LinuxTask* task,
 }
 
 void LinuxProcessHandle::OnProcessStarting(std::unique_ptr<LinuxExceptionHandle> exception) {
-  observer_->OnProcessStarting(std::make_unique<LinuxProcessHandle>(exception->task()));
+  auto child = std::make_unique<LinuxProcessHandle>(exception->task());
+  if (auto status = exception->task()->RestoreInheritedInstructions(); status.has_error()) {
+    LOGS(Error) << "Cannot restore fork child instructions: " << status.message();
+    child->Kill();
+    return;
+  }
+  observer_->OnProcessStarting(std::move(child));
 
   // Letting the exception handle go out of scope here may resume the new process. If the
   // observer wants it suspended it will have taken a new suspend handle to it.

@@ -114,8 +114,8 @@ Callers and implementations must preserve these invariants:
   DR7 before they change an address, and set it last. A failed write restores
   the previous values. The kernel keeps debug registers after a detach, so
   `LinuxTask` saves the values from before its first write and restores them
-  in `Detach()`. If the restoration fails, the task stays attached. An exec
-  clears the registers and the saved values.
+  in `Detach()`. If the read or write fails, the task stays attached and keeps
+  the saved registers for a retry. An exec clears the registers and saved values.
 - A new Linux task reports the DR7 value of its parent, but the kernel doesn't
   copy the breakpoints. `LinuxTask` clears that DR7 when it collects the new
   task. Then `DebuggedProcess` installs the hardware breakpoints and
@@ -131,8 +131,11 @@ Callers and implementations must preserve these invariants:
   A task resumed past its exit stop can't run user code while it awaits final
   reaping. It satisfies an all-thread stop. On detach, the message loop collects
   the final status or detaches a worker that takes over the leader PID at exec.
-  Detach also collects and releases any new child whose clone, fork, or vfork
-  event is still pending delivery.
+  A kill request keeps the wait owner until the final status is reaped and
+  reported to the client. Detach also collects and releases any new child
+  whose clone, fork, or vfork event is still pending delivery. A private fork
+  child restores the original instructions saved when the agent collected its
+  parent's fork event, including when detach cancels delivery of that event.
 - Linux exec invalidates sibling identities, saved trap bytes, step-over queues,
   and module state. A versioned module-reset notification forces the frontend
   to resolve breakpoints again even when the load addresses do not change.

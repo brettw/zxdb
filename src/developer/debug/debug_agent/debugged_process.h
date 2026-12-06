@@ -208,14 +208,14 @@ class DebuggedProcess : public ProcessHandleObserver {
   // instances of platform specific exception objects when we can just use our own abstractions
   // here. This provides a simpler interface for testing the higher level objects without exposing
   // the API outside of tests.
+  SoftwareBreakpointInstructions GetSoftwareBreakpointInstructions() const override;
   debug::Status OnVfork(bool starting) override;
   void OnExec() override;
   void OnProcessTerminated() override;
   void OnThreadStarting(std::unique_ptr<ExceptionHandle> exception) override;
   void OnThreadExiting(std::unique_ptr<ExceptionHandle> exception) override;
   void OnException(std::unique_ptr<ExceptionHandle> exception) override;
-  void OnProcessStarting(std::unique_ptr<ProcessHandle> new_process_handle,
-                         bool inherited_breakpoints = true) override;
+  void OnProcessStarting(std::unique_ptr<ProcessHandle> new_process_handle) override;
 
  private:
   void OnStdout(bool close);

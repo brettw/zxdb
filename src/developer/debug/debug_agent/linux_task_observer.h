@@ -9,6 +9,7 @@
 
 #include <memory>
 
+#include "src/developer/debug/debug_agent/arch_types.h"
 #include "src/lib/fxl/memory/ref_ptr.h"
 
 namespace debug_agent {
@@ -24,6 +25,7 @@ class LinuxTaskObserver {
   virtual void OnUnsupportedClone(std::unique_ptr<LinuxExceptionHandle> exception) = 0;
   virtual void OnVforkStarting(std::unique_ptr<LinuxExceptionHandle> exception) = 0;
   virtual void OnVforkFinished(fxl::RefPtr<LinuxTask> child, bool exec) = 0;
+  virtual SoftwareBreakpointInstructions GetSoftwareBreakpointInstructions() const = 0;
   virtual bool HasTask(int pid) const = 0;
   virtual void OnExec(LinuxTask* task, int former_tid) = 0;
 

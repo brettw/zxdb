@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <zircon/errors.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -23,6 +24,7 @@
 
 #include <linux/unistd.h>
 
+#include "src/developer/debug/debug_agent/arch.h"
 #include "src/developer/debug/debug_agent/linux_exception_handle.h"
 #include "src/developer/debug/debug_agent/linux_suspend_handle.h"
 #include "src/developer/debug/debug_agent/linux_task_observer.h"
@@ -47,6 +49,26 @@ bool IsPtraceEvent(int status, int ptrace_event_type) {
 bool IsChildEvent(int status) {
   return IsPtraceEvent(status, PTRACE_EVENT_CLONE) || IsPtraceEvent(status, PTRACE_EVENT_FORK) ||
          IsPtraceEvent(status, PTRACE_EVENT_VFORK);
+}
+
+bool ChildSharesMemory(int pid, int status) {
+  if (IsPtraceEvent(status, PTRACE_EVENT_VFORK))
+    return true;
+  if (auto regs = linux::ReadGeneralRegisters(pid)) {
+    unsigned long flags = 0;
+    if (regs->orig_rax == SYS_clone)
+      flags = regs->rdi;
+#ifdef SYS_clone3
+    else if (regs->orig_rax == SYS_clone3) {
+      errno = 0;
+      auto word = ptrace(PTRACE_PEEKDATA, pid, regs->rdi, nullptr);
+      if (!errno)
+        flags = static_cast<unsigned long>(word);
+    }
+#endif
+    return flags & CLONE_VM;
+  }
+  return false;
 }
 
 // Returns true for all messages that can be used with PTRACE_GETEVENTMSG.
@@ -166,18 +188,27 @@ debug::Status LinuxTask::Detach() {
     return last_error_;
   }
 
+  if (auto status = RestoreInheritedInstructions(); status.has_error()) {
+    --suspend_count_;
+    return status;
+  }
+
   // An enabled debug register would stop the task with SIGTRAP after the detach, so the task stays
   // attached when the restoration fails.
   if (original_debug_regs_) {
-    if (std::optional<zx_thread_state_debug_regs_t> current = linux::ReadDebugRegisters(pid_)) {
-      debug::Status status = linux::WriteDebugRegisters(pid_, *current, *original_debug_regs_);
-      if (status.has_error()) {
-        last_error_ = debug::Status(
-            fxl::StringPrintf("Could not restore the debug registers of thread %d: %s", pid_,
-                              status.message().c_str()));
-        DecrementSuspendCount();
-        return last_error_;
-      }
+    auto current = linux::ReadDebugRegisters(pid_);
+    if (!current) {
+      last_error_ = debug::ErrnoStatus(errno, "Could not read debug registers for detach.");
+      --suspend_count_;
+      return last_error_;
+    }
+    auto status = linux::WriteDebugRegisters(pid_, *current, *original_debug_regs_);
+    if (status.has_error()) {
+      last_error_ =
+          debug::Status(fxl::StringPrintf("Could not restore the debug registers of thread %d: %s",
+                                          pid_, status.message().c_str()));
+      --suspend_count_;
+      return last_error_;
     }
     original_debug_regs_.reset();
   }
@@ -309,6 +340,8 @@ debug::Status LinuxTask::PreparePendingChild() {
     pending_child_ = fxl::MakeRefCounted<LinuxTask>(pid, true);
     pending_child_->seized_ = seized_;
     pending_child_->initial_stop_pending_ = true;
+    pending_child_->shared_vm_clone_ = pending_child_shares_vm_;
+    pending_child_->inherited_instructions_ = std::move(pending_child_instructions_);
   }
   pending_child_pid_.reset();
   return debug::Status();
@@ -325,20 +358,6 @@ void LinuxTask::OnChild(const SignalRecord& record) {
     if (suspend_count_ == 0)
       Resume();
     return;
-  }
-  if (auto regs = linux::ReadGeneralRegisters(pid_)) {
-    unsigned long flags = 0;
-    if (regs->orig_rax == SYS_clone)
-      flags = regs->rdi;
-#ifdef SYS_clone3
-    else if (regs->orig_rax == SYS_clone3) {
-      errno = 0;
-      auto word = ptrace(PTRACE_PEEKDATA, pid_, regs->rdi, nullptr);
-      if (!errno)
-        flags = static_cast<unsigned long>(word);
-    }
-#endif
-    child->shared_vm_clone_ = (flags & CLONE_VM) && !(flags & CLONE_THREAD);
   }
   if (IsPtraceEvent(record.status, PTRACE_EVENT_VFORK))
     child->vfork_parent_ = weak_factory_.GetWeakPtr();
@@ -388,6 +407,35 @@ void LinuxTask::CollectChild(int pid, int status) {
     child->terminated_ = true;
   }
   DecrementSuspendCount();
+}
+
+debug::Status LinuxTask::RestoreInheritedInstructions() {
+  for (const auto& [address, original] : inherited_instructions_) {
+    // PEEK and POKE transfer whole words. Align the read so a breakpoint at
+    // the end of a mapping doesn't require access to the next page.
+    uintptr_t aligned = address & ~(sizeof(long) - 1);
+    errno = 0;
+    long word = ptrace(PTRACE_PEEKTEXT, pid_, aligned, nullptr);
+    if (errno) {
+      auto error = debug::ErrnoStatus(errno);
+      // A MADV_DONTFORK mapping can exist only in the parent.
+      auto maps = linux::GetMapsChecked(pid_);
+      if (maps.ok() && std::ranges::none_of(maps.value(), [address](const auto& map) {
+            return map.range.InRange(address);
+          }))
+        continue;
+      return error;
+    }
+    static_assert(sizeof(arch::BreakInstructionType) == 1);
+    auto& byte = reinterpret_cast<unsigned char*>(&word)[address - aligned];
+    if (byte != arch::kBreakInstruction)
+      continue;
+    byte = original;
+    if (ptrace(PTRACE_POKETEXT, pid_, aligned, word) == -1)
+      return debug::ErrnoStatus(errno);
+  }
+  inherited_instructions_.clear();
+  return debug::Status();
 }
 
 void LinuxTask::ClearInheritedDebugRegisters() {
@@ -493,8 +541,15 @@ LinuxTask::SignalRecord LinuxTask::MakeSignalRecord(int pid, int status) {
     }
   }
 
-  if (IsChildEvent(status))
+  if (IsChildEvent(status)) {
     pending_child_pid_ = rec.event_msg.value_or(0);
+    pending_child_shares_vm_ = ChildSharesMemory(pid, status);
+    // Suspension can collect a fork while the parent is removing its breakpoints.
+    // Save the copied instructions before the caller changes the parent's image.
+    pending_child_instructions_.clear();
+    if (!pending_child_shares_vm_ && observer_)
+      pending_child_instructions_ = observer_->GetSoftwareBreakpointInstructions();
+  }
 
   if (WIFSTOPPED(status)) {
     // The kernel's ptrace_stop() clears JOBCTL_TRAP_STOP on entry to any ptrace stop.
@@ -595,11 +650,11 @@ void LinuxTask::RecordSuspendError(debug::Status error) {
 debug::Status LinuxTask::Resume() {
   if (!is_attached_ || !stopped_ || terminated_)
     return debug::Status();
-  if (unsupported_abi_) {
+  if (!exiting_ && unsupported_abi_) {
     last_error_ = debug::Status("Cannot resume an unsupported inferior ABI; detach first.");
     return last_error_;
   }
-  if (unsupported_shared_clone_) {
+  if (!exiting_ && unsupported_shared_clone_) {
     last_error_ =
         debug::Status("Cannot resume an unsupported shared-address-space clone; detach first.");
     LOGS(Error) << last_error_.message();

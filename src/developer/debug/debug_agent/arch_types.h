@@ -6,6 +6,7 @@
 #define SRC_DEVELOPER_DEBUG_DEBUG_AGENT_ARCH_TYPES_H_
 
 #include <cstdint>
+#include <map>
 
 // This file contains some types that are specific to the current CPU architecture.
 
@@ -26,6 +27,9 @@ using BreakInstructionType = uint32_t;
 #endif
 
 }  // namespace arch
+
+// Original instructions at addresses patched by the debugger.
+using SoftwareBreakpointInstructions = std::map<uint64_t, arch::BreakInstructionType>;
 }  // namespace debug_agent
 
 #endif  // SRC_DEVELOPER_DEBUG_DEBUG_AGENT_ARCH_TYPES_H_
