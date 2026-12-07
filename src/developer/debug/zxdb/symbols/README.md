@@ -281,8 +281,8 @@ Callers and implementations must preserve these invariants:
   An individual file must match the skeleton's ID, or contain a sole split
   compile unit if the skeleton has no ID. On failure, address lookup uses
   the skeleton alone.
-- Each type node in the full-DIE index retains the smallest definition, or
-  the smallest declaration if it has no definition. This applies across
+- Each type node in the full-DIE index retains each distinct definition and
+  declaration so lookups can select the originating unit. This applies across
   split files as well as within a unit. Function and variable nodes retain
   every reference. After all merges, references sort by file index (main
   binary first), DWARF section, byte offset, and reference kind. The

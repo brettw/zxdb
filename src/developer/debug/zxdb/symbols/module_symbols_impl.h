@@ -45,6 +45,7 @@ class ModuleSymbolsImpl final : public ModuleSymbols {
                                             std::vector<LazySymbol> symbols) const override;
   const FunctionNameIndex& GetFunctionNames() const override;
   ModuleSymbolStatus GetStatus() const override;
+  const std::string& GetProgramName() const override;
   std::time_t GetModificationTime() const override;
   std::string GetBuildDir() const override;
   uint64_t GetMappedLength() const override;

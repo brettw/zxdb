@@ -4,10 +4,6 @@
 
 #include "src/developer/debug/zxdb/symbols/enumeration.h"
 
-#include <lib/syslog/cpp/macros.h>
-
-#include "src/lib/fxl/strings/string_printf.h"
-
 namespace zxdb {
 
 Enumeration::Enumeration(const std::string& name, LazySymbol type, uint32_t byte_size,
@@ -21,7 +17,6 @@ Enumeration::Enumeration(const std::string& name, LazySymbol type, uint32_t byte
   else
     set_assigned_name(name);
 
-  FX_DCHECK(byte_size > 0);
   set_byte_size(byte_size);
 }
 

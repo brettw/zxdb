@@ -32,7 +32,8 @@ constexpr int kDwarfExprSwitch = 1;
 const char kSymInfoShortHelp[] = "sym-info: Print information about a symbol.";
 const char kSymInfoUsage[] = "sym-info <name>";
 const char kSymInfoHelp[] = R"(
-  Displays information about a given named symbol.
+  Displays information about a given named symbol. If several compilation units
+  define a type with that name, each definition is listed with its source unit.
 
   It will also show the demangled name if the input is a mangled symbol.
 

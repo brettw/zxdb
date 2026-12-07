@@ -106,7 +106,7 @@ struct ArrayInfo {
 ErrOr<ArrayInfo> ClassifyArray(const fxl::RefPtr<EvalContext>& eval_context, const ExprValue& array,
                                const Type* erased_type) {
   if (!array.type())
-    return Err("No type information.");
+    return Err(ErrType::kNotFound, "No type information.");
 
   ArrayInfo info;
   info.erased_type = RefPtrTo(erased_type);
@@ -117,35 +117,24 @@ ErrOr<ArrayInfo> ClassifyArray(const fxl::RefPtr<EvalContext>& eval_context, con
     info.static_type = RefPtrTo(array_type);
 
     info.original_value_type = RefPtrTo(array_type->value_type());
-    info.concrete_value_type = eval_context->GetConcreteType(info.original_value_type);
-    if (!info.concrete_value_type)
-      return Err("Bad type information for '%s'.", array.type()->GetFullName().c_str());
-
-    return info;
-  } else if (const ModifiedType* modified_type = concrete->As<ModifiedType>()) {
-    if (modified_type->tag() == DwarfTag::kPointerType) {
-      info.kind = ArrayKind::kPointer;
-
-      info.original_value_type = RefPtrTo(modified_type->modified().Get()->As<Type>());
-      info.concrete_value_type = eval_context->GetConcreteType(info.original_value_type);
-
-      if (!info.concrete_value_type)
-        return Err("Bad type information for '%s'.", array.type()->GetFullName().c_str());
-
-      return info;
-    }
+  } else if (concrete->tag() == DwarfTag::kPointerType) {
+    info.kind = ArrayKind::kPointer;
+    info.original_value_type = RefPtrTo(concrete->As<ModifiedType>()->modified().Get()->As<Type>());
+  } else {
+    return Err(ErrType::kNotFound, "Not an array type.");
   }
-  return Err("Not an array type.");
+
+  Err err;
+  info.concrete_value_type = eval_context->GetConcreteType(info.original_value_type.get(), &err);
+  if (err.has_error())
+    return err;
+  if (!info.concrete_value_type || info.concrete_value_type->is_declaration())
+    return Err("Bad type information for '%s'.", array.type()->GetFullName().c_str());
+  return info;
 }
 
 void ArrayFromPointer(const fxl::RefPtr<EvalContext>& eval_context, uint64_t begin_address,
-                      fxl::RefPtr<Type> element_type, size_t element_count, EvalCallback cb) {
-  fxl::RefPtr<Type> concrete_element_type = eval_context->GetConcreteType(element_type);
-  if (!concrete_element_type)
-    return cb(Err("Bad type information."));
-
-  auto array_type = fxl::MakeRefCounted<ArrayType>(element_type, element_count);
-
+                      fxl::RefPtr<ArrayType> array_type, EvalCallback cb) {
   eval_context->GetDataProvider()->GetMemoryAsync(
       begin_address, array_type->byte_size(),
       [array_type, begin_address, cb = std::move(cb)](const Err& err,
@@ -291,7 +280,7 @@ void ResolveArrayItem(const fxl::RefPtr<EvalContext>& eval_context, const ExprVa
                        cb(std::move(result.value()[0]));  // Should have only one value.
                      }
                    });
-  } else {
+  } else if (info_or.err().type() == ErrType::kNotFound) {
     // Not an array, check for pretty types that support array access.
     if (const PrettyType* pretty = eval_context->GetPrettyTypeManager().GetForType(array.type())) {
       if (auto array_access = pretty->GetArrayAccess())
@@ -300,6 +289,8 @@ void ResolveArrayItem(const fxl::RefPtr<EvalContext>& eval_context, const ExprVa
 
     cb(Err("Can't resolve an array access on type '%s'.",
            array.type() ? array.type()->GetFullName().c_str() : "<Unknown>"));
+  } else {
+    cb(info_or.err());
   }
 }
 
@@ -309,6 +300,12 @@ void CoerceArraySize(const fxl::RefPtr<EvalContext>& eval_context, const ExprVal
   if (info_or.has_error())
     return cb(info_or.err());
   ArrayInfo& info = info_or.value();
+  // Preserve the spelled element type when it supplies the size. A forward declaration
+  // can acquire its size from a definition in another unit.
+  auto element = info.original_value_type->byte_size() == info.concrete_value_type->byte_size()
+                     ? info.original_value_type
+                     : info.concrete_value_type;
+  auto new_array_type = fxl::MakeRefCounted<ArrayType>(std::move(element), new_size);
 
   switch (info.kind) {
     case ArrayKind::kError:
@@ -318,8 +315,6 @@ void CoerceArraySize(const fxl::RefPtr<EvalContext>& eval_context, const ExprVal
     case ArrayKind::kStatic: {
       if (info.static_type->num_elts() && new_size <= *info.static_type->num_elts()) {
         // Shrinking a static array, can just extract the subrange.
-        auto new_array_type = fxl::MakeRefCounted<ArrayType>(info.original_value_type, new_size);
-
         auto extracted = array.data().Extract(0, new_array_type->byte_size());
         if (!extracted)
           return cb(Err("Array contains less data than expected."));
@@ -329,7 +324,7 @@ void CoerceArraySize(const fxl::RefPtr<EvalContext>& eval_context, const ExprVal
         // Expanding a static array. This requires the memory be re-fetched.
         if (array.source().type() != ExprValueSource::Type::kMemory)
           return cb(Err("Can not expand array that is not in memory."));
-        ArrayFromPointer(eval_context, array.source().address(), info.original_value_type, new_size,
+        ArrayFromPointer(eval_context, array.source().address(), std::move(new_array_type),
                          std::move(cb));
       }
       break;
@@ -341,14 +336,8 @@ void CoerceArraySize(const fxl::RefPtr<EvalContext>& eval_context, const ExprVal
       if (pointer_value_or.has_error())
         return cb(pointer_value_or.err());
 
-      fxl::RefPtr<Type> type = nullptr;
-      if (info.erased_type) {
-        type = info.erased_type;
-      } else {
-        type = info.original_value_type;
-      }
-
-      ArrayFromPointer(eval_context, pointer_value_or.value(), type, new_size, std::move(cb));
+      ArrayFromPointer(eval_context, pointer_value_or.value(), std::move(new_array_type),
+                       std::move(cb));
       break;
     }
   }

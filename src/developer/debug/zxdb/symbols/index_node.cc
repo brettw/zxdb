@@ -60,19 +60,13 @@ void IndexNode::AddDie(const SymbolRef& ref) {
       // Don't bother saving namespaces.
       return;
     case Kind::kType:
-      // Prefer a definition, then the smallest reference within the same category.
-      if (!dies_.empty()) {
-        auto& best = dies_.front();
-        if (std::pair(ref.is_declaration(), ref) < std::pair(best.is_declaration(), best))
-          best = ref;
-        return;
-      }
-      break;
     case Kind::kFunction:
     case Kind::kVar:
       // Most units visit references in order, so they can append.
-      if (!dies_.empty() && ref < dies_.back()) {
-        dies_.insert(std::ranges::upper_bound(dies_, ref), ref);
+      if (!dies_.empty() && ref <= dies_.back()) {
+        auto pos = std::ranges::lower_bound(dies_, ref);
+        if (kind_ != Kind::kType || *pos != ref)
+          dies_.insert(pos, ref);
         return;
       }
       break;
@@ -101,14 +95,14 @@ IndexNode::ChildMaps& IndexNode::child_maps() {
 }
 
 void IndexNode::MergeFrom(IndexNode& from) {
-  if (kind_ == Kind::kType) {
-    for (const auto& ref : from.dies_)
-      AddDie(ref);
-  } else if (!from.dies_.empty()) {
+  if (!from.dies_.empty()) {
     size_t middle = dies_.size();
     dies_.insert(dies_.end(), from.dies_.begin(), from.dies_.end());
-    if (middle && from.dies_.front() < dies_[middle - 1])
+    if (middle && from.dies_.front() <= dies_[middle - 1]) {
       std::ranges::inplace_merge(dies_, dies_.begin() + middle);
+      if (kind_ == Kind::kType)
+        dies_.erase(std::unique(dies_.begin(), dies_.end()), dies_.end());
+    }
   }
 
   if (!from.children_)

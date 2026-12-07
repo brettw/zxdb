@@ -20,6 +20,7 @@ namespace zxdb {
 class CodeBlock;
 class Collection;
 class DataMember;
+class DwarfUnit;
 class FoundMember;
 class FoundName;
 class Location;
@@ -139,6 +140,9 @@ struct FindNameOptions {
   bool find_namespaces = true;
 
   constexpr static size_t kAllResults = std::numeric_limits<size_t>::max();
+
+  // For a single exact type lookup, prefer a DIE from this frame's unit.
+  const DwarfUnit* preferred_type_unit = nullptr;
 
   size_t max_results = 1;  // Use kAllResults to get everything.
 };

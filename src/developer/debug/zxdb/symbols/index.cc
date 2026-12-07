@@ -228,7 +228,8 @@ class UnitIndexer {
   // To use, first call Scan() to populate the indexable_ array, then call Index() to add the
   // items to the given index node root. The Scan pass will additionally add any entrypoint
   // functions it finds to the main_functions vector.
-  void Scan(std::vector<IndexNode::SymbolRef>* main_functions, FunctionNameIndex* names);
+  void Scan(std::vector<IndexNode::SymbolRef>* main_functions, FunctionNameIndex* names,
+            Index::TypeSpecifications& types);
   void Index(std::span<IndexNode> roots);
 
  private:
@@ -288,8 +289,8 @@ class UnitIndexer {
 };
 
 // The symbol storage will be filled with the indexable entries.
-void UnitIndexer::Scan(std::vector<IndexNode::SymbolRef>* main_functions,
-                       FunctionNameIndex* names) {
+void UnitIndexer::Scan(std::vector<IndexNode::SymbolRef>* main_functions, FunctionNameIndex* names,
+                       Index::TypeSpecifications& types) {
   static constexpr DwarfAttr kCommonAttrs[] = {
       DwarfAttr::kSpecification,  DwarfAttr::kDeclaration, DwarfAttr::kConstValue,
       DwarfAttr::kMainSubprogram, DwarfAttr::kName,        DwarfAttr::kAbstractOrigin};
@@ -367,6 +368,10 @@ void UnitIndexer::Scan(std::vector<IndexNode::SymbolRef>* main_functions,
     indexable_[die.index()] =
         NamedSymbolRef(ref_kind, dwo_index_, die.ref(), kind, name ? *name : "", decl,
                        decoder.Has(DwarfAttr::kAbstractOrigin));
+
+    if (decl && kind == IndexNode::Kind::kType && ref_kind == IndexNode::SymbolRef::kDwarf)
+      types.emplace(std::tuple(&decl.binary(), decl.unit_index(), decl.offset()),
+                    indexable_[die.index()]);
 
     if (kind == IndexNode::Kind::kFunction) {
       DwarfDie origin = decl ? DwarfDie() : decoder.GetReference(DwarfAttr::kAbstractOrigin);
@@ -862,6 +867,7 @@ void Index::RunPass(WorkerPool& pool, std::vector<WorkItem>& items, IndexOptions
 void Index::MergeFrom(Index& from) {
   root_.MergeFrom(from.root_);
   function_names_.MergeFrom(from.function_names_);
+  type_specifications_.merge(from.type_specifications_);
   main_functions_.insert(main_functions_.end(), from.main_functions_.begin(),
                          from.main_functions_.end());
   size_t middle = dwo_refs_.size();
@@ -956,7 +962,7 @@ void Index::IndexCompileUnit(const DwarfUnit& unit, int32_t dwo_index, bool forc
     UnitIndexer indexer(unit, dwo_index);
     indexer.set_force_slow_path(force_slow_path);
 
-    indexer.Scan(&main_functions_, &function_names_);
+    indexer.Scan(&main_functions_, &function_names_, type_specifications_);
     indexer.Index(roots);
   }
 

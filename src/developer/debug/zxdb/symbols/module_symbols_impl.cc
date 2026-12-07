@@ -132,11 +132,6 @@ bool HasOnlySupportedSpecialIdentifierTypes(const Identifier& ident) {
   return true;
 }
 
-bool IsAnonymousComponent(const IdentifierComponent& comp) {
-  return comp.special() == SpecialIdentifier::kAnon ||
-         (comp.special() == SpecialIdentifier::kNone && comp.name().empty());
-}
-
 // Returns true when sym_id matches target, allowing unnamed anonymous-namespace components in
 // sym_id to be skipped or matched against $anon or an empty component. All outer components of
 // sym_id beyond target must be unnamed anonymous namespaces.
@@ -288,6 +283,8 @@ ModuleSymbolStatus ModuleSymbolsImpl::GetStatus() const {
   status.symbol_file = binary_->GetName();
   return status;
 }
+
+const std::string& ModuleSymbolsImpl::GetProgramName() const { return binary_->GetProgramName(); }
 
 std::time_t ModuleSymbolsImpl::GetModificationTime() const {
   return binary_->GetModificationTime();

@@ -28,7 +28,6 @@
 #include "src/developer/debug/zxdb/symbols/function.h"
 #include "src/developer/debug/zxdb/symbols/inherited_from.h"
 #include "src/developer/debug/zxdb/symbols/modified_type.h"
-#include "src/developer/debug/zxdb/symbols/module_symbol_status.h"
 #include "src/developer/debug/zxdb/symbols/module_symbols.h"
 #include "src/developer/debug/zxdb/symbols/symbol_data_provider.h"
 #include "src/developer/debug/zxdb/symbols/type.h"
@@ -195,13 +194,10 @@ OutputBuffer FormatCompilationUnitAndModule(int indent, const Symbol* symbol) {
 
   std::string indent_str = GetIndentStr(indent);
 
-  if (fxl::WeakPtr<ModuleSymbols> module = symbol->GetModuleSymbols()) {
-    ModuleSymbolStatus status = module->GetStatus();
-    if (!status.name.empty()) {
-      out.Append(Syntax::kHeading, indent_str + "  Module: ");
-      out.Append(Syntax::kFileName, status.name);
-      out.Append("\n");
-    }
+  if (auto module = compile_unit->module(); module && !module->GetProgramName().empty()) {
+    out.Append(Syntax::kHeading, indent_str + "  Module: ");
+    out.Append(Syntax::kFileName, module->GetProgramName());
+    out.Append("\n");
   }
 
   out.Append(Syntax::kHeading, indent_str + "  Compilation unit: ");
@@ -300,6 +296,10 @@ OutputBuffer FormatType(const ProcessSymbols* process_symbols, const Type* type)
   out.Append(Syntax::kHeading, "\n  DWARF tag: ");
   out.Append(FormatDieTagAndOffset(type) + "\n");
   out.Append(FormatCompilationUnitAndModule(0, type));
+  if (type->is_declaration()) {
+    out.Append(Syntax::kComment, "  Forward declaration\n");
+    return out;
+  }
   out.Append(Syntax::kHeading, "  Byte size: ");
   out.Append(std::to_string(type->byte_size()) + "\n");
 

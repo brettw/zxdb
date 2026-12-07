@@ -72,8 +72,7 @@ void DoEnsureResolveReference(const fxl::RefPtr<EvalContext>& eval_context, Expr
 // Extracts the pointer value from the ExprValue, assuming it's a pointer. If not, return the error,
 // otherwise fill in *pointer_value.
 ErrOr<TargetPointer> ExtractPointerValue(const ExprValue& value) {
-  Err err = value.EnsureSizeIs(kTargetPointerSize);
-  if (err.has_error())
+  if (Err err = value.EnsureSizeIs(kTargetPointerSize); err.has_error())
     return err;
   return value.GetAs<TargetPointer>();
 }
@@ -83,7 +82,10 @@ void ResolvePointer(const fxl::RefPtr<EvalContext>& eval_context, uint64_t addre
   // We need to be careful to construct the return type with the original type given since it may
   // have const qualifiers, etc., but to use the concrete one (no const, with forward-definitions
   // resolved) for size computation.
-  fxl::RefPtr<Type> concrete = eval_context->GetConcreteType(type.get());
+  Err err;
+  fxl::RefPtr<Type> concrete = eval_context->GetConcreteType(type.get(), &err);
+  if (err.has_error())
+    return cb(err);
   if (!concrete)
     return cb(Err("Missing pointer type."));
 

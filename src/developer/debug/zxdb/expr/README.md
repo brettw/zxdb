@@ -97,6 +97,11 @@ Public headers expose these evaluation, parsing, VM, and formatting APIs:
 
 Callers and implementations must preserve these invariants:
 
+- Type-name lookup prefers the selected frame's compilation unit. A forward
+  declaration uses its own unit. An explicit DWARF link identifies the definition.
+  Otherwise a unique matching definition can come from another module. An
+  anonymous-namespace declaration can only resolve within its unit. Member access
+  reports ambiguity when more than one candidate remains.
 - A 10-byte float, and a 16-byte float on x86-64, uses the x87 extended format
   (`IsX87ExtendedFloat`). Formatting, casts, and arithmetic convert it through a
   double, so they need the target architecture from `EvalContext::GetArch()`.

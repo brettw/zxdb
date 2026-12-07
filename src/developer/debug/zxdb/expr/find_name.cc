@@ -151,6 +151,10 @@ FoundName FoundNameFromSymbolRef(const ModuleSymbols* module_symbols,
   }
 
   if (const Type* type = symbol->As<Type>()) {
+    if (options.preferred_type_unit &&
+        std::ranges::any_of(type->GetIdentifier().components(), IsAnonymousComponent) &&
+        !options.preferred_type_unit->Contains(lazy_symbol))
+      return FoundName();
     if (options.find_types)  // All types.
       return FoundName(RefPtrTo(type));
     if (options.find_type_defs && !type->is_declaration())  // Type definitions only.
@@ -165,8 +169,13 @@ VisitResult GetNamesFromDieList(const ModuleSymbols* module_symbols, const FindN
                                 const std::vector<IndexNode::SymbolRef>& dies,
                                 std::vector<FoundName>* results) {
   for (const IndexNode::SymbolRef& cur : dies) {
-    if (FoundName found = FoundNameFromSymbolRef(module_symbols, options, cur))
+    if (FoundName found = FoundNameFromSymbolRef(module_symbols, options, cur)) {
+      bool completed_type =
+          options.how == FindNameOptions::kPrefix && found.kind() == FoundName::kType;
       results->push_back(std::move(found));
+      if (completed_type && results->size() < options.max_results)
+        break;  // Completion needs one spelling per type node.
+    }
 
     if (results->size() >= options.max_results)
       return VisitResult::kDone;
@@ -205,6 +214,21 @@ VisitResult AddMatches(const FindNameOptions& options, const ModuleSymbols* modu
         if (results->size() >= options.max_results)
           return VisitResult::kDone;
         break;
+      }
+    }
+  }
+
+  if (options.preferred_type_unit && (options.find_types || options.find_type_defs)) {
+    for (const auto* node : walker.current()) {
+      if (node->kind() != IndexNode::Kind::kType)
+        continue;
+      for (const auto& ref : node->dies()) {
+        if (options.preferred_type_unit->Contains(module_symbols->IndexSymbolRefToSymbol(ref))) {
+          if (auto found = FoundNameFromSymbolRef(module_symbols, options, ref)) {
+            results->push_back(std::move(found));
+            return VisitResult::kDone;
+          }
+        }
       }
     }
   }
@@ -649,9 +673,16 @@ VisitResult FindIndexedName(const FindNameContext& context, const FindNameOption
                             const ParsedIdentifier& current_scope,
                             const ParsedIdentifier& looking_for, bool search_containing,
                             std::vector<FoundName>* results) {
-  return VisitPerModule(context, [&options, &current_scope, &looking_for, search_containing,
-                                  results](const ModuleSymbols* ms) {
-    FindIndexedNameInModule(options, ms, current_scope, looking_for, search_containing, results);
+  auto unit = context.block && options.max_results == 1 && options.how == FindNameOptions::kExact &&
+                      (options.find_types || options.find_type_defs)
+                  ? context.block->GetDwarfUnit()
+                  : std::nullopt;
+  return VisitPerModule(context, [&](const ModuleSymbols* ms) {
+    FindNameOptions local_options = options;
+    if (unit)
+      local_options.preferred_type_unit = &*unit;
+    FindIndexedNameInModule(local_options, ms, current_scope, looking_for, search_containing,
+                            results);
     return results->size() >= options.max_results ? VisitResult::kDone : VisitResult::kContinue;
   });
 }

@@ -829,14 +829,18 @@ ErrOrValue SizeofExprNode::SizeofType(const fxl::RefPtr<EvalContext>& context,
   if (!in_type)
     return Err("Can't do sizeof on a null type.");
 
-  fxl::RefPtr<Type> type = context->GetConcreteType(in_type);
-  if (type->is_declaration())
-    return Err("Can't resolve forward declaration for '%s'.", in_type->GetFullName().c_str());
-
+  auto type = RefPtrTo(in_type->StripCVT());
   if (DwarfTagIsEitherReference(type->tag()))
     type = RefPtrTo(type->As<ModifiedType>()->modified().Get()->As<Type>());
   if (!type)
     return Err("Symbol error for '%s'.", in_type->GetFullName().c_str());
+
+  Err err;
+  type = context->GetConcreteType(type.get(), &err);
+  if (err.has_error())
+    return err;
+  if (type->is_declaration())
+    return Err("Can't resolve forward declaration for '%s'.", in_type->GetFullName().c_str());
 
   return ExprValue(type->byte_size());
 }

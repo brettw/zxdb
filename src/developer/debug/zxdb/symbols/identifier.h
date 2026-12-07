@@ -58,6 +58,9 @@ class IdentifierComponent {
 // See also "ParsedIdentifier" in the "expr" library which adds more parsing when possible.
 using Identifier = IdentifierBase<IdentifierComponent>;
 
+// Recognizes both the spelled $anon component and an unnamed DWARF component.
+bool IsAnonymousComponent(const IdentifierComponent& component);
+
 // Parses a compiler-supplied name into globally qualified components. Split DWARF units may
 // invoke the parser concurrently. A null parser disables lookup by recovered qualified names.
 using FunctionNameParser = std::optional<Identifier> (*)(const std::string&);

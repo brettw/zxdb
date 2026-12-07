@@ -96,8 +96,8 @@ class EvalContext : public fxl::RefCountedThreadSafe<EvalContext> {
 
   // Convenience wrappers around the toplevel GetConcreteType() that uses the FindNameContext()
   // from this class.
-  fxl::RefPtr<Type> GetConcreteType(const Type* type) const {
-    return zxdb::GetConcreteType(GetFindNameContext(), type);
+  fxl::RefPtr<Type> GetConcreteType(const Type* type, Err* err = nullptr) const {
+    return zxdb::GetConcreteType(GetFindNameContext(), type, err);
   }
   fxl::RefPtr<Type> GetConcreteType(const LazySymbol& symbol) const {
     return zxdb::GetConcreteType(GetFindNameContext(), symbol);

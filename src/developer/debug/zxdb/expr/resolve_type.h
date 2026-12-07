@@ -15,6 +15,7 @@
 
 namespace zxdb {
 
+class Err;
 struct FindNameContext;
 class Type;
 
@@ -25,11 +26,12 @@ class Type;
 //
 // It will return null only if the input type is null. Sometimes forward declarations can't be
 // resolved or the "const" refers to nothing, in which case this function will return the original
-// type.
+// type. When competing definitions remain, err receives a diagnostic if supplied.
 //
 // The variant that takes a LazySymbol will extract the symbol and will additionally return null if
 // the symbol is not a type.
-fxl::RefPtr<Type> GetConcreteType(const FindNameContext& context, const Type* type);
+fxl::RefPtr<Type> GetConcreteType(const FindNameContext& context, const Type* type,
+                                  Err* err = nullptr);
 fxl::RefPtr<Type> GetConcreteType(const FindNameContext& context, const LazySymbol& symbol);
 
 // These variants of GetConcreteType() automatically convert to the requested destination type if

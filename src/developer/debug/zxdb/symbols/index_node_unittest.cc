@@ -30,48 +30,16 @@ TEST(IndexNode, BoundedNames) {
   EXPECT_EQ(3u, root.namespaces().size());
 }
 
-// Tests de-duplicating type definitions, and upgrading forward declarations to full definitions.
-TEST(IndexNode, DeDupeType) {
-  IndexNode node(Kind::kType);
-
-  // Type forward declaration should get appended.
-  constexpr DwarfDieRef kFwdDecl1Ref = DwarfDieRef::Main(20);
-  node.AddDie(SymbolRef(IndexNode::SymbolRef::kDwarfDeclaration, IndexNode::SymbolRef::kMainBinary,
-                        kFwdDecl1Ref));
-  ASSERT_EQ(1u, node.dies().size());
-  EXPECT_EQ(kFwdDecl1Ref, node.dies()[0].die_ref());
-
-  // Another forward declaration should be ignored in favor of the old one.
-  constexpr DwarfDieRef kFwdDecl2Ref = DwarfDieRef::Main(30);
-  node.AddDie(SymbolRef(IndexNode::SymbolRef::kDwarfDeclaration, IndexNode::SymbolRef::kMainBinary,
-                        kFwdDecl2Ref));
-  ASSERT_EQ(1u, node.dies().size());
-  EXPECT_EQ(kFwdDecl1Ref, node.dies()[0].die_ref());
-
-  // A full type definition should overwrite the forward declaration.
-  constexpr DwarfDieRef kType1Ref = DwarfDieRef::Main(40);
-  node.AddDie(
-      SymbolRef(IndexNode::SymbolRef::kDwarf, IndexNode::SymbolRef::kMainBinary, kType1Ref));
-  ASSERT_EQ(1u, node.dies().size());
-  EXPECT_EQ(kType1Ref, node.dies()[0].die_ref());
-
-  // A duplicate full type definition should be ignored in favor of the old one.
-  constexpr DwarfDieRef kType2Ref = DwarfDieRef::Main(50);
-  node.AddDie(
-      SymbolRef(IndexNode::SymbolRef::kDwarf, IndexNode::SymbolRef::kMainBinary, kType2Ref));
-  ASSERT_EQ(1u, node.dies().size());
-  EXPECT_EQ(kType1Ref, node.dies()[0].die_ref());
-}
-
-TEST(IndexNode, TypeInsertionOrder) {
-  // Within one file .debug_info precedes .debug_types, then the lowest offset wins.
-  // Insert the candidates in descending order to exercise replacement for both kinds.
-  IndexNode node(Kind::kType);
-  for (auto kind : {SymbolRef::kDwarfDeclaration, SymbolRef::kDwarf}) {
-    for (auto die : {DwarfDieRef::Type(0), DwarfDieRef::Main(9), DwarfDieRef::Main(2)})
-      node.AddDie(SymbolRef(kind, 0, die));
-    EXPECT_EQ((std::vector{SymbolRef(kind, 0, DwarfDieRef::Main(2))}), node.dies());
-  }
+TEST(IndexNode, TypeReferences) {
+  auto decl = SymbolRef(SymbolRef::kDwarfDeclaration, 0, DwarfDieRef::Main(2));
+  auto def = SymbolRef(SymbolRef::kDwarf, 0, DwarfDieRef::Main(9));
+  auto split_def = SymbolRef(SymbolRef::kDwarf, 1, DwarfDieRef::Type(0));
+  IndexNode node(Kind::kType), other(Kind::kType);
+  for (auto ref : {split_def, decl, def, def})
+    node.AddDie(ref);
+  other.AddDie(split_def);
+  node.MergeFrom(other);
+  EXPECT_EQ((std::vector{decl, def, split_def}), node.dies());
 }
 
 TEST(IndexNode, DeDupeNamespace) {
@@ -165,7 +133,7 @@ TEST(IndexNode, MergeFrom) {
   const char kExpected[] = R"(  Namespaces:
     ns
       Types:
-        MyClass: 0x200
+        MyClass: 0x200, 0x1200
           Functions:
             Func: 0x300, 0x1300
             Func2: 0x1400

@@ -213,12 +213,12 @@ TEST(Index, SmallPassMergesIntoExistingScope) {
   auto diagnostics = companion.CollectLoadDiagnostics();
   WorkerPool pool(2);
   Index index;
-  // Both files encode Io and its two definitions of f at the same offsets. The main file's type
-  // wins. All four function references must survive the second pass in file and offset order.
+  // Both files encode Io and its two definitions of f at the same offsets. Both type references
+  // and all four function references survive the second pass in file and offset order.
   index.CreateIndex(pool, main, IndexNode::SymbolRef::kMainBinary);
   index.CreateIndex(pool, companion, 0, {.min_parallel_bytes = 0});
   index.Finalize();
-  EXPECT_EQ(R"(type "Io" def -1 offset 0xd
+  EXPECT_EQ(R"(type "Io" def -1 offset 0xd def 0 offset 0xd
   function "f" def -1 offset 0x23 def -1 offset 0x3e def 0 offset 0x23 def 0 offset 0x3e
 main def -1 offset 0x23
 main def -1 offset 0x3e
@@ -290,8 +290,8 @@ TEST(Index, ParallelNestedScopes) {
   table.EndAbbrevTable();
 
   // Capture the encoded offsets. The first CU declares Outer. Each subsequent CU defines it
-  // with two nested classes and a method. The earliest definition wins for each type.
-  std::ostringstream nested, methods, top, hidden;
+  // with two nested classes and a method.
+  std::ostringstream outer, inner, leaf, methods, top, hidden;
   auto ref = [&] {
     std::ostringstream out;
     out << " def -1 offset 0x" << std::hex << info.size();
@@ -307,17 +307,14 @@ TEST(Index, ParallelNestedScopes) {
   for (int i = 0; i < 8; ++i) {
     auto cu = writer.BeginUnit({});
     writer.Uleb(1);
-    if (i == 1)
-      nested << "type \"Outer\"" << ref() << '\n';
+    outer << (i == 0 ? " decl -1 offset 0x" : " def -1 offset 0x") << std::hex << info.size();
     writer.Uleb(i == 0 ? 3 : 2);
     writer.CString("Outer");
     if (i > 0) {
-      if (i == 1)
-        nested << "  type \"Inner\"" << ref() << '\n';
+      inner << ref();
       writer.Uleb(2);
       writer.CString("Inner");
-      if (i == 1)
-        nested << "    type \"Leaf\" decl -1 offset 0x" << std::hex << info.size() << '\n';
+      leaf << " decl -1 offset 0x" << std::hex << info.size();
       writer.Uleb(3);
       writer.CString("Leaf");
       writer.Uleb(0);
@@ -347,8 +344,10 @@ TEST(Index, ParallelNestedScopes) {
     writer.EndUnit(cu);
   }
   DwarfBinary binary(DwarfSections{.info = info, .abbrev = abbrev});
-  EXPECT_EQ("namespace \"\"\n  function \"hidden\"" + hidden.str() + "\n" + nested.str() +
-                "  function \"method\"" + methods.str() + "\nfunction \"Outer\"" + top.str() + "\n",
+  EXPECT_EQ("namespace \"\"\n  function \"hidden\"" + hidden.str() + "\ntype \"Outer\"" +
+                outer.str() + "\n  type \"Inner\"" + inner.str() + "\n    type \"Leaf\"" +
+                leaf.str() + "\n" + "  function \"method\"" + methods.str() +
+                "\nfunction \"Outer\"" + top.str() + "\n",
             CheckParallelIndexes(binary));
 }
 
@@ -622,9 +621,9 @@ TEST(Index, MergeOrder) {
   one_partial.Finalize();
   EXPECT_EQ(forward, DumpIndex(one_partial));
   EXPECT_EQ(R"(namespace "ns"
-  type "Defined" def -1 offset 0x8 (.debug_types)
-  type "Forward" decl -1 offset 0x8 (.debug_types)
-  type "Promoted" def 0 offset 0x0
+  type "Defined" def -1 offset 0x8 (.debug_types) def 0 offset 0x0
+  type "Forward" decl -1 offset 0x8 (.debug_types) decl 0 offset 0x0
+  type "Promoted" decl -1 offset 0x8 (.debug_types) def 0 offset 0x0
   function "f" def -1 offset 0x8 (.debug_types) decl -1 offset 0x8 (.debug_types) def 0 offset 0x0 decl 0 offset 0x0
   variable "v" def -1 offset 0x8 (.debug_types) def 0 offset 0x0
 name ::"alias" def -1 offset 0x8 (.debug_types)
@@ -716,7 +715,7 @@ TEST(Index, IndexDump) {
         VirtualDerived: {[0x13a0, 0x13df)}
     __ARRAY_SIZE_TYPE__: 0x5df
     char: 0x2ae
-    int: 0x9a
+    int: 0x9a, 0x11c, 0x6a5, 0x751
     long double: 0x2a5
     signed char: 0x120
     unsigned int: 0x118

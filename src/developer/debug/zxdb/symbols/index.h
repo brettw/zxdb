@@ -43,6 +43,11 @@ class Index {
       : function_names_(root_, function_name_parser) {}
   ~Index() = default;
 
+  // Definitions that explicitly name their declaration with DW_AT_specification.
+  using TypeSpecifications =
+      std::multimap<std::tuple<const DwarfBinary*, UnitIndex, uint64_t>, IndexNode::SymbolRef>;
+  const TypeSpecifications& type_specifications() const { return type_specifications_; }
+
   // Returns the skeletons that reference .dwo files, in unit order.
   const std::vector<SkeletonUnit>& dwo_refs() const { return dwo_refs_; }
 
@@ -128,6 +133,7 @@ class Index {
   std::vector<SkeletonUnit> dwo_refs_;
 
   // Symbol index.
+  TypeSpecifications type_specifications_;
   IndexNode root_ = IndexNode(IndexNode::Kind::kRoot);
   FunctionNameIndex function_names_;
 

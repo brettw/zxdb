@@ -502,7 +502,12 @@ Err GetPointedToByteSize(const fxl::RefPtr<EvalContext>& context, const Type* ty
 
   if (pointed_to) {
     // Need to make concrete to get the size.
-    pointed_to = context->GetConcreteType(pointed_to.get());
+    Err err;
+    pointed_to = context->GetConcreteType(pointed_to.get(), &err);
+    if (err.has_error())
+      return err;
+    if (pointed_to->is_declaration())
+      return Err("Can't resolve forward declaration for '%s'.", pointed_to->GetFullName().c_str());
     *size = pointed_to->byte_size();
   } else {
     // We allow pointer arithmetic on void pointers by setting size equal to 1. This is technically
@@ -589,6 +594,9 @@ ErrOrValue DoPointerOperation(const fxl::RefPtr<EvalContext>& context, const OpV
     return Err("Can't subtract pointers of different sizes %" PRIu32 " and %" PRIu32 ".",
                left_pointed_to_size, right_pointed_to_size);
   }
+
+  if (!left_pointed_to_size)
+    return Err("Can't subtract pointers to a zero-sized type.");
 
   // Do the operation in signed so that subtraction makes sense (ptrdiff_t is signed).
   int64_t left_number = 0;

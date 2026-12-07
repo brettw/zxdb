@@ -81,6 +81,9 @@ class ModuleSymbols : public fxl::RefCountedThreadSafe<ModuleSymbols> {
   // base address is.
   virtual ModuleSymbolStatus GetStatus() const = 0;
 
+  // The local program path, or the symbol file path if only debug information is available.
+  virtual const std::string& GetProgramName() const = 0;
+
   const SymbolLoadProblems& load_problems() const { return load_problems_; }
 
   // Returns the last modification time of the symbols for this module. Will be 0 if it is not

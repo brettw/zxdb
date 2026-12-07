@@ -5,6 +5,7 @@
 #include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
 
 #include "src/developer/debug/zxdb/symbols/dwarf_binary.h"
+#include "src/developer/debug/zxdb/symbols/dwarf_symbol_factory.h"
 #include "src/developer/debug/zxdb/symbols/lazy_symbol.h"
 #include "src/developer/debug/zxdb/symbols/line_table.h"
 
@@ -67,6 +68,17 @@ DwarfDie DwarfUnit::GetDieAtOffset(DwarfDieRef die_ref) const {
       return binary->GetDieAtOffset(index_, die_ref.offset());
   }
   return {};
+}
+
+bool DwarfUnit::Contains(const LazySymbol& symbol) const {
+  auto* binary = GetBinary();
+  const auto ref = symbol.die_ref();
+  if (!binary || !binary->GetSymbolFactory() || !ref || ref.section() != GetDieRef().section())
+    return false;
+  auto header = binary->GetUnitHeader(index_);
+  return header && ref.offset() >= header->header.die_offset() &&
+         ref.offset() < header->header.next_unit_offset() &&
+         symbol == binary->GetSymbolFactory()->MakeLazy(ref);
 }
 
 std::optional<uint32_t> DwarfUnit::GetIndexForDie(const DwarfDie& die) const {

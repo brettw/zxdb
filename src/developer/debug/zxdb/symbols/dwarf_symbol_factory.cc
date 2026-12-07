@@ -334,7 +334,9 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeSymbol(const DwarfDie& die) const 
       symbol = fxl::MakeRefCounted<Symbol>(tag);
   }
 
-  symbol->set_lazy_this(MakeUncachedLazy(die));
+  // A type signature can redirect a declaration to a DIE in a type unit.
+  if (!symbol->GetDieRef())
+    symbol->set_lazy_this(MakeUncachedLazy(die));
 
   // Set the parent block if it hasn't been set already by the type-specific factory. In particular,
   // we want the function/variable specification's parent block if there was a specification since
@@ -781,7 +783,11 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeEnum(const DwarfDie& die) const {
   // The type is optional for an enumeration.
   DwarfDie type = main_decoder.GetReference(DwarfAttr::kType);
 
-  FX_CHECK(byte_size.has_value());
+  // A forward declaration can omit its size. A definition can obtain it from its base type.
+  if (!byte_size && type && main_decoder.Decode(type))
+    byte_size = main_decoder.GetUnsignedConstant(DwarfAttr::kByteSize);
+  if (!byte_size.value_or(0) && !is_declaration.value_or(false))
+    return fxl::MakeRefCounted<Symbol>();
 
   // For decoding the individual enum values.
   static constexpr DwarfAttr kEnumeratorAttrs[] = {DwarfAttr::kName, DwarfAttr::kConstValue};
@@ -827,8 +833,8 @@ fxl::RefPtr<Symbol> DwarfSymbolFactory::DecodeEnum(const DwarfDie& die) const {
   if (type)
     lazy_type = MakeLazy(type);
   const char* type_name_str = type_name ? *type_name : "";
-  auto result = fxl::MakeRefCounted<Enumeration>(type_name_str, std::move(lazy_type), *byte_size,
-                                                 is_signed, std::move(map));
+  auto result = fxl::MakeRefCounted<Enumeration>(type_name_str, std::move(lazy_type),
+                                                 byte_size.value_or(0), is_signed, std::move(map));
   if (parent)
     result->set_parent(MakeUncachedLazy(parent));
   if (is_declaration)

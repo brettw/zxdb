@@ -70,6 +70,9 @@ class DwarfUnit {
   DwarfDie GetDieAtIndex(uint64_t index) const;
   DwarfDie GetDieAtOffset(DwarfDieRef die_ref) const;
 
+  // Tests the symbol file, section, and unit bounds without decoding the DIE.
+  bool Contains(const LazySymbol& symbol) const;
+
   // Returns the array index if the DIE belongs to this unit.
   std::optional<uint32_t> GetIndexForDie(const DwarfDie& die) const;
 

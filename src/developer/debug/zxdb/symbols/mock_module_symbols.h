@@ -68,6 +68,7 @@ class MockModuleSymbols : public ModuleSymbols {
                                             std::vector<LazySymbol> symbols) const override;
   const FunctionNameIndex& GetFunctionNames() const override { return index_.function_names(); }
   ModuleSymbolStatus GetStatus() const override;
+  const std::string& GetProgramName() const override { return local_file_name_; }
   std::time_t GetModificationTime() const override { return modification_time_; }
   std::string GetBuildDir() const override { return build_dir_; }
   const SymbolFactory* GetSymbolFactory() const override { return symbol_factory_.factory(); }

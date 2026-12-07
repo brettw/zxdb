@@ -57,10 +57,14 @@ ErrOr<FoundMember> FindMemberWithErr(const fxl::RefPtr<EvalContext>& context,
 // Variant of the above that extracts the collection type from the given base value.
 ErrOr<FoundMember> FindMemberWithErr(const fxl::RefPtr<EvalContext>& context, const ExprValue& base,
                                      const ParsedIdentifier& identifier) {
-  fxl::RefPtr<Collection> base_type = context->GetConcreteTypeAs<Collection>(base.type());
+  Err err;
+  auto type = context->GetConcreteType(base.type(), &err);
+  if (err.has_error())
+    return err;
+  auto* base_type = type ? type->As<Collection>() : nullptr;
   if (!base_type)
     return Err("No type information for collection.");
-  return FindMemberWithErr(context, base_type.get(), identifier);
+  return FindMemberWithErr(context, base_type, identifier);
 }
 
 Err GetErrorForInvalidMemberOf(const Collection* coll) {
@@ -417,9 +421,12 @@ Err GetConcretePointedToCollection(const fxl::RefPtr<EvalContext>& eval_context,
   fxl::RefPtr<Type> to_type;
   if (Err err = GetPointedToType(eval_context, input, &to_type); err.has_error())
     return err;
-  to_type = eval_context->GetConcreteType(to_type.get());
+  Err err;
+  to_type = eval_context->GetConcreteType(to_type.get(), &err);
+  if (err.has_error())
+    return err;
 
-  if ((*pointed_to = eval_context->GetConcreteTypeAs<Collection>(to_type.get())))
+  if ((*pointed_to = RefPtrTo(to_type->As<Collection>())))
     return Err();
 
   return Err("Attempting to dereference a pointer to '%s' which is not a class, struct, or union.",

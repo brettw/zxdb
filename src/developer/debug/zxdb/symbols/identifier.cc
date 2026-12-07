@@ -30,4 +30,9 @@ std::string IdentifierComponent::GetName(bool include_debug) const {
   return result;
 }
 
+bool IsAnonymousComponent(const IdentifierComponent& comp) {
+  return comp.special() == SpecialIdentifier::kAnon ||
+         (comp.special() == SpecialIdentifier::kNone && comp.name().empty());
+}
+
 }  // namespace zxdb

@@ -544,7 +544,12 @@ void FillFormatNodeDescriptionFromValue(FormatNode* node, const FormatOptions& o
   // Trim "const", "volatile", etc. and follow typedef and using for the type checking below.
   //
   // Always use this variable below instead of value.type().
-  fxl::RefPtr<Type> type = context->GetConcreteType(node->value().type());
+  Err err;
+  fxl::RefPtr<Type> type = context->GetConcreteType(node->value().type(), &err);
+  if (err.has_error()) {
+    node->set_err(std::move(err));
+    return;
+  }
 
   // Anything that's not a collection must be completely known for formatting. Collection resolution
   // can handle some members that are optimized out but some not.
