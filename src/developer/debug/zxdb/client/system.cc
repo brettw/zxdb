@@ -698,6 +698,7 @@ void System::DidConnect(Where where) {
   // since a new image could have been compiled and launched which will have a different build ID
   // file.
   symbols_.build_id_index().ClearCache();
+  download_manager_.ClearFailedDownloads();
 
   // Force the debug agent to reload its second-chance exception handling policy.
   OnSettingChanged(settings(), ClientSettings::System::kSecondChanceExceptions);
@@ -762,6 +763,7 @@ void System::OnSettingChanged(const SettingStore& store, const std::string& sett
     // Clear the symbol sources and add them back to sync the index with the setting.
     BuildIDIndex& build_id_index = GetSymbols()->build_id_index();
     build_id_index.ClearAll();
+    download_manager_.ClearFailedDownloads();
 
     // Add symbol-index files first. Because they might encode extra information, e.g., build_dir
     // and require_authentication.
@@ -818,7 +820,7 @@ void System::OnSettingChanged(const SettingStore& store, const std::string& sett
   } else if (setting_name == ClientSettings::System::kDebugMode) {
     debug::SetDebugLogging(store.GetBool(setting_name));
   } else if (setting_name == ClientSettings::System::kSecondChanceExceptions) {
-    if (session()->is_minidump() || session()->platform() != debug::Platform::kFuchsia)
+    if (session()->is_dump() || session()->platform() != debug::Platform::kFuchsia)
       return;
     auto updates = ParseExceptionStrategyUpdates(store.GetList(setting_name));
     if (updates.has_error()) {
@@ -891,8 +893,8 @@ void System::OnFilterMatches(const std::vector<debug_ipc::FilterMatch>& matches)
 
   // Now we can attach to all of the matched pids.
   for (const auto& [pid, config] : pids_to_attach) {
-    // If we found an already attached process, we don't care about this match.
-    if (ProcessFromKoid(pid)) {
+    // Skip already tracked processes unless this filter upgrades a minimal tracking entry.
+    if (Process* existing = ProcessFromKoid(pid); existing && !existing->CanUpgradeAttach(config)) {
       continue;
     }
     AttachToPid(pid, config,
@@ -935,11 +937,15 @@ Target* System::GetNextTarget() {
 
 void System::AttachToPid(uint64_t pid, debug_ipc::AttachConfig config,
                          Target::CallbackWithTimestamp callback) {
-  // Don't allow attaching to a process more than once.
+  // Upgrade minimally tracked processes in place; reject duplicates that are already attached.
   if (Process* process = ProcessFromKoid(pid)) {
+    if (process->CanUpgradeAttach(config)) {
+      process->GetTarget()->Attach(pid, config, std::move(callback));
+      return;
+    }
     debug::MessageLoop::Current()->PostTask(
         FROM_HERE, [callback = std::move(callback),
-                    weak_target = process->GetTarget()->GetWeakPtr(), pid]() mutable {
+                    weak_target = process->GetTarget()->GetWeakPtr(), pid] mutable {
           callback(weak_target,
                    Err("Process " + std::to_string(pid) + " is already being debugged."), 0);
         });
@@ -957,7 +963,7 @@ void System::HandlePreviousConnectedProcesses(const std::vector<debug_ipc::Proce
 
 void System::OnDownloadsStopped(size_t num_succeeded, size_t num_failed) {
   for (auto& task : post_download_tasks_) {
-    debug::MessageLoop::Current()->PostTask(FROM_HERE, [cb = std::move(task)]() mutable { cb(); });
+    debug::MessageLoop::Current()->PostTask(FROM_HERE, [cb = std::move(task)] mutable { cb(); });
   }
   post_download_tasks_.clear();
 }

@@ -250,7 +250,14 @@ int ConsoleMain(int argc, const char* argv[]) {
     // Run the actions and then initialize the console to enter interactive mode. Errors in
     // running actions should be fatal and quit the debugger.
     std::unique_ptr<ScriptRunner> script_runner;
-    auto on_actions_done = [&](const Err& err) {
+    // The completion callback captures locals of this scope by reference. A pending command (for
+    // example a "quit" y/n prompt when stdin closes) can run it from ~Console, after the loop has
+    // exited and some of these locals are gone. |actions_alive| is false from then on.
+    auto actions_alive = std::make_shared<bool>(true);
+    auto on_actions_done = [&, actions_alive](const Err& err) {
+      if (!*actions_alive) {
+        return;
+      }
       if (err.has_error()) {
         ret_code = 1;
         loop.QuitNow();
@@ -292,6 +299,7 @@ int ConsoleMain(int argc, const char* argv[]) {
       loop.PostTask(FROM_HERE, run_actions);
     }
     loop.Run();
+    *actions_alive = false;
   }
 
   return ret_code;

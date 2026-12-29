@@ -102,49 +102,7 @@ MinidumpMemory::MinidumpMemory(const crashpad::ProcessSnapshotMinidump& minidump
 
 std::vector<debug_ipc::MemoryBlock> MinidumpMemory::ReadMemoryBlocks(uint64_t address,
                                                                      uint64_t size) {
-  uint64_t end = address + size;
-  std::vector<debug_ipc::MemoryBlock> res;
-  if (address == end) {
-    return res;
-  }
-  for (auto& [region_start, region_end, region_memory] : regions_) {
-    // Space before the first region and between any two regions.
-    if (address < region_start) {
-      auto& block = res.emplace_back();
-      block.address = address;
-      block.size = std::min(end, region_start) - address;
-      block.valid = false;
-      if (end <= region_start) {
-        address = end;
-        break;
-      }
-      address = region_start;
-    }
-    // Now we have address >= region_start.
-    if (address < region_end) {
-      auto& block = res.emplace_back();
-      block.address = address;
-      block.size = std::min(end, region_end) - address;
-      block.data.resize(block.size);
-      block.valid = region_memory->ReadBytes(address, block.size, block.data.data()).ok();
-      if (!block.valid) {
-        block.data.clear();
-      }
-      if (end <= region_end) {
-        address = end;
-        break;
-      }
-      address = region_end;
-    }
-  }
-  // Space after the last region.
-  if (address < end) {
-    auto& block = res.emplace_back();
-    block.address = address;
-    block.size = end - address;
-    block.valid = false;
-  }
-  return res;
+  return ReadMemoryRegions(regions_, address, size);
 }
 
 unwinder::Memory* MinidumpMemory::GetMemoryRegion(uint64_t address) {

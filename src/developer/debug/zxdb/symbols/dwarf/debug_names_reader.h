@@ -56,6 +56,13 @@ class DebugNamesReader {
   // Stops at the first bad contribution and keeps the earlier indexes and the error.
   static DebugNamesReader Parse(const DwarfSections& sections);
 
+  size_t name_count() const {
+    size_t count = 0;
+    for (const auto& index : indexes_)
+      count += index.strings.size() / index.forms.offset_size;
+    return count;
+  }
+
   size_t index_count() const { return indexes_.size(); }
   const Err& error() const { return error_; }
 

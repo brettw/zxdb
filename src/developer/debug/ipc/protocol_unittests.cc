@@ -38,8 +38,6 @@ bool SerializeDeserialize(const Type& in, Type* out, uint32_t version = kCurrent
   return true;
 }
 
-}  // namespace
-
 constexpr uint64_t kTestTimestampDefault = 0x74657374l;  // hexadecimal for "test" in ascii
 
 // Hello -------------------------------------------------------------------------------------------
@@ -62,8 +60,6 @@ TEST(Protocol, HelloReply) {
 }
 
 // Status ------------------------------------------------------------------------------------------
-
-namespace {
 
 ThreadRecord CreateThreadRecord(uint32_t process_koid, uint32_t thread_koid) {
   ThreadRecord record;
@@ -90,8 +86,6 @@ ProcessRecord CreateProcessRecord(uint32_t process_koid, uint32_t thread_count,
   return record;
 }
 
-}  // namespace
-
 TEST(Protocol, StatusRequest) {
   StatusRequest initial;
   StatusRequest second;
@@ -101,7 +95,9 @@ TEST(Protocol, StatusRequest) {
 TEST(Protocol, StatusReply) {
   StatusReply one;
   one.processes.push_back(CreateProcessRecord(0x1, 1, ComponentInfo{.moniker = "/", .url = "url"}));
+  one.processes[0].attach_priority = AttachConfig::Priority::kMinimal;
   one.processes.push_back(CreateProcessRecord(0x2, 2, std::nullopt));
+  one.processes[1].attach_priority = AttachConfig::Priority::kWeak;
   auto& one_components = one.processes[0].components;
 
   one.limbo.push_back(CreateProcessRecord(0x3, 3, std::nullopt));
@@ -112,6 +108,7 @@ TEST(Protocol, StatusReply) {
   ASSERT_EQ(two.processes.size(), 2u);
   EXPECT_EQ(two.processes[0].process_koid, one.processes[0].process_koid);
   EXPECT_EQ(two.processes[0].process_name, one.processes[0].process_name);
+  EXPECT_EQ(two.processes[0].attach_priority, AttachConfig::Priority::kMinimal);
   ASSERT_FALSE(two.processes[0].components.empty());
   ASSERT_EQ(two.processes[0].components.size(), 1ull);
 
@@ -124,6 +121,7 @@ TEST(Protocol, StatusReply) {
 
   EXPECT_EQ(two.processes[1].process_koid, one.processes[1].process_koid);
   EXPECT_EQ(two.processes[1].process_name, one.processes[1].process_name);
+  EXPECT_EQ(two.processes[1].attach_priority, AttachConfig::Priority::kWeak);
   ASSERT_TRUE(two.processes[1].components.empty());
   ASSERT_EQ(two.processes[1].threads.size(), 2u);
   ASSERT_EQ(two.processes[1].threads[0].id, one.processes[1].threads[0].id);
@@ -134,6 +132,7 @@ TEST(Protocol, StatusReply) {
   ASSERT_EQ(two.limbo.size(), 1u);
   EXPECT_EQ(two.limbo[0].process_koid, one.limbo[0].process_koid);
   EXPECT_EQ(two.limbo[0].process_name, one.limbo[0].process_name);
+  EXPECT_EQ(two.limbo[0].attach_priority, AttachConfig::Priority::kStrong);
   ASSERT_TRUE(two.limbo[0].components.empty());
   ASSERT_EQ(two.limbo[0].threads.size(), 3u);
   ASSERT_EQ(two.limbo[0].threads[0].id, one.limbo[0].threads[0].id);
@@ -142,6 +141,13 @@ TEST(Protocol, StatusReply) {
   ASSERT_EQ(two.limbo[0].threads[1].name, one.limbo[0].threads[1].name);
   ASSERT_EQ(two.limbo[0].threads[2].id, one.limbo[0].threads[2].id);
   ASSERT_EQ(two.limbo[0].threads[2].name, one.limbo[0].threads[2].name);
+
+  // Compatibility: IPC versions < 79 default ProcessRecord::attach_priority to kStrong.
+  StatusReply legacy;
+  ASSERT_TRUE(SerializeDeserialize(one, &legacy, 78));
+  ASSERT_EQ(legacy.processes.size(), 2u);
+  EXPECT_EQ(legacy.processes[0].attach_priority, AttachConfig::Priority::kStrong);
+  EXPECT_EQ(legacy.processes[1].attach_priority, AttachConfig::Priority::kStrong);
 }
 
 // Launch ------------------------------------------------------------------------------------------
@@ -1158,6 +1164,7 @@ TEST(Protocol, NotifyModules) {
   initial.modules[1].name = "bar";
   initial.modules[1].base = 0x43567;
   initial.timestamp = kTestTimestampDefault;
+  initial.resume = false;
 
   NotifyModules second;
   ASSERT_TRUE(SerializeDeserialize(initial, &second));
@@ -1169,6 +1176,12 @@ TEST(Protocol, NotifyModules) {
   EXPECT_EQ(initial.modules[1].name, second.modules[1].name);
   EXPECT_EQ(initial.modules[1].base, second.modules[1].base);
   EXPECT_EQ(initial.timestamp, second.timestamp);
+  EXPECT_FALSE(second.resume);
+
+  // Compatibility: IPC versions < 79 default NotifyModules::resume to true.
+  NotifyModules legacy;
+  ASSERT_TRUE(SerializeDeserialize(initial, &legacy, 78));
+  EXPECT_TRUE(legacy.resume);
 }
 
 TEST(Protocol, NotifyProcessStartingWithVersion) {
@@ -1378,7 +1391,7 @@ TEST(Protocol, LinuxExceptionMetadataVersioning) {
   EXPECT_EQ(0x1234u, current.exception.linux_address);
   EXPECT_EQ(42, current.exception.linux_sender_pid);
   NotifyException old;
-  ASSERT_TRUE(SerializeDeserialize(initial, &old, 78));
+  ASSERT_TRUE(SerializeDeserialize(initial, &old, 79));
   EXPECT_EQ(0, old.exception.linux_signal);
   EXPECT_EQ(0u, old.exception.linux_address);
 }
@@ -1392,8 +1405,25 @@ TEST(Protocol, ExecModuleResetVersioning) {
   EXPECT_TRUE(current.reset);
   EXPECT_FALSE(current.resume);
   NotifyModules old;
-  ASSERT_TRUE(SerializeDeserialize(initial, &old, 78));
+  ASSERT_TRUE(SerializeDeserialize(initial, &old, 79));
   EXPECT_FALSE(old.reset);
+  EXPECT_FALSE(old.resume);
 }
+
+TEST(Protocol, StackFrameTrustWireValues) {
+  // Wire values above the retired ArmEhAbi slot (5) must remain stable across the protocol window.
+  EXPECT_EQ(std::to_underlying(StackFrame::Trust::kScan), 0);
+  EXPECT_EQ(std::to_underlying(StackFrame::Trust::kSCS), 1);
+  EXPECT_EQ(std::to_underlying(StackFrame::Trust::kSigReturn), 2);
+  EXPECT_EQ(std::to_underlying(StackFrame::Trust::kFP), 3);
+  EXPECT_EQ(std::to_underlying(StackFrame::Trust::kPLT), 4);
+  EXPECT_EQ(std::to_underlying(StackFrame::Trust::kCFI), 6);
+  EXPECT_EQ(std::to_underlying(StackFrame::Trust::kContext), 7);
+  EXPECT_EQ(std::to_underlying(StackFrame::Trust::kUnknown), 8);
+
+  EXPECT_STREQ("Unknown", StackFrame::TrustToString(static_cast<StackFrame::Trust>(5)));
+}
+
+}  // namespace
 
 }  // namespace debug_ipc

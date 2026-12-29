@@ -83,15 +83,10 @@ Callers and protocol definitions must preserve these invariants:
   kCurrentProtocolVersion]`. Version-gated fields serialize conditionally (`if
   (ver >= ...)`), and messages with `kSupportedSinceVersion` return an empty
   byte vector on older versions.
-- Version 82 adds `NotifyProcessLeaderChanged`. The old and new PIDs identify
-  the same live address space and its existing threads. An exit code reports
-  the previous leader's exit. An absent code indicates exec.
-- Version 81 adds `NotifyModules::resume` to preserve a user breakpoint stop
-  during a simultaneous loader notification.
-- Version 80 adds `ResumeRequest::forward_on_step` to deliver a pending program
-  exception while preserving the requested instruction step or address range.
-- Version 79 appends Linux signal metadata to `ExceptionRecord` and an exec
-  reset flag to `NotifyModules`. Version 78 and older keep their existing layout.
+- Fuchsia version 79 adds the attach priority to process records and the resume
+  flag to module notifications.
+- Standalone version 80 adds Linux signal metadata, the exec reset flag,
+  signal forwarding on step, and process leader change notifications.
 - The first 4 bytes of every serialized message store the total byte size
   (including `MsgHeader`), which `MessageWriter::MessageComplete()` writes on
   completion.

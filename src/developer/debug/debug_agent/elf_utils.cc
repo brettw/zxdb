@@ -104,6 +104,54 @@ std::optional<uint64_t> ProgramHeaderVaddr(uint64_t phdr, const std::vector<Elf6
   return std::nullopt;
 }
 
+// Checks that every non-empty PT_LOAD segment in |segment_headers| is covered by a mapping in
+// |mmaps| at its expected virtual address, and that executable segments are mapped with execute
+// permission. This filters out ELF files mapped purely as non-executable data (for example,
+// read-only file mmaps used by unwinders or package loaders).
+//
+// Uses covering-range lookup rather than exact base matching because adjacent PT_LOAD segments can
+// share a boundary page or be merged into one contiguous mapping.
+bool HasMatchingLoadMappings(const std::vector<debug_ipc::AddressRegion>& mmaps, uint64_t elf_base,
+                             const std::vector<Elf64_Phdr>& segment_headers,
+                             uint64_t page_size) {
+  if (page_size == 0) {
+    return false;
+  }
+  const uint64_t page_mask = ~(page_size - 1);
+  std::optional<uint64_t> first_load_vaddr;
+
+  for (const auto& phdr : segment_headers) {
+    if (phdr.p_type != PT_LOAD || phdr.p_memsz == 0) {
+      continue;
+    }
+    const uint64_t seg_vaddr = phdr.p_vaddr & page_mask;
+    if (!first_load_vaddr) {
+      first_load_vaddr = seg_vaddr;
+    }
+    if (seg_vaddr < *first_load_vaddr) {
+      return false;
+    }
+    const uint64_t offset = seg_vaddr - *first_load_vaddr;
+    if (offset > UINT64_MAX - elf_base) {
+      return false;
+    }
+    const uint64_t expected_addr = elf_base + offset;
+
+    auto it = std::ranges::upper_bound(mmaps, expected_addr, {}, &debug_ipc::AddressRegion::base);
+    if (it == mmaps.begin()) {
+      return false;
+    }
+    --it;
+    if (expected_addr < it->base || expected_addr - it->base >= it->size) {
+      return false;
+    }
+    if ((phdr.p_flags & PF_X) != 0 && !it->execute) {
+      return false;
+    }
+  }
+  return first_load_vaddr.has_value();
+}
+
 }  // namespace
 
 std::optional<ElfDebugEntry> ReadElfDebugEntry(const ProcessHandle& process, uint64_t phdr,
@@ -314,6 +362,9 @@ void MergeMmapedModules(ProcessModules& snapshot,
     if (!opt_info) {
       continue;
     }
+
+    if (!HasMatchingLoadMappings(mmaps, current_region.base, opt_info->segment_headers, page_size))
+      continue;
 
     uint64_t vaddr_start = -1ul;
     size_t next_map_index = current_map_index + 1;

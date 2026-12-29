@@ -773,6 +773,15 @@ void RecursiveFindExact(const IndexNode* node, const Identifier& input, size_t i
 
 }  // namespace
 
+void Index::IndexSourceFiles(DwarfBinary& binary) {
+  SourceFileIndexer source_files(binary);
+  LineFilePathResolver resolver;
+  for (uint32_t unit = 0; unit < binary.GetNormalUnitCount(); ++unit)
+    source_files.ScanUnit(UnitIndex(false, unit), resolver);
+  source_files.MergeInto(&files_);
+  IndexFileNames();
+}
+
 void Index::CreateIndex(WorkerPool& pool, DwarfBinary& binary, int32_t dwo_index,
                         IndexOptions options) {
   SourceFileIndexer source_files(binary);

@@ -21,14 +21,14 @@ TEST(CheckedAdd, NoOverflow) {
 
 TEST(CheckedAdd, DifferentTypesSelectsLarger) {
   constexpr uint8_t kLhs = 5;
-  constexpr uint32_t kRhs = 10;
+  constexpr uint32_t kRhs = 300;
 
   auto res = CheckedAdd(kLhs, kRhs);
 
   // The result type should be uint32_t.
   EXPECT_TRUE(res);
   EXPECT_EQ(sizeof(*res), sizeof(uint32_t));
-  EXPECT_EQ(*res, 15u);
+  EXPECT_EQ(*res, 305u);
 }
 
 TEST(CheckedAdd, OverflowSameType) {

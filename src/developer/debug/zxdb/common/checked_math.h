@@ -5,7 +5,10 @@
 #ifndef SRC_DEVELOPER_DEBUG_ZXDB_COMMON_CHECKED_MATH_H_
 #define SRC_DEVELOPER_DEBUG_ZXDB_COMMON_CHECKED_MATH_H_
 
+#include <safemath/checked_math.h>
+
 #include <optional>
+#include <type_traits>
 
 namespace zxdb {
 
@@ -24,16 +27,11 @@ namespace zxdb {
 // }
 template <typename T, typename U, typename R = std::conditional_t<sizeof(T) >= sizeof(U), T, U>>
 constexpr std::optional<R> CheckedAdd(T lhs, U rhs) {
-#if __has_builtin(__builtin_add_overflow)
-  T res = 0;
-  if (__builtin_add_overflow(lhs, rhs, &res)) {
-    return std::nullopt;
-  }
+  R result;
+  if (safemath::CheckAdd(lhs, rhs).AssignIfValid(&result))
+    return result;
+  return std::nullopt;
 
-  return std::optional<T>(res);
-#else
-#error "No overflow intrinsic available!"
-#endif
 }
 
 }  // namespace zxdb

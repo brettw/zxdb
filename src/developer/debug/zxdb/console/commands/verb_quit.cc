@@ -47,6 +47,10 @@ void RunVerbQuit(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context) {
     return;
   }
 
+  if (cmd_context->GetConsoleContext()->session()->is_dump()) {
+    cmd_context->console()->Quit();
+    return;
+  }
   ConfirmDetach(*cmd_context->console(), "Are you sure you want to quit", [cmd_context](bool yes) {
     if (yes && cmd_context->console())
       cmd_context->console()->Quit();

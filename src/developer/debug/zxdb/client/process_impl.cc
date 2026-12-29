@@ -41,15 +41,17 @@ namespace zxdb {
 ProcessImpl::ProcessImpl(TargetImpl* target, uint64_t koid, const std::string& name,
                          Process::StartType start_type,
                          const std::vector<debug_ipc::ComponentInfo>& component_info,
-                         std::optional<debug_ipc::AddressRegion> shared_aspace)
+                         std::optional<debug_ipc::AddressRegion> shared_aspace,
+                         debug_ipc::AttachConfig::Priority attach_priority)
     : Process(target->session(), start_type),
       target_(target),
       koid_(koid),
       name_(name),
-      component_info_(std::move(component_info)),
+      component_info_(component_info),
       shared_aspace_(std::move(shared_aspace)),
       symbols_(this, target->symbols()),
       weak_factory_(this) {
+  set_attach_priority(attach_priority);
   std::vector<std::unique_ptr<AsyncTaskProvider>> rust_providers;
   rust_providers.emplace_back(std::make_unique<FuchsiaAsyncRustTaskProvider>());
 
@@ -73,7 +75,7 @@ std::unique_ptr<ProcessImpl> ProcessImpl::FromPreviousProcess(
     TargetImpl* target, const debug_ipc::ProcessRecord& record) {
   auto process = std::make_unique<ProcessImpl>(target, record.process_koid, record.process_name,
                                                StartType::kAttach, record.components,
-                                               record.shared_address_space);
+                                               record.shared_address_space, record.attach_priority);
 
   for (auto& observer : target->session()->process_observers()) {
     observer.DidCreateProcess(process.get(), 0);
@@ -158,20 +160,45 @@ std::vector<Thread*> ProcessImpl::GetThreads() const {
 Thread* ProcessImpl::GetThreadFromKoid(uint64_t koid) { return GetThreadImplFromKoid(koid); }
 
 void ProcessImpl::SyncThreads(fit::callback<void()> callback) {
+  if (callback) {
+    sync_threads_callbacks_.push_back(std::move(callback));
+  }
+  if (sync_threads_in_progress_) {
+    return;
+  }
+  sync_threads_in_progress_ = true;
+
   debug_ipc::ThreadsRequest request;
   request.process_koid = koid_;
   session()->remote_api()->Threads(
-      request, [callback = std::move(callback), process = weak_factory_.GetWeakPtr()](
-                   const Err& err, debug_ipc::ThreadsReply reply) mutable {
-        if (process) {
+      request,
+      [process = weak_factory_.GetWeakPtr()](const Err& err, const debug_ipc::ThreadsReply& reply) {
+        if (!process) {
+          return;
+        }
+
+        process->sync_threads_in_progress_ = false;
+        auto callbacks = std::move(process->sync_threads_callbacks_);
+        if (!err.has_error()) {
           process->UpdateThreads(reply.threads);
-          if (callback)
-            callback();
+        }
+
+        for (auto& cb : callbacks) {
+          if (!process) {
+            break;
+          }
+          cb();
         }
       });
 }
 
 void ProcessImpl::Pause(fit::callback<void()> on_paused) {
+  if (AllThreadsStopped()) {
+    debug::MessageLoop::Current()->PostTask(
+        FROM_HERE, [on_paused = std::move(on_paused)] mutable { on_paused(); });
+    return;
+  }
+
   debug_ipc::PauseRequest request;
   request.ids.push_back({.process = koid_, .thread = 0});
   session()->remote_api()->Pause(request, [weak_process = weak_factory_.GetWeakPtr(),
@@ -455,7 +482,7 @@ void ProcessImpl::OnModules(std::vector<debug_ipc::Module> modules, bool reset, 
     symbols_.SetModules({}, false);
   }
   FixupEmptyModuleNames(modules);
-  symbols_.SetModules(modules, false, /*retry_missing_symbols=*/!session()->is_minidump());
+  symbols_.SetModules(modules, false, /*retry_missing_symbols=*/!session()->is_dump());
 
   if (resume) {
     // The agent suspended the process until pending breakpoints could be installed.
@@ -512,7 +539,7 @@ void ProcessImpl::UpdateThreads(const std::vector<debug_ipc::ThreadRecord>& new_
 void ProcessImpl::DidLoadModuleSymbols(LoadedModuleSymbols* module) {
   // A dump can gain symbols while stopped at the same PC. Rebuild cached frame locations
   // when the refreshed module list synchronizes the threads.
-  if (session()->is_minidump()) {
+  if (session()->is_dump()) {
     for (const auto& [id, thread] : threads_)
       thread->GetStack().ClearFrames();
   }

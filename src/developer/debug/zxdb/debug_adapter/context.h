@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <utility>
 
 #include <dap/protocol.h>
@@ -32,12 +33,13 @@ class Breakpoint;
 class Filter;
 class Tracepoint;
 
+class DapSessionDecorator;
 class DebugAdapterServer;
 class DebugAdapterReader;
 class DebugAdapterWriter;
 
 // Types of variables reported in variables request.
-enum class VariablesType {
+enum class VariablesType : uint8_t {
   kLocal = 0,
   kArguments,
   kRegister,
@@ -58,7 +60,7 @@ struct VariablesRecord {
 // Handles processing requests from debug adapter client with help from zxdb client session and dap
 // library.
 // Note: All methods in this class need to be executed on main thread to avoid concurrency bugs.
-class DebugAdapterContext : public ThreadObserver,
+class DebugAdapterContext : public ThreadObserver,  // NOLINT(misc-multiple-inheritance)
                             public ProcessObserver,
                             public SessionObserver,
                             public BreakpointObserver,
@@ -71,9 +73,9 @@ class DebugAdapterContext : public ThreadObserver,
 
   Console* console() { return console_; }
   Session* session() { return console_->context().session(); }
-  dap::Session& dap() { return *dap_; }
+  dap::Session& dap();
   debug::StreamBuffer* stream() { return stream_; }
-  bool supports_run_in_terminal() { return supports_run_in_terminal_; }
+  bool supports_run_in_terminal() const { return supports_run_in_terminal_; }
 
   // Notification about the stream.
   void OnStreamReadable();
@@ -116,7 +118,7 @@ class DebugAdapterContext : public ThreadObserver,
 
   // Checks if thread is in stopped state; returns error if not stopped.
   // `thread` can be nullptr, in which case an error is returned.
-  Err CheckStoppedThread(Thread* thread);
+  static Err CheckStoppedThread(Thread* thread);
 
   // Returns a vector of elided frame matches against a stack.
   // The returned vector will have the same `size()` as the `stack`.
@@ -187,7 +189,7 @@ class DebugAdapterContext : public ThreadObserver,
 
  private:
   Console* const console_;
-  const std::shared_ptr<dap::Session> dap_;
+  const std::shared_ptr<DapSessionDecorator> dap_;
   std::shared_ptr<DebugAdapterReader> reader_;
   std::shared_ptr<DebugAdapterWriter> writer_;
 
@@ -248,6 +250,7 @@ class DebugAdapterContext : public ThreadObserver,
   debug::StreamBuffer* stream_ = nullptr;
 
   void Init();
+  void SendInitialProcessEvents();
 
   fxl::WeakPtrFactory<DebugAdapterContext> weak_factory_{this};
 };

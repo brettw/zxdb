@@ -5,6 +5,12 @@ add_test(NAME llvm_usage
 
 add_executable(zxdb_tests
   "${PROJECT_SOURCE_DIR}/src/lib/elflib/elflib_unittest.cc"
+  client/zxdump_loader_unittest.cc
+  client/zxdump_memory_unittest.cc
+  client/zxdump_preparer_unittest.cc
+  client/zxdump_remote_api_unittest.cc
+  client/zxdump_thread_state_unittest.cc
+  client/file_memory_region_unittest.cc
   client/minidump_memory_unittest.cc
   "${PROJECT_SOURCE_DIR}/third_party/crashpad/src/snapshot/test/test_module_snapshot.cc"
   ../ipc/automation_instruction_unittests.cc
@@ -81,6 +87,7 @@ add_executable(zxdb_tests
   common/worker_pool_unittest.cc
   console/analyze_memory_unittest.cc
   console/command_context_unittest.cc
+  console/command_dump_unittest.cc
   console/command_line_options_unittest.cc
   console/command_parser_unittest.cc
   console/command_sequence_unittest.cc
@@ -139,6 +146,7 @@ add_executable(zxdb_tests
   debug_adapter/context_test.cc
   debug_adapter/context_unittest.cc
   debug_adapter/data_id_unittest.cc
+  debug_adapter/handlers/request_aspace_unittest.cc
   debug_adapter/handlers/request_async_backtrace_unittest.cc
   debug_adapter/handlers/request_attach_unittest.cc
   debug_adapter/handlers/request_breakpoint_unittest.cc
@@ -147,7 +155,9 @@ add_executable(zxdb_tests
   debug_adapter/handlers/request_data_breakpoint_unittest.cc
   debug_adapter/handlers/request_evaluate_unittest.cc
   debug_adapter/handlers/request_function_breakpoint_unittest.cc
+  debug_adapter/handlers/request_handles_unittest.cc
   debug_adapter/handlers/request_launch_unittest.cc
+  debug_adapter/handlers/request_libs_unittest.cc
   debug_adapter/handlers/request_next_unittest.cc
   debug_adapter/handlers/request_pause_unittest.cc
   debug_adapter/handlers/request_process_unittest.cc
@@ -720,6 +730,7 @@ gtest_discover_tests(zxdb_tests DISCOVERY_TIMEOUT 60 TEST_FILTER "${zxdb_test_fi
 
 add_executable(debug_agent_tests
   "${PROJECT_SOURCE_DIR}/src/lib/unwinder/cfi_parser_unittest.cc"
+  "${PROJECT_SOURCE_DIR}/src/lib/unwinder/dwarf_expr_unittest.cc"
   ../debug_agent/align_unittest.cc
   ../debug_agent/aligned_chunk_unittest.cc
   ../debug_agent/debug_agent_filter_unittest.cc

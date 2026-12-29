@@ -183,6 +183,9 @@ class ModuleSymbolsImpl final : public ModuleSymbols {
   // Guaranteed non-null. This is a unique pointer to allow us to move it despite the Index object
   // being non-moveable.
   std::unique_ptr<Index> index_;
+  bool source_only_index_ = false;
+  mutable std::unique_ptr<Index> full_index_;
+  mutable std::once_flag build_full_index_;
 
   // Maps the mangled symbol name to the elf symbol record. There can technically be more than
   // one entry for a name.

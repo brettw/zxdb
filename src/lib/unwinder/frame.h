@@ -20,7 +20,6 @@ struct Frame {
     kSigReturn,  // From a sigreturn trampoline.
     kFP,         // From the frame pointer.
     kPLT,        // From PLT unwinder.
-    kArmEhAbi,   // From the ARM Exception Handling ABI .ARM.exidx/.ARM.extab sections.
     kCFI,        // From call frame info / .eh_frame section.
     kContext,    // From the input / context, most reliable.
   };

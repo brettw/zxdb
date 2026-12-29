@@ -13,6 +13,7 @@
 #include <zircon/types.h>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -224,6 +225,7 @@ void DebugAgent::OnStatus(const debug_ipc::StatusRequest& request, debug_ipc::St
     }
 
     process_record.shared_address_space = proc->process_handle().GetSharedAddressSpace();
+    process_record.attach_priority = proc->GetAttachPriority();
 
     reply->processes.emplace_back(std::move(process_record));
   }
@@ -717,14 +719,18 @@ std::vector<debug_ipc::ProcessThreadId> DebugAgent::ClientSuspendAll(zx_koid_t e
   std::vector<debug_ipc::ProcessThreadId> affected;
 
   for (const auto& [process_koid, process] : procs_) {
-    std::vector<debug_ipc::ProcessThreadId> proc_threads;
-    if (process_koid == except_process) {
-      proc_threads = process->ClientSuspendAllThreads(except_thread);
-    } else {
-      proc_threads = process->ClientSuspendAllThreads();
-    }
+    auto threads = process->BeginClientSuspendAllThreads(
+        process_koid == except_process ? except_thread : ZX_KOID_INVALID);
+    affected.insert(affected.end(), threads.begin(), threads.end());
+  }
 
-    affected.insert(affected.end(), proc_threads.begin(), proc_threads.end());
+  // Give all processes a chance to stop before waiting on the first thread.
+  const auto deadline = procs_.size() == 1 ? DebuggedThread::DefaultSuspendDeadline()
+                                          : std::chrono::steady_clock::now() +
+                                                std::chrono::milliseconds(500);
+  for (const auto& id : affected) {
+    if (auto* thread = GetDebuggedThread(id))
+      thread->thread_handle().WaitForSuspension(deadline);
   }
 
   return affected;
@@ -909,11 +915,13 @@ void DebugAgent::OnAttach(const debug_ipc::AttachRequest& request, debug_ipc::At
 
       // If we get here it means we deferred binding the exception channel of this process, and the
       // client has requested explicitly to attach.
-      reply->status = proc->AttachNow();
+      reply->status = proc->AttachNow(request.config.priority);
       if (reply->status.has_error()) {
         DEBUG_LOG(Agent) << std::format("Could not attach to process {}", proc->koid())
                          << reply->status.message();
+        return;
       }
+      FinalizeProcessAttach(proc, request.config, reply, {});
 
       DEBUG_LOG(Agent) << std::format("Attached to process {}", proc->koid());
       return;
@@ -1023,6 +1031,14 @@ debug::Status DebugAgent::AttachToExistingProcess(zx_koid_t process_koid,
   if (auto status = AddDebuggedProcess(std::move(create_info), &process); status.has_error())
     return status;
 
+  FinalizeProcessAttach(process, config, reply, std::move(attach_stops));
+  return debug::Status();
+}
+
+void DebugAgent::FinalizeProcessAttach(DebuggedProcess* process,
+                                       const debug_ipc::AttachConfig& config,
+                                       debug_ipc::AttachReply* reply,
+                                       std::vector<std::unique_ptr<SuspendHandle>> attach_stops) {
   reply->koid = process->koid();
   reply->name = process->process_handle().GetName();
   reply->components =
@@ -1037,12 +1053,18 @@ debug::Status DebugAgent::AttachToExistingProcess(zx_koid_t process_koid,
           return;
         if (DebuggedProcess* process = weak_this->GetDebuggedProcess(koid)) {
           process->PopulateCurrentThreads();
-          if (!debug_ipc::AttachConfig::ShouldDeferModules(config))
-            process->SuspendAndSendModules();
+          if (!debug_ipc::AttachConfig::ShouldDeferModules(config)) {
+            const bool stopped = std::ranges::any_of(process->GetThreads(), [](auto* thread) {
+              return thread->in_exception() || thread->is_client_suspended();
+            });
+            if (!stopped)
+              process->SuspendAndSendModules();
+            else if (weak_this->ipc_version_ >= 79)
+              process->SendModules(false);
+          }
         }
       });
 
-  return debug::Status();
 }
 
 debug::Status DebugAgent::AttachToRootJob() {

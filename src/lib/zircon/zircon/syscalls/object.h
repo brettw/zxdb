@@ -14,7 +14,7 @@ __BEGIN_CDECLS
 // clang-format off
 
 // Help macro for building versioned topics. Version is the upper 4 bits and starts counting at 0.
-#define __ZX_INFO_TOPIC(t, v) ((zx_object_info_topic_t) ((t) | ((v) << 28)))
+#define __ZX_INFO_TOPIC(t, v) ((zx_object_info_topic_t)(((uint32_t)(t)) | (((uint32_t)(v)) << 28u)))
 
 // Valid topics for zx_object_get_info.
 typedef uint32_t zx_object_info_topic_t;
@@ -27,38 +27,38 @@ typedef uint32_t zx_object_info_topic_t;
 #define ZX_INFO_JOB_CHILDREN                ((zx_object_info_topic_t)  8u) // zx_koid_t[n]
 #define ZX_INFO_JOB_PROCESSES               ((zx_object_info_topic_t)  9u) // zx_koid_t[n]
 #define ZX_INFO_THREAD                      ((zx_object_info_topic_t) 10u) // zx_info_thread_t[1]
-#define ZX_INFO_THREAD_EXCEPTION_REPORT_V1  __ZX_INFO_TOPIC(11u, 0) // zx_exception_report_t[1]
-#define ZX_INFO_THREAD_EXCEPTION_REPORT     __ZX_INFO_TOPIC(11u, 1) // zx_exception_report_t[1]
-#define ZX_INFO_TASK_STATS_V1               __ZX_INFO_TOPIC(12u, 0)        // zx_info_task_stats_t[1]
-#define ZX_INFO_TASK_STATS                  __ZX_INFO_TOPIC(12u, 1)        // zx_info_task_stats_t[1]
-#define ZX_INFO_PROCESS_MAPS_V1             __ZX_INFO_TOPIC(13u, 0)        // zx_info_maps_t[n]
-#define ZX_INFO_PROCESS_MAPS_V2             __ZX_INFO_TOPIC(13u, 1)        // zx_info_maps_t[n]
-#define ZX_INFO_PROCESS_MAPS                __ZX_INFO_TOPIC(13u, 2)        // zx_info_maps_t[n]
-#define ZX_INFO_PROCESS_VMOS_V1             __ZX_INFO_TOPIC(14u, 0)        // zx_info_vmo_t[n]
-#define ZX_INFO_PROCESS_VMOS_V2             __ZX_INFO_TOPIC(14u, 1)        // zx_info_vmo_t[n]
-#define ZX_INFO_PROCESS_VMOS_V3             __ZX_INFO_TOPIC(14u, 2)        // zx_info_vmo_t[n]
-#define ZX_INFO_PROCESS_VMOS                __ZX_INFO_TOPIC(14u, 3)        // zx_info_vmo_t[n]
+#define ZX_INFO_THREAD_EXCEPTION_REPORT_V1  __ZX_INFO_TOPIC(11u, 0u) // zx_exception_report_t[1]
+#define ZX_INFO_THREAD_EXCEPTION_REPORT     __ZX_INFO_TOPIC(11u, 1u) // zx_exception_report_t[1]
+#define ZX_INFO_TASK_STATS_V1               __ZX_INFO_TOPIC(12u, 0u)       // zx_info_task_stats_t[1]
+#define ZX_INFO_TASK_STATS                  __ZX_INFO_TOPIC(12u, 1u)       // zx_info_task_stats_t[1]
+#define ZX_INFO_PROCESS_MAPS_V1             __ZX_INFO_TOPIC(13u, 0u)       // zx_info_maps_t[n]
+#define ZX_INFO_PROCESS_MAPS_V2             __ZX_INFO_TOPIC(13u, 1u)       // zx_info_maps_t[n]
+#define ZX_INFO_PROCESS_MAPS                __ZX_INFO_TOPIC(13u, 2u)       // zx_info_maps_t[n]
+#define ZX_INFO_PROCESS_VMOS_V1             __ZX_INFO_TOPIC(14u, 0u)       // zx_info_vmo_t[n]
+#define ZX_INFO_PROCESS_VMOS_V2             __ZX_INFO_TOPIC(14u, 1u)       // zx_info_vmo_t[n]
+#define ZX_INFO_PROCESS_VMOS_V3             __ZX_INFO_TOPIC(14u, 2u)       // zx_info_vmo_t[n]
+#define ZX_INFO_PROCESS_VMOS                __ZX_INFO_TOPIC(14u, 3u)       // zx_info_vmo_t[n]
 #define ZX_INFO_THREAD_STATS                ((zx_object_info_topic_t) 15u) // zx_info_thread_stats_t[1]
 #define ZX_INFO_CPU_STATS                   ((zx_object_info_topic_t) 16u) // zx_info_cpu_stats_t[n]
-#define ZX_INFO_KMEM_STATS                  __ZX_INFO_TOPIC(17u, 1)        // zx_info_kmem_stats_t[1]
-#define ZX_INFO_KMEM_STATS_V1               __ZX_INFO_TOPIC(17u, 0)        // zx_info_kmem_stats_v1_t[1]
+#define ZX_INFO_KMEM_STATS                  __ZX_INFO_TOPIC(17u, 1u)       // zx_info_kmem_stats_t[1]
+#define ZX_INFO_KMEM_STATS_V1               __ZX_INFO_TOPIC(17u, 0u)       // zx_info_kmem_stats_v1_t[1]
 #define ZX_INFO_RESOURCE                    ((zx_object_info_topic_t) 18u) // zx_info_resource_t[1]
 #define ZX_INFO_HANDLE_COUNT                ((zx_object_info_topic_t) 19u) // zx_info_handle_count_t[1]
 #define ZX_INFO_BTI                         ((zx_object_info_topic_t) 20u) // zx_info_bti_t[1]
 #define ZX_INFO_PROCESS_HANDLE_STATS        ((zx_object_info_topic_t) 21u) // zx_info_process_handle_stats_t[1]
 #define ZX_INFO_SOCKET                      ((zx_object_info_topic_t) 22u) // zx_info_socket_t[1]
-#define ZX_INFO_VMO_V1                      __ZX_INFO_TOPIC(23u, 0)        // zx_info_vmo_t[1]
-#define ZX_INFO_VMO_V2                      __ZX_INFO_TOPIC(23u, 1)        // zx_info_vmo_t[1]
-#define ZX_INFO_VMO_V3                      __ZX_INFO_TOPIC(23u, 2)        // zx_info_vmo_t[1]
-#define ZX_INFO_VMO                         __ZX_INFO_TOPIC(23u, 3)        // zx_info_vmo_t[1]
+#define ZX_INFO_VMO_V1                      __ZX_INFO_TOPIC(23u, 0u)       // zx_info_vmo_t[1]
+#define ZX_INFO_VMO_V2                      __ZX_INFO_TOPIC(23u, 1u)       // zx_info_vmo_t[1]
+#define ZX_INFO_VMO_V3                      __ZX_INFO_TOPIC(23u, 2u)       // zx_info_vmo_t[1]
+#define ZX_INFO_VMO                         __ZX_INFO_TOPIC(23u, 3u)       // zx_info_vmo_t[1]
 #define ZX_INFO_JOB                         ((zx_object_info_topic_t) 24u) // zx_info_job_t[1]
 #define ZX_INFO_TIMER                       ((zx_object_info_topic_t) 25u) // zx_info_timer_t[1]
 #define ZX_INFO_STREAM                      ((zx_object_info_topic_t) 26u) // zx_info_stream_t[1]
 #define ZX_INFO_HANDLE_TABLE                ((zx_object_info_topic_t) 27u) // zx_info_handle_extended_t[n]
 #define ZX_INFO_MSI                         ((zx_object_info_topic_t) 28u) // zx_info_msi_t[1]
 #define ZX_INFO_GUEST_STATS                 ((zx_object_info_topic_t) 29u) // zx_info_guest_stats_t[1]
-#define ZX_INFO_TASK_RUNTIME_V1             __ZX_INFO_TOPIC(30u, 0)        // zx_info_task_runtime_t[1]
-#define ZX_INFO_TASK_RUNTIME                __ZX_INFO_TOPIC(30u, 1)        // zx_info_task_runtime_t[1]
+#define ZX_INFO_TASK_RUNTIME_V1             __ZX_INFO_TOPIC(30u, 0u)       // zx_info_task_runtime_t[1]
+#define ZX_INFO_TASK_RUNTIME                __ZX_INFO_TOPIC(30u, 1u)       // zx_info_task_runtime_t[1]
 #define ZX_INFO_KMEM_STATS_EXTENDED         ((zx_object_info_topic_t) 31u) // zx_info_kmem_stats_extended_t[1]
 #define ZX_INFO_VCPU                        ((zx_object_info_topic_t) 32u) // zx_info_vcpu_t[1]
 #define ZX_INFO_KMEM_STATS_COMPRESSION      ((zx_object_info_topic_t) 33u) // zx_info_kmem_stats_compression_t[1]
@@ -157,13 +157,13 @@ typedef uint32_t zx_info_process_flags_t;
 
 // Whether the process has started. `zx_process_info_t::start_time` is only
 // valid if this flag is set.
-#define ZX_INFO_PROCESS_FLAG_STARTED (zx_info_process_flags_t (1u << 0))
+#define ZX_INFO_PROCESS_FLAG_STARTED ((zx_info_process_flags_t)(1u << 0u))
 
 // Whether the process has exited.
-#define ZX_INFO_PROCESS_FLAG_EXITED (zx_info_process_flags_t (1u << 1))
+#define ZX_INFO_PROCESS_FLAG_EXITED ((zx_info_process_flags_t)(1u << 1u))
 
 // Whether a debugger is attached to the process.
-#define ZX_INFO_PROCESS_FLAG_DEBUGGER_ATTACHED (zx_info_process_flags_t (1u << 2))
+#define ZX_INFO_PROCESS_FLAG_DEBUGGER_ATTACHED ((zx_info_process_flags_t)(1u << 2u))
 
 typedef struct zx_info_process {
     // The process's return code; only valid if the
@@ -333,12 +333,24 @@ typedef struct zx_info_vmar {
 
 typedef struct zx_info_bti {
     // zx_bti_pin will always be able to return addresses that are contiguous for at
-    // least this many bytes.  E.g. if this returns 1MB, then a call to
-    // zx_bti_pin() with a size of 2MB will return at most two physically-contiguous runs.
-    // If the size were 2.5MB, it will return at most three physically-contiguous runs.
+    // least this many bytes - either a power-of-two multiple of the system page size,
+    // or UINT64_MAX when the IOMMU maps arbitrary physical scatter-gather pages into a
+    // single contiguous device-virtual (IOVA) run for any pin that fits in the BTI's
+    // address space. UINT64_MAX is a non-power-of-two, non-page-multiple sentinel that
+    // will overflow naive rounding or arithmetic (such as fbl::round_up, ZX_ROUNDUP,
+    // multiplication, or bitmasks); callers computing num_addrs for ZX_BTI_COMPRESS
+    // should either special-case UINT64_MAX (num_addrs == 1, PAGE_SIZE-aligned) or use
+    // overflow-safe ceiling division (e.g. 1 + (size - 1) / minimum_contiguity or
+    // size.div_ceil(minimum_contiguity)). E.g. if this returns 1MB, then a call to
+    // zx_bti_pin() with a size of 2MB will return at most two contiguous runs; if the
+    // size were 2.5MB, at most three contiguous runs.
     uint64_t minimum_contiguity;
 
     // The number of bytes in the device's address space (UINT64_MAX if 2^64).
+    // For an IOMMU that is unpowered at boot and whose address width is not
+    // probed until the first zx_iommu_resume(), this may initially report a
+    // smaller value and increase, up to the size supported by the IOMMU, once
+    // zx_iommu_resume() completes.
     uint64_t aspace_size;
 
     // The count of the pinned memory object tokens. Requesting this count is
@@ -516,50 +528,50 @@ typedef struct zx_info_maps_v1 {
 // The VMO is backed by RAM, consuming memory.
 // Mutually exclusive with ZX_INFO_VMO_TYPE_PHYSICAL.
 // See ZX_INFO_VMO_TYPE(flags)
-#define ZX_INFO_VMO_TYPE_PAGED              (1u<<0)
+#define ZX_INFO_VMO_TYPE_PAGED              (1u<<0u)
 
 // The VMO points to a physical address range, and does not consume memory.
 // Typically used to access memory-mapped hardware.
 // Mutually exclusive with ZX_INFO_VMO_TYPE_PAGED.
 // See ZX_INFO_VMO_TYPE(flags)
-#define ZX_INFO_VMO_TYPE_PHYSICAL           (0u<<0)
+#define ZX_INFO_VMO_TYPE_PHYSICAL           (0u<<0u)
 
 // Returns a VMO's type based on its flags, allowing for checks like
 // if (ZX_INFO_VMO_TYPE(f) == ZX_INFO_VMO_TYPE_PAGED)
-#define ZX_INFO_VMO_TYPE(flags)             ((flags) & (1u<<0))
+#define ZX_INFO_VMO_TYPE(flags)             ((flags) & (1u<<0u))
 
 // The VMO is resizable.
-#define ZX_INFO_VMO_RESIZABLE               (1u<<1)
+#define ZX_INFO_VMO_RESIZABLE               (1u<<1u)
 
 // The VMO is a child, and is a copy-on-write clone.
-#define ZX_INFO_VMO_IS_COW_CLONE            (1u<<2)
+#define ZX_INFO_VMO_IS_COW_CLONE            (1u<<2u)
 
 // When reading a list of VMOs pointed to by a process, indicates that the
 // process has a handle to the VMO, which isn't necessarily mapped.
-#define ZX_INFO_VMO_VIA_HANDLE              (1u<<3)
+#define ZX_INFO_VMO_VIA_HANDLE              (1u<<3u)
 
 // When reading a list of VMOs pointed to by a process, indicates that the
 // process maps the VMO into a VMAR, but doesn't necessarily have a handle to
 // the VMO.
-#define ZX_INFO_VMO_VIA_MAPPING             (1u<<4)
+#define ZX_INFO_VMO_VIA_MAPPING             (1u<<4u)
 
 // The VMO is a pager owned VMO created by zx_pager_create_vmo or is
 // a clone of a VMO with this flag set. Will only be set on VMOs with
 // the ZX_INFO_VMO_TYPE_PAGED flag set.
-#define ZX_INFO_VMO_PAGER_BACKED            (1u<<5)
+#define ZX_INFO_VMO_PAGER_BACKED            (1u<<5u)
 
 // The VMO is contiguous.
-#define ZX_INFO_VMO_CONTIGUOUS              (1u<<6)
+#define ZX_INFO_VMO_CONTIGUOUS              (1u<<6u)
 
 // The VMO is discardable.
-#define ZX_INFO_VMO_DISCARDABLE             (1u<<7)
+#define ZX_INFO_VMO_DISCARDABLE             (1u<<7u)
 
 // The VMO is immutable and has been since creation.
-#define ZX_INFO_VMO_IMMUTABLE               (1u<<8)
+#define ZX_INFO_VMO_IMMUTABLE               (1u<<8u)
 
 // When reading a list of VMOs pointed to by a process, indicates that the
 // process has a handle an IOB containing the vmo, which isn't necessarily mapped.
-#define ZX_INFO_VMO_VIA_IOB_HANDLE          (1u<<9)
+#define ZX_INFO_VMO_VIA_IOB_HANDLE          (1u<<9u)
 
 // Describes a VMO. For mapping information, see |zx_info_maps_t|.
 typedef struct zx_info_vmo {
@@ -1081,9 +1093,9 @@ typedef struct zx_info_vcpu {
     uint32_t flags;
 } zx_info_vcpu_t;
 
-#define ZX_INFO_VCPU_FLAG_KICKED            ((uint32_t) (1u<<0))
+#define ZX_INFO_VCPU_FLAG_KICKED            ((uint32_t) (1u<<0u))
 
-#define ZX_INFO_CPU_STATS_FLAG_ONLINE       (1u<<0)
+#define ZX_INFO_CPU_STATS_FLAG_ONLINE       (1u<<0u)
 
 typedef struct zx_info_iob {
   // The value of the *options* parameter passed to `zx_iob_create`.
@@ -1199,7 +1211,7 @@ typedef struct zx_info_interrupt {
 
 // Reduce possibly-more-precise state to a basic state.
 // Useful if, for example, you want to check for BLOCKED on anything.
-#define ZX_THREAD_STATE_BASIC(n) ((n) & 0xff)
+#define ZX_THREAD_STATE_BASIC(n) ((n) & 0xffu)
 
 // How a thread should behave when the current exception is closed.
 // ZX_PROP_EXCEPTION_STATE values.

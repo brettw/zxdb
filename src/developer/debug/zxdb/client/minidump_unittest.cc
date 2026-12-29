@@ -59,7 +59,7 @@ Err MinidumpTest::TryOpen(const std::string& filename) {
   Err err;
   auto path = (data_dir / filename).string();
 
-  session().OpenMinidump(path, [&err](const Err& got) { err = got; });
+  session().OpenDump(path, [&err](const Err& got) { err = got; });
 
   loop().RunUntilNoTasks();
 
@@ -114,6 +114,7 @@ TEST_F(MinidumpTest, Load) {
   EXPECT_ZXDB_SUCCESS(TryOpen("test_example_minidump.dmp"));
 
   EXPECT_NE(nullptr, session().system().ProcessFromKoid(kTestExampleMinidumpKOID));
+  EXPECT_EQ(SessionConnected::RemoteType::kMinidump, session().GetAnalyticsRemoteType());
 }
 
 TEST_F(MinidumpTest, ConnectReplacesDump) {
@@ -125,7 +126,7 @@ TEST_F(MinidumpTest, ConnectReplacesDump) {
                       EXPECT_TRUE(err.has_error());
                       loop().QuitNow();
                     });
-  EXPECT_FALSE(session().is_minidump());
+  EXPECT_FALSE(session().is_dump());
   EXPECT_FALSE(session().system().ProcessFromKoid(kTestExampleMinidumpKOID));
   ASSERT_TRUE(session().HasPendingConnection());
   loop().Run();
@@ -135,8 +136,8 @@ TEST_F(MinidumpTest, DisconnectDuringOpen) {
   auto path = std::filesystem::path(GetSelfPath()).parent_path() /
               "test_data/zxdb/test_example_minidump.dmp";
   Err open_err;
-  session().OpenMinidump(path, [&](const Err& err) { open_err = err; });
-  ASSERT_TRUE(session().is_minidump());
+  session().OpenDump(path, [&](const Err& err) { open_err = err; });
+  ASSERT_TRUE(session().is_dump());
   EXPECT_TRUE(session().Disconnect().ok());
   loop().RunUntilNoTasks();
   EXPECT_EQ(ErrType::kCanceled, open_err.type());

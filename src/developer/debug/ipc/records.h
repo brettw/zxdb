@@ -154,7 +154,7 @@ struct ExceptionRecord {
     ser | valid;
     ser.SerializeBytes(&arch, sizeof(Arch));
     ser | strategy;
-    if (ver >= 79)
+    if (ver >= 80)
       ser | linux_signal | linux_code | linux_address | linux_sender_pid;
   }
 };
@@ -198,16 +198,17 @@ struct ProcessTreeRecord {
 
 struct StackFrame {
   // The different unwinding methods available in the unwinder. See //src/lib/unwinder for details.
+  // Explicit values preserve wire compatibility across the supported protocol version window.
+  // Wire value 5 was previously kArmEhAbi and is reserved.
   enum class Trust {
-    kScan,
-    kSCS,
-    kSigReturn,
-    kFP,
-    kPLT,
-    kArmEhAbi,
-    kCFI,
-    kContext,
-    kUnknown,
+    kScan = 0,
+    kSCS = 1,
+    kSigReturn = 2,
+    kFP = 3,
+    kPLT = 4,
+    kCFI = 6,
+    kContext = 7,
+    kUnknown = 8,
   };
 
   // Whether or not the PC value for this frame is set from the "return address" register, or if it
@@ -378,6 +379,58 @@ struct AddressRegion {
   }
 };
 
+struct AttachConfig {
+  enum class Priority {
+    // Neither claim the DEBUGGER exception channel, nor send modules. This can be used to
+    // create objects for new processes in the backend, but not do anything with them
+    // until the client requests it later.
+    kMinimal = 0,
+
+    // Claim the target's DEBUGGER exception channel, but do not send modules until the
+    // client requests them via |ModulesRequest|.
+    kWeak = 1,
+
+    // Pause the process and notify modules immediately. Also claim the target's DEBUGGER
+    // exception channel.
+    kStrong = 2,
+  } priority = Priority::kStrong;
+
+  // The target of the attach. On Fuchsia, we can attach directly to both jobs and processes. On
+  // linux, we can only attach to processes. This doesn't necessarily define specifically what
+  // we're attaching to, but is more of a "what was the intent of the filter that created this
+  // attach configuration". That is to say, a config with a |kJob| target may be part of an
+  // AttachRequest with a process koid.
+  TaskType target = TaskType::kProcess;
+
+  void Serialize(Serializer& ser, uint32_t ver) {
+    if (ver < 75) {
+      // The |weak| boolean is deprecated in v75 in favor of |priority|.
+
+      // Set up the old weak boolean for serialization. Note that |kMinimal| is _not_ considered
+      // equivalent to |kWeak| for old backends, because |kMinimal| expects that no exception
+      // channels will be used, but |kWeak| does.
+      bool weak = priority == Priority::kWeak;
+
+      ser | weak;
+
+      // And read it back for deserialization.
+      priority = weak ? Priority::kWeak : Priority::kStrong;
+    }
+
+    if (ver >= 66) {
+      ser | target;
+    }
+
+    if (ver >= 75) {
+      ser | priority;
+    }
+  }
+
+  static bool ShouldDeferModules(const AttachConfig& config);
+};
+
+const char* AttachPriorityToString(AttachConfig::Priority priority);
+
 struct ProcessRecord {
   uint64_t process_koid = 0;
   std::string process_name;
@@ -394,10 +447,15 @@ struct ProcessRecord {
   // zx_process_create_shared()). Empty if there is no shared address space.
   std::optional<AddressRegion> shared_address_space = std::nullopt;
 
+  AttachConfig::Priority attach_priority = AttachConfig::Priority::kStrong;
+
   void Serialize(Serializer& ser, uint32_t ver) {
     ser | process_koid | process_name | threads | components;
     if (ver > 69) {
       ser | shared_address_space;
+    }
+    if (ver >= 79) {
+      ser | attach_priority;
     }
   }
 };
@@ -520,58 +578,6 @@ struct Module {
 
   void Serialize(Serializer& ser, uint32_t ver) { ser | name | base | debug_address | build_id; }
 };
-
-struct AttachConfig {
-  enum class Priority {
-    // Neither claim the DEBUGGER exception channel, nor send modules. This can be used to
-    // create objects for new processes in the backend, but not do anything with them
-    // until the client requests it later.
-    kMinimal = 0,
-
-    // Claim the target's DEBUGGER exception channel, but do not send modules until the
-    // client requests them via |ModulesRequest|.
-    kWeak = 1,
-
-    // Pause the process and notify modules immediately. Also claim the target's DEBUGGER
-    // exception channel.
-    kStrong = 2,
-  } priority = Priority::kStrong;
-
-  // The target of the attach. On Fuchsia, we can attach directly to both jobs and processes. On
-  // linux, we can only attach to processes. This doesn't necessarily define specifically what
-  // we're attaching to, but is more of a "what was the intent of the filter that created this
-  // attach configuration". That is to say, a config with a |kJob| target may be part of an
-  // AttachRequest with a process koid.
-  TaskType target = TaskType::kProcess;
-
-  void Serialize(Serializer& ser, uint32_t ver) {
-    if (ver < 75) {
-      // The |weak| boolean is deprecated in v75 in favor of |priority|.
-
-      // Set up the old weak boolean for serialization. Note that |kMinimal| is _not_ considered
-      // equivalent to |kWeak| for old backends, because |kMinimal| expects that no exception
-      // channels will be used, but |kWeak| does.
-      bool weak = priority == Priority::kWeak;
-
-      ser | weak;
-
-      // And read it back for deserialization.
-      priority = weak ? Priority::kWeak : Priority::kStrong;
-    }
-
-    if (ver >= 66) {
-      ser | target;
-    }
-
-    if (ver >= 75) {
-      ser | priority;
-    }
-  }
-
-  static bool ShouldDeferModules(const AttachConfig& config);
-};
-
-const char* AttachPriorityToString(AttachConfig::Priority priority);
 
 // LoadInfoHandleTable -----------------------------------------------------------------------------
 

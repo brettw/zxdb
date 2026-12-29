@@ -4,11 +4,16 @@
 
 #include "src/developer/debug/zxdb/client/system.h"
 
+#include <filesystem>
+
 #include <gtest/gtest.h>
 
+#include "lib/fit/function.h"
 #include "src/developer/debug/ipc/protocol.h"
 #include "src/developer/debug/ipc/records.h"
+#include "src/developer/debug/zxdb/client/download_manager.h"
 #include "src/developer/debug/zxdb/client/mock_remote_api.h"
+#include "src/developer/debug/zxdb/client/mock_symbol_server.h"
 #include "src/developer/debug/zxdb/client/process.h"
 #include "src/developer/debug/zxdb/client/process_observer.h"
 #include "src/developer/debug/zxdb/client/remote_api_test.h"
@@ -16,6 +21,8 @@
 #include "src/developer/debug/zxdb/client/setting_schema_definition.h"
 #include "src/developer/debug/zxdb/client/target_observer.h"
 #include "src/developer/debug/zxdb/client/thread.h"
+#include "src/developer/debug/zxdb/common/host_util.h"
+#include "src/developer/debug/zxdb/common/scoped_test_env.h"
 
 namespace zxdb {
 
@@ -95,7 +102,60 @@ class MockSystemObserver : public TargetObserver, public ProcessObserver {
   int process_create_count_ = 0;
 };
 
-}  // namespace
+void ExpectFailedDownloadsClearedBy(Session& session, debug::MessageLoop& loop,
+                                    fit::function<void()> reset_action) {
+  ScopedTestEnv env;
+  static auto fake_home =
+      std::filesystem::path(GetSelfPath()).parent_path() / "test_data" / "zxdb" / "fake_home";
+  ASSERT_EQ(env.Set("HOME", fake_home.string()), 0);
+  env.Unset("XDG_CACHE_HOME");
+  env.Unset("GCE_METADATA_HOST");
+
+  size_t fetch_count = 0;
+  auto server = std::make_unique<MockSymbolServer>(&session, "https://debuginfod.fake.server.net");
+  server->on_fetch = [&fetch_count](const std::string&, DebugSymbolFileType,
+                                    SymbolServer::FetchCallback cb) {
+    fetch_count++;
+    cb(Err(ErrType::kNotFound), "");
+  };
+  server->InitForTest();
+  ASSERT_EQ(SymbolServer::State::kReady, server->state());
+  session.system().InjectSymbolServerForTesting(std::move(server));
+
+  constexpr char kMissingBuildId[] = "missing_build_id";
+  DownloadManager* download_manager = session.system().GetDownloadManager();
+
+  // Initial request misses and populates the negative cache.
+  download_manager->RequestDownload(kMissingBuildId, DebugSymbolFileType::kDebugInfo);
+  EXPECT_TRUE(download_manager->HasDownload(kMissingBuildId));
+  loop.RunUntilNoTasks();
+  EXPECT_EQ(1u, fetch_count);
+
+  // Subsequent request is blocked by the negative cache.
+  download_manager->RequestDownload(kMissingBuildId, DebugSymbolFileType::kDebugInfo);
+  EXPECT_FALSE(download_manager->HasDownload(kMissingBuildId));
+  loop.RunUntilNoTasks();
+  EXPECT_EQ(1u, fetch_count);
+
+  // Running the reset action clears the negative cache and allows retrying.
+  reset_action();
+  download_manager->RequestDownload(kMissingBuildId, DebugSymbolFileType::kDebugInfo);
+  EXPECT_TRUE(download_manager->HasDownload(kMissingBuildId));
+  loop.RunUntilNoTasks();
+  EXPECT_EQ(2u, fetch_count);
+}
+
+TEST_F(SystemTest, DidConnectClearsFailedDownloads) {
+  ExpectFailedDownloadsClearedBy(session(), loop(),
+                                 [this] { session().system().DidConnect(System::Where::kRemote); });
+}
+
+TEST_F(SystemTest, SymbolSettingChangeClearsFailedDownloads) {
+  ExpectFailedDownloadsClearedBy(session(), loop(), [this] {
+    session().system().settings().SetList(ClientSettings::System::kSymbolPaths,
+                                          {"/nonexistent/path"});
+  });
+}
 
 // Tests that thread state is updated when doing a system-wide continue.
 TEST_F(SystemTest, GlobalContinue) {
@@ -344,5 +404,108 @@ TEST_F(SystemTest, UpdateSourceCodeContextLines) {
               system.settings().GetInt(ClientSettings::System::kContextLines));
   }
 }
+
+TEST_F(SystemTest, AttachToPidAndFilterMatchesUpgradeMinimalProcessInPlace) {
+  System& system = session().system();
+  MockSystemObserver system_observer(&session());
+
+  constexpr uint64_t kMinimalKoid = 0x9001;
+  debug_ipc::NotifyProcessStarting notify;
+  notify.type = debug_ipc::NotifyProcessStarting::Type::kAttach;
+  notify.koid = kMinimalKoid;
+  notify.name = "child-proc";
+  notify.attach_config = {
+      .priority = debug_ipc::AttachConfig::Priority::kMinimal,
+      .target = debug_ipc::TaskType::kJob,
+  };
+  session().DispatchNotifyProcessStarting(notify);
+
+  ASSERT_EQ(system_observer.process_create_count(), 1);
+  Process* proc = system.ProcessFromKoid(kMinimalKoid);
+  ASSERT_NE(proc, nullptr);
+  EXPECT_EQ(proc->attach_priority(), debug_ipc::AttachConfig::Priority::kMinimal);
+  Target* original_target = proc->GetTarget();
+
+  // AttachToPid upgrades the kMinimal process in place to kWeak.
+  sink()->attach_replies_.push_back(
+      debug_ipc::AttachReply{.koid = kMinimalKoid, .name = "child-proc"});
+  Err weak_err;
+  system.AttachToPid(
+      kMinimalKoid,
+      {
+          .priority = debug_ipc::AttachConfig::Priority::kWeak,
+          .target = debug_ipc::TaskType::kProcess,
+      },
+      [&](const fxl::WeakPtr<Target>& target, const Err& err, uint64_t) { weak_err = err; });
+  loop().RunUntilNoTasks();
+  EXPECT_FALSE(weak_err.has_error()) << weak_err.msg();
+  EXPECT_EQ(system_observer.process_create_count(), 1);
+  EXPECT_EQ(system.ProcessFromKoid(kMinimalKoid)->GetTarget(), original_target);
+  EXPECT_EQ(proc->attach_priority(), debug_ipc::AttachConfig::Priority::kWeak);
+
+  // Subsequent AttachToPid on kWeak process is rejected without sending an RPC.
+  const size_t attach_count_after_weak = sink()->attach_requests_.size();
+  Err dup_err;
+  system.AttachToPid(kMinimalKoid,
+                     {
+                         .priority = debug_ipc::AttachConfig::Priority::kStrong,
+                         .target = debug_ipc::TaskType::kProcess,
+                     },
+                     [&](const fxl::WeakPtr<Target>&, const Err& err, uint64_t) { dup_err = err; });
+  loop().RunUntilNoTasks();
+  EXPECT_TRUE(dup_err.has_error());
+  EXPECT_EQ(sink()->attach_requests_.size(), attach_count_after_weak);
+
+  // OnFilterMatches skips kWeak/kStrong processes but upgrades a second kMinimal process in place.
+  constexpr uint64_t kMinimalKoid2 = 0x9002;
+  notify.koid = kMinimalKoid2;
+  notify.name = "child-proc-2";
+  session().DispatchNotifyProcessStarting(notify);
+  ASSERT_EQ(system_observer.process_create_count(), 2);
+  Process* proc2 = system.ProcessFromKoid(kMinimalKoid2);
+  ASSERT_NE(proc2, nullptr);
+
+  debug_ipc::Filter filter;
+  filter.pattern = "child-proc";
+  filter.type = debug_ipc::Filter::Type::kProcessNameSubstr;
+  filter.id = debug_ipc::Filter::Identifier(10, debug_ipc::Filter::Originator::kZxdb);
+  system.CreateNewFilter(filter);
+
+  sink()->attach_replies_.push_back(
+      debug_ipc::AttachReply{.koid = kMinimalKoid2, .name = "child-proc-2"});
+  system.OnFilterMatches({
+      debug_ipc::FilterMatch(filter.id,
+                             {
+                                 {
+                                     .koid = kMinimalKoid,
+                                     .type = debug_ipc::TaskType::kProcess,
+                                 },
+                                 {
+                                     .koid = kMinimalKoid2,
+                                     .type = debug_ipc::TaskType::kProcess,
+                                 },
+                             }),
+  });
+  loop().RunUntilNoTasks();
+
+  ASSERT_EQ(sink()->attach_requests_.size(), attach_count_after_weak + 1);
+  EXPECT_EQ(sink()->attach_requests_.back().koid, kMinimalKoid2);
+  EXPECT_EQ(system_observer.process_create_count(), 2);
+  EXPECT_EQ(proc2->attach_priority(), debug_ipc::AttachConfig::Priority::kStrong);
+
+  // Rematching the now-kStrong process is skipped.
+  system.OnFilterMatches({
+      debug_ipc::FilterMatch(filter.id,
+                             {
+                                 {
+                                     .koid = kMinimalKoid2,
+                                     .type = debug_ipc::TaskType::kProcess,
+                                 },
+                             }),
+  });
+  EXPECT_EQ(sink()->attach_requests_.size(), attach_count_after_weak + 1);
+}
+
+}  // namespace
 
 }  // namespace zxdb

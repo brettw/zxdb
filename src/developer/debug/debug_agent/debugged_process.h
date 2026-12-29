@@ -79,7 +79,8 @@ class DebuggedProcess : public ProcessHandleObserver {
 
   // After a process has been initialized, but hasn't bound this object to the process' exception
   // channel (i.e. initialized with |deferred_attach| set to true), use this to attach.
-  debug::Status AttachNow();
+  debug::Status AttachNow(debug_ipc::AttachConfig::Priority priority);
+  debug_ipc::AttachConfig::Priority GetAttachPriority() const;
   bool IsAttached() const;
 
   void SetStdout(OwnedStdioHandle handle);
@@ -112,6 +113,8 @@ class DebuggedProcess : public ProcessHandleObserver {
   std::vector<debug_ipc::ProcessThreadId> ClientSuspendAllThreads(
       zx_koid_t except_thread = ZX_KOID_INVALID);
 
+  std::vector<debug_ipc::ProcessThreadId> BeginClientSuspendAllThreads(zx_koid_t except_thread);
+
   // Returns the thread or null if there is no known thread for this koid.
   DebuggedThread* GetThread(zx_koid_t thread_koid) const;
   std::vector<DebuggedThread*> GetThreads() const;
@@ -135,6 +138,7 @@ class DebuggedProcess : public ProcessHandleObserver {
   // Suspend all thread and send the module list. This does not refresh the module list.
   // The client expects the threads to be suspended so it can resolve breakpoints and resume them.
   virtual void SuspendAndSendModules();
+  void SendModules(bool resume);
 
   // Looks for breakpoints at the given address. Null if no breakpoints are at that address.
   virtual SoftwareBreakpoint* FindSoftwareBreakpoint(uint64_t address) const;
@@ -229,7 +233,7 @@ class DebuggedProcess : public ProcessHandleObserver {
  private:
   void UpdateHardwareBreakpoints();
   void RefreshModulesOnLoaderEvent(bool user_stop);
-  void SendModules(bool resume);
+  void SendThreadExitingNotification(zx_koid_t thread_id);
 #if defined(__linux__)
   void InstallLoaderBreakpoint(bool allow_entry);
 #endif

@@ -25,4 +25,11 @@ Build the affected standalone targets and run the relevant debugger, protocol an
 
 Commit the completed sync in the fork. Include the verified ports, updated library provenance and FUCHSIA_COMMIT together. Review the staged diff and keep unrelated work out of the commit.
 
-Put the changelog in the sync commit body. From the pinned upstream range, select each patch whose changes reached the standalone product, including changes through imported libraries. Use `git -C "$upstream" log --reverse --format='%h %s' "$base..$target"` to obtain the abbreviated hashes and original subjects. Copy the selected lines verbatim into a single fenced block. Put three backticks alone on the opening and closing lines. Place one patch per line with no bullets or blank lines between entries. If only the baseline advanced, say that the range contained no product changes. Report the resulting downstream commit hash.
+Begin the sync commit body with two lines identifying the pinned Fuchsia revisions. Use `git -C "$upstream" show -s --format='%H (%cs)' "$base"` for the previous revision and repeat with `"$target"` for the new revision. This records each full upstream hash and its committer date.
+
+```text
+Previous Fuchsia commit: <base hash> (YYYY-MM-DD)
+New Fuchsia commit: <target hash> (YYYY-MM-DD)
+```
+
+Leave a blank line before the changelog. From the pinned upstream range, select each patch whose changes reached the standalone product, including changes through imported libraries. Use `git -C "$upstream" log --reverse --format='%h %s' "$base..$target"` to obtain the abbreviated hashes and original subjects. Copy the selected lines verbatim into a single fenced block. Put three backticks alone on the opening and closing lines. Place one patch per line with no bullets or blank lines between entries. If only the baseline advanced, say that the range contained no product changes. Report the resulting downstream commit hash.

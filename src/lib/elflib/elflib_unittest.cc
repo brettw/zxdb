@@ -39,6 +39,18 @@ std::vector<uint8_t> ZlibSection(Chdr header) {
   return bytes;
 }
 
+TEST(ElfLib, GetSegmentDataBounds) {
+  auto bytes = test::MakeElf({});
+  auto reader = OpenTestElf(bytes);
+  ASSERT_TRUE(reader);
+  ASSERT_TRUE(reader->GetSegmentHeaders().empty());
+  for (size_t index : {0u, 1u}) {
+    auto segment = reader->GetSegmentData(index);
+    EXPECT_EQ(nullptr, segment.ptr);
+    EXPECT_EQ(0u, segment.size);
+  }
+}
+
 TEST(ElfLib, FindAndReadUncompressedSection) {
   // The fixture puts .sample first after the ELF null section.
   auto elf = test::MakeElf({{".sample", kPayload}});

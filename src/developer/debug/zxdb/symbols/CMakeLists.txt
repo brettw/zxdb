@@ -80,5 +80,5 @@ add_library(zxdb_symbols STATIC
 )
 target_link_libraries(zxdb_symbols
   PUBLIC zxdb_common zxdb_dwarf debug_ipc elflib rapidjson
-  PRIVATE llvm_host
+  PRIVATE fbl llvm_host
 )

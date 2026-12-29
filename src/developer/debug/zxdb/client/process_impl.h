@@ -32,7 +32,9 @@ class ProcessImpl : public Process, public ProcessSymbols::Notifications {
   ProcessImpl(TargetImpl* target, uint64_t koid, const std::string& name,
               Process::StartType start_type,
               const std::vector<debug_ipc::ComponentInfo>& component_info,
-              std::optional<debug_ipc::AddressRegion> shared_aspace);
+              std::optional<debug_ipc::AddressRegion> shared_aspace,
+              debug_ipc::AttachConfig::Priority attach_priority =
+                  debug_ipc::AttachConfig::Priority::kStrong);
   ~ProcessImpl() override;
 
   static std::unique_ptr<ProcessImpl> FromPreviousProcess(TargetImpl* target,
@@ -179,6 +181,11 @@ class ProcessImpl : public Process, public ProcessSymbols::Notifications {
 
   // Memory cached from |FetchMemoryRanges|.
   std::vector<MemoryDump> cached_memory_;
+
+  // Coalesces concurrent SyncThreads requests while a Threads IPC request is in flight, similar to
+  // helper_waiters_ and System post-download callbacks.
+  bool sync_threads_in_progress_ = false;
+  std::vector<fit::callback<void()>> sync_threads_callbacks_;
 
   fxl::WeakPtrFactory<ProcessImpl> weak_factory_;
 

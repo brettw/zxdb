@@ -144,12 +144,12 @@ void RunVerbConnect(const Command& cmd, fxl::RefPtr<CommandContext> cmd_context)
   };
 
   Session* session = cmd_context->GetConsoleContext()->session();
-  if (cmd.HasSwitch(kForceSwitch) || (!session->IsConnected() && !session->is_minidump()))
+  if (cmd.HasSwitch(kForceSwitch) || (!session->IsConnected() && !session->is_dump()))
     return connect(true);
 
   std::string action;
-  if (session->is_minidump()) {
-    action = "Close dump " + session->minidump_path();
+  if (session->is_dump()) {
+    action = "Close dump " + session->dump_path();
   } else {
     action = "Disconnect from " + session->connected_host();
     if (session->connected_port())

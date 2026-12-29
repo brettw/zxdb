@@ -69,6 +69,12 @@ debug_ipc::ThreadRecord::BlockedReason ThreadImpl::GetBlockedReason() const {
 std::optional<StopInfo> ThreadImpl::CurrentStopInfo() const { return current_stop_info_; }
 
 void ThreadImpl::Pause(fit::callback<void()> on_paused) {
+  if (CurrentStopSupportsFrames()) {
+    debug::MessageLoop::Current()->PostTask(
+        FROM_HERE, [on_paused = std::move(on_paused)] mutable { on_paused(); });
+    return;
+  }
+
   // The frames may have been requested when the thread was running which will have marked them
   // "empty but complete." When a pause happens the frames will become available so we want
   // subsequent requests to request them.
@@ -81,15 +87,36 @@ void ThreadImpl::Pause(fit::callback<void()> on_paused) {
       request, [weak_thread = weak_factory_.GetWeakPtr(), on_paused = std::move(on_paused)](
                    const Err& err, debug_ipc::PauseReply reply) mutable {
         if (!err.has_error() && weak_thread) {
-          // Save the new metadata.
-          if (reply.threads.size() == 1 && reply.threads[0].id.thread == weak_thread->koid_) {
-            weak_thread->SetMetadata(reply.threads[0]);
-          } else {
-            // If the client thread still exists, the agent's record of that thread should have
-            // existed at the time the message was sent so there should be no reason the update
-            // doesn't match.
-            FX_NOTREACHED();
+          auto update_thread = [weak_thread, reply = std::move(reply)] {
+            if (!weak_thread) {
+              return;
+            }
+            // Save the new metadata.
+            if (reply.threads.size() == 1 && reply.threads[0].id.thread == weak_thread->koid_) {
+              weak_thread->SetMetadata(reply.threads[0]);
+            } else {
+              // If the client thread still exists, the agent's record of that thread should have
+              // existed at the time the message was sent so there should be no reason the update
+              // doesn't match.
+              FX_NOTREACHED();
+            }
+          };
+
+          // Weakly attached processes do not receive module notifications on attach and may have a
+          // single thread paused without ever hitting an exception. Synchronize the module list
+          // before updating thread stack metadata and invoking the completion callback so stack
+          // unwinding and symbol resolution have module metadata.
+          if (!weak_thread->process_->HasLoadedSymbols()) {
+            weak_thread->process_->GetModules(
+                false, [update_thread = std::move(update_thread), on_paused = std::move(on_paused)](
+                           const Err&, const std::vector<debug_ipc::Module>&) mutable {
+                  update_thread();
+                  on_paused();
+                });
+            return;
           }
+
+          update_thread();
         }
         on_paused();
       });
@@ -622,10 +649,11 @@ void ThreadImpl::UnwindWithRegisters(const unwinder::Registers& regs,
               bool should_fallback =
                   unwinder_frames.empty() ||
                   (!options.forced_unwinder && unwinder_frames.back().error.has_err()) ||
-                  (options.forced_unwinder && !weak_this->session()->is_minidump() &&
+                  (options.forced_unwinder && !weak_this->session()->is_dump() &&
                    unwinder_frames.size() == 1 && unwinder_frames.back().error.has_err());
               if (should_fallback) {
-                weak_this->SyncFramesFromTarget(options, std::move(cb));
+                weak_this->SyncFramesFromTarget(options, std::move(cb),
+                                                debug_ipc::ConvertFrames(unwinder_frames));
                 return;
               }
 
@@ -640,22 +668,39 @@ void ThreadImpl::UnwindWithRegisters(const unwinder::Registers& regs,
 }
 
 void ThreadImpl::SyncFramesFromTarget(const Stack::SyncFrameOptions& options,
-                                      fit::callback<void(const Err&)> callback) {
+                                      fit::callback<void(const Err&)> callback,
+                                      std::vector<debug_ipc::StackFrame> host_frames) {
   debug_ipc::ThreadStatusRequest request;
   request.id = {.process = process_->GetKoid(), .thread = koid_};
   request.forced_unwinder = options.forced_unwinder;
 
   session()->remote_api()->ThreadStatus(
-      request, [callback = std::move(callback), thread = weak_factory_.GetWeakPtr()](
-                   const Err& err, debug_ipc::ThreadStatusReply reply) mutable {
+      request, [callback = std::move(callback), host_frames = std::move(host_frames),
+                thread = weak_factory_.GetWeakPtr()](const Err& err,
+                                                     debug_ipc::ThreadStatusReply reply) mutable {
         if (!thread) {
           callback(Err("Thread destroyed."));
           return;
         }
 
         if (err.has_error()) {
+          // AsyncUnwind always seeds the initial kContext frame, so require > 1 frame before
+          // falling back to host_frames instead of propagating the ThreadStatus error.
+          if (host_frames.size() > 1) {
+            thread->stack_.SetFrames(debug_ipc::ThreadRecord::StackAmount::kFull, host_frames);
+            callback(Err());
+            return;
+          }
           callback(err);
           return;
+        }
+
+        // Only keep host_frames when the target still reports a stopped stack; a running or dead
+        // thread returns StackAmount::kNone and must not cache stale host frames.
+        if (reply.record.stack_amount != debug_ipc::ThreadRecord::StackAmount::kNone &&
+            host_frames.size() > reply.record.frames.size()) {
+          reply.record.stack_amount = debug_ipc::ThreadRecord::StackAmount::kFull;
+          reply.record.frames = std::move(host_frames);
         }
 
         thread->SetMetadata(reply.record);

@@ -35,7 +35,7 @@ namespace debug_ipc {
 // CURRENT_SUPPORTED_API_LEVEL is equal to the numbered API level currently represented by "NEXT".
 // If not, continue reading the comments below.
 
-constexpr uint32_t kCurrentProtocolVersion = 82;
+constexpr uint32_t kCurrentProtocolVersion = 80;
 
 // How to decide kMinimumProtocolVersion
 // -------------------------------------
@@ -737,7 +737,7 @@ struct NotifyProcessStarting {
 
 // The same Linux address space, threads and breakpoint locations continue under a new PID.
 struct NotifyProcessLeaderChanged {
-  static constexpr uint32_t kSupportedSinceVersion = 82;
+  static constexpr uint32_t kSupportedSinceVersion = 80;
   uint64_t timestamp = kTimestampDefault;
   uint64_t previous_koid = 0;
   uint64_t koid = 0;
@@ -833,9 +833,9 @@ struct NotifyModules {
   void Serialize(Serializer& ser, uint32_t ver) {
     ser | timestamp | process_koid | modules;
     if (ver >= 79)
-      ser | reset;
-    if (ver >= 81)
       ser | resume;
+    if (ver >= 80)
+      ser | reset;
   }
 };
 

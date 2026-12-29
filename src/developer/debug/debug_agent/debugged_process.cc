@@ -202,11 +202,32 @@ debug::Status DebuggedProcess::Init(DebuggedProcessCreateInfo create_info) {
   return debug::Status();
 }
 
-debug::Status DebuggedProcess::AttachNow() {
+debug::Status DebuggedProcess::AttachNow(debug_ipc::AttachConfig::Priority priority) {
   // This object should have already been initialized.
   FX_DCHECK(process_handle_);
+  FX_DCHECK(priority > debug_ipc::AttachConfig::Priority::kMinimal);
 
-  return process_handle_->Attach(this, ProcessHandle::AttachConfig());
+  if (debug::Status status = process_handle_->Attach(this, ProcessHandle::AttachConfig());
+      status.has_error()) {
+    return status;
+  }
+
+  is_weakly_attached_ = priority == debug_ipc::AttachConfig::Priority::kWeak;
+
+  // Prune threads that exited while minimally tracked (!IsAttached()) and missed
+  // ZX_EXCP_THREAD_EXITING before FinalizeProcessAttach emits NotifyModules or syncs threads.
+  for (auto it = threads_.begin(); it != threads_.end();) {
+    if (it->second->thread_handle().GetState().state == debug_ipc::ThreadRecord::State::kDead) {
+      const zx_koid_t dead_thread_koid = it->first;
+      it = threads_.erase(it);
+      SendThreadExitingNotification(dead_thread_koid);
+    } else {
+      ++it;
+    }
+  }
+
+  module_list_.Update(process_handle());
+  return debug::Status();
 }
 
 bool DebuggedProcess::IsAttached() const {
@@ -214,6 +235,14 @@ bool DebuggedProcess::IsAttached() const {
   FX_DCHECK(process_handle_);
 
   return process_handle_->IsAttached();
+}
+
+debug_ipc::AttachConfig::Priority DebuggedProcess::GetAttachPriority() const {
+  if (!IsAttached()) {
+    return debug_ipc::AttachConfig::Priority::kMinimal;
+  }
+  return is_weakly_attached_ ? debug_ipc::AttachConfig::Priority::kWeak
+                             : debug_ipc::AttachConfig::Priority::kStrong;
 }
 
 void DebuggedProcess::OnResume(const debug_ipc::ResumeRequest& request) {
@@ -805,6 +834,12 @@ void DebuggedProcess::OnThreadExiting(std::unique_ptr<ExceptionHandle> exception
   exception.reset();
 
   // Notify the client. Can't call GetThreadRecord since the thread doesn't exist any more.
+  SendThreadExitingNotification(thread_id);
+}
+
+void DebuggedProcess::SendThreadExitingNotification(zx_koid_t thread_id) {
+  if (!debug_agent_)
+    return;
   debug_ipc::NotifyThreadExiting notify;
   notify.record.id = {.process = koid(), .thread = thread_id};
   notify.record.state = debug_ipc::ThreadRecord::State::kDead;
@@ -897,7 +932,7 @@ void DebuggedProcess::InjectThreadForTest(std::unique_ptr<DebuggedThread> thread
   threads_[koid] = std::move(thread);
 }
 
-std::vector<debug_ipc::ProcessThreadId> DebuggedProcess::ClientSuspendAllThreads(
+std::vector<debug_ipc::ProcessThreadId> DebuggedProcess::BeginClientSuspendAllThreads(
     zx_koid_t except_thread) {
   DEBUG_LOG(Process) << LogPreamble(this) << "DebuggedProcess::ClientSuspendAllThreads";
   // Also suspend new threads.
@@ -918,6 +953,12 @@ std::vector<debug_ipc::ProcessThreadId> DebuggedProcess::ClientSuspendAllThreads
     }
   }
 
+  return suspended_thread_ids;
+}
+
+std::vector<debug_ipc::ProcessThreadId> DebuggedProcess::ClientSuspendAllThreads(
+    zx_koid_t except_thread) {
+  auto suspended_thread_ids = BeginClientSuspendAllThreads(except_thread);
   // Wait on the notification for each thread.
   auto deadline = DebuggedThread::DefaultSuspendDeadline();
   for (const debug_ipc::ProcessThreadId& id : suspended_thread_ids) {

@@ -99,11 +99,10 @@ dap::ResponseOrError<dap::AttachResponse> OnRequestAttach(DebugAdapterContext* c
       return err;
     }
 
-    Target* target = FindOrCreateIdleTarget(context->session()->system());
     const debug_ipc::AttachConfig::Priority priority =
         is_weak ? debug_ipc::AttachConfig::Priority::kWeak
                 : debug_ipc::AttachConfig::Priority::kStrong;
-    target->Attach(
+    context->session()->system().AttachToPid(
         koid, {.priority = priority, .target = debug_ipc::TaskType::kProcess},
         [](const fxl::WeakPtr<Target>& /*target*/, const Err& err, uint64_t /*timestamp*/) {
           if (err.has_error()) {

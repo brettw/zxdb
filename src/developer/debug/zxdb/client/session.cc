@@ -45,6 +45,9 @@
 #include "src/developer/debug/zxdb/client/tracepoint.h"
 #include "src/developer/debug/zxdb/client/tracepoint_capture.h"
 #include "src/developer/debug/zxdb/client/tracepoint_spec.h"
+#include "src/developer/debug/zxdb/client/zxdump_loader.h"
+#include "src/developer/debug/zxdb/client/zxdump_preparer.h"
+#include "src/developer/debug/zxdb/client/zxdump_remote_api.h"
 #include "src/developer/debug/zxdb/common/join_callbacks.h"
 #include "src/developer/debug/zxdb/common/string_util.h"
 #include "src/lib/fxl/memory/ref_counted.h"
@@ -53,6 +56,12 @@
 namespace zxdb {
 
 namespace {
+
+// Reports a failed "opendump" asynchronously, like a successful open.
+void PostOpenError(fit::callback<void(const Err&)> callback, const Err& err) {
+  debug::MessageLoop::Current()->PostTask(
+      FROM_HERE, [callback = std::move(callback), err] mutable { callback(err); });
+}
 
 // Remove conditional and no-sop breakpoints from stop_info; return whether we'll need to skip this
 // stop_info and continue execution, which happens when the exception is a breakpoint one and all
@@ -563,7 +572,7 @@ bool Session::ConnectCanProceed(fit::callback<void(const Err&)>& callback, bool 
     err = Err("A connection is already pending.");
   } else if (opening_dump && IsConnected()) {
     err = Err("Cannot open a dump while connected. Use \"disconnect\" first.");
-  } else if (opening_dump && is_minidump_) {
+  } else if (opening_dump && is_dump()) {
     err = Err("A dump file is currently open.");
   }
 
@@ -591,7 +600,7 @@ void Session::Connect(const SessionConnectionInfo& info, fit::callback<void(cons
     return;
   }
 
-  if (IsConnected() || is_minidump_)
+  if (IsConnected() || is_dump())
     Disconnect();
   if (!info.host.empty())
     last_connection_ = info;
@@ -633,18 +642,22 @@ Err Session::SetArch(debug::Arch arch, debug::Platform platform, uint64_t page_s
   return arch_err;
 }
 
-void Session::OpenMinidump(const std::string& path, fit::callback<void(const Err&)> callback) {
+void Session::OpenDump(const std::string& path, fit::callback<void(const Err&)> callback) {
   if (!ConnectCanProceed(callback, true)) {
+    return;
+  }
+
+  // Zircon core dumps (zxdump process dumps and job archives) have their own backend. Everything
+  // else goes to the Crashpad minidump backend.
+  if (IsZxdumpFile(path)) {
+    OpenZxdump(path, std::move(callback));
     return;
   }
 
   auto minidump_remote_api = std::make_unique<MinidumpRemoteAPI>(this);
   auto minidump = reinterpret_cast<MinidumpRemoteAPI*>(minidump_remote_api.get());
-  Err err = minidump->Open(path);
-
-  if (err.has_error()) {
-    debug::MessageLoop::Current()->PostTask(
-        FROM_HERE, [callback = std::move(callback), err]() mutable { callback(err); });
+  if (Err err = minidump->Open(path); err.has_error()) {
+    PostOpenError(std::move(callback), err);
     return;
   }
 
@@ -653,8 +666,8 @@ void Session::OpenMinidump(const std::string& path, fit::callback<void(const Err
   // weird state where the user then has to issue "disconnect" before another "opendump" can be
   // completed.
   remote_api_ = std::move(minidump_remote_api);
-  is_minidump_ = true;
-  minidump_path_ = path;
+  dump_type_ = DumpType::kMinidump;
+  dump_path_ = path;
 
   // We need to "connect" to the |MinidumpRemoteAPI| instance before attaching to the process(es) in
   // the core file in order to properly populate the architecture information in time to print it to
@@ -665,6 +678,38 @@ void Session::OpenMinidump(const std::string& path, fit::callback<void(const Err
   system().GetTargets()[0]->Attach(
       minidump->ProcessID(), debug_ipc::AttachConfig(),
       [](fxl::WeakPtr<Target> target, const Err&, uint64_t timestamp) {});
+}
+
+void Session::OpenZxdump(const std::string& path, fit::callback<void(const Err&)> callback) {
+  auto zxdump_remote_api = std::make_unique<ZxdumpRemoteAPI>(this);
+  if (Err err = zxdump_remote_api->Open(path); err.has_error()) {
+    PostOpenError(std::move(callback), err);
+    return;
+  }
+  FinishOpenZxdump(std::move(zxdump_remote_api), path, std::move(callback));
+}
+
+void Session::FinishOpenZxdump(std::unique_ptr<ZxdumpRemoteAPI> zxdump_remote_api,
+                               const std::string& path, fit::callback<void(const Err&)> callback) {
+  ZxdumpRemoteAPI* zxdump = zxdump_remote_api.get();
+
+  // As for minidumps, set the session state only after the dump opened so that a failed
+  // "opendump" leaves the session usable.
+  remote_api_ = std::move(zxdump_remote_api);
+  dump_type_ = DumpType::kZxdump;
+  dump_path_ = path;
+
+  // The hello reply carries the architecture, which must be known before the attach below
+  // decodes thread state and exceptions.
+  SendLocalHello(std::move(callback));
+
+  // A single-process dump attaches its process. A job archive attaches none: the developer lists
+  // processes with "ps" and picks them with "attach".
+  if (std::optional<uint64_t> koid = zxdump->DefaultAttachKoid()) {
+    system().GetTargets()[0]->Attach(
+        *koid, debug_ipc::AttachConfig(),
+        [](const fxl::WeakPtr<Target>& target, const Err&, uint64_t timestamp) {});
+  }
 }
 
 Err Session::Disconnect() {
@@ -679,12 +724,12 @@ Err Session::Disconnect() {
 }
 
 bool Session::ClearConnectionData() {
-  if (!IsConnected() && !is_minidump_)
+  if (!IsConnected() && !is_dump())
     return false;
 
-  if (is_minidump_) {
-    is_minidump_ = false;
-    minidump_path_.clear();
+  if (is_dump()) {
+    dump_type_ = DumpType::kNone;
+    dump_path_.clear();
     remote_api_ = std::make_unique<RemoteAPIImpl>(this);
   }
   connection_storage_.reset();
@@ -737,8 +782,17 @@ void Session::HandleException(ThreadImpl* thread, const debug_ipc::NotifyExcepti
 
   // First update the thread state so the breakpoint code can query it. This should not issue any
   // notifications.
-  if (settings.set_metadata)
+  if (settings.set_metadata) {
     thread->SetMetadata(notify.thread, settings.skip_metadata_frames);
+    for (const auto& record : notify.other_affected_threads) {
+      if (record.id == notify.thread.id) {
+        continue;
+      }
+      if (ThreadImpl* affected_thread = ThreadImplFromKoid(record.id)) {
+        affected_thread->SetMetadata(record);
+      }
+    }
+  }
 
   // The breakpoints that were hit to pass to the thread stop handler.
   StopInfo info;
@@ -985,9 +1039,13 @@ void Session::DispatchNotifyProcessStarting(const debug_ipc::NotifyProcessStarti
   auto start_type = notify.type == debug_ipc::NotifyProcessStarting::Type::kAttach
                         ? Process::StartType::kAttach
                         : Process::StartType::kLaunch;
+  const debug_ipc::AttachConfig::Priority attach_priority =
+      notify.attach_config.target == debug_ipc::TaskType::kJob
+          ? debug_ipc::AttachConfig::Priority::kMinimal
+          : notify.attach_config.priority;
 
   found_target->CreateProcess(start_type, notify.koid, notify.name, notify.timestamp,
-                              notify.components, notify.shared_address_space);
+                              notify.components, notify.shared_address_space, attach_priority);
 
   auto have_any_matching_filter = std::ranges::any_of(
       notify.filter_ids, [&](const auto& filter_id) { return system().GetFilterForId(filter_id); });
@@ -1136,7 +1194,7 @@ Err Session::ResolvePendingConnection(const SessionConnectionInfo& info,
 void Session::SendLocalHello(fit::callback<void(const Err&)> cb) {
   // In order to use the RemoteAPI wrappers, we need to manually set the version first. This is
   // OK since we know the connection is to our same build (either to the built-in debug_agent or to
-  // the minidump backend) and has the same version.
+  // a dump backend) and has the same version.
   ipc_version_ = debug_ipc::kCurrentProtocolVersion;
   remote_api_->SetVersion(debug_ipc::kCurrentProtocolVersion);
   remote_api_->Hello(debug_ipc::HelloRequest{.version = debug_ipc::kCurrentProtocolVersion},
@@ -1173,6 +1231,21 @@ Err Session::HandleHelloReply(const debug_ipc::HelloReply& reply) {
   return SetArch(reply.arch, reply.platform, reply.page_size);
 }
 
+SessionConnected::RemoteType Session::GetAnalyticsRemoteType() const {
+  // Check for a dump first: opening a dump also sets System::Where to local, and a dump must not
+  // count as a locally running DebugAgent.
+  switch (dump_type_) {
+    case DumpType::kMinidump:
+      return SessionConnected::RemoteType::kMinidump;
+    case DumpType::kZxdump:
+      return SessionConnected::RemoteType::kZxdump;
+    case DumpType::kNone:
+      break;
+  }
+  return system_.where() == System::Where::kLocal ? SessionConnected::RemoteType::kLocalAgent
+                                                  : SessionConnected::RemoteType::kRemoteAgent;
+}
+
 void Session::SyncAgentStatus() {
   remote_api()->Status(
       debug_ipc::StatusRequest{},
@@ -1188,8 +1261,7 @@ void Session::SyncAgentStatus() {
         // This code path is called by all entrypoints, whether we are connected to a remote or
         // local DebugAgent or using alternative RemoteAPI implementations (e.g. minidumps or other
         // offline debugging). If we've gotten here, we are connected and in a good state.
-        analytics_reporter_.ReportSessionConnected(is_minidump_,
-                                                   system_.where() == System::Where::kLocal);
+        analytics_reporter_.ReportSessionConnected(GetAnalyticsRemoteType());
 
         if (!reply.filters.empty()) {
           for (auto& remote_filter : reply.filters) {

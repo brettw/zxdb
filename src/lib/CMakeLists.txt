@@ -88,9 +88,6 @@ target_link_libraries(uuid PUBLIC fxl)
 add_library(line_input STATIC line_input/line_input.cc line_input/modal_line_input.cc)
 target_link_libraries(line_input PUBLIC fit syslog fxl)
 add_library(unwinder STATIC
-  unwinder/arm_ehabi_module.cc
-  unwinder/arm_ehabi_parser.cc
-  unwinder/arm_ehabi_unwinder.cc
   unwinder/cfi_module.cc
   unwinder/cfi_parser.cc
   unwinder/cfi_unwinder.cc
@@ -110,7 +107,7 @@ add_library(unwinder STATIC
   unwinder/unwind.cc
   unwinder/unwinder_base.cc
 )
-target_link_libraries(unwinder PUBLIC fit safemath fuchsia_headers gtest_headers)
+target_link_libraries(unwinder PUBLIC fit safemath fuchsia_headers)
 add_library(analytics STATIC
   analytics/cpp/core_dev_tools/analytics_executor.cc
   analytics/cpp/core_dev_tools/analytics_internal.cc
@@ -128,3 +125,28 @@ add_library(analytics STATIC
   analytics/cpp/metric_properties/optional_path.cc
 )
 target_link_libraries(analytics PUBLIC zxdb_common uuid cmdline files fxl rapidjson)
+
+add_library(elfldltl INTERFACE)
+target_include_directories(elfldltl INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/elfldltl/include")
+target_link_libraries(elfldltl INTERFACE fit stdcompat)
+
+add_library(zircon_assert STATIC zircon-assert/zx_panic_libc.cc)
+target_link_libraries(zircon_assert PUBLIC zircon_headers)
+
+add_library(zxdump STATIC
+  zxdump/buffer-impl.cc
+  zxdump/dump-file-mmap.cc
+  zxdump/dump-file-stdio.cc
+  zxdump/dump-file-zstd.cc
+  zxdump/dump-file.cc
+  zxdump/elf-search.cc
+  zxdump/error.cc
+  zxdump/not-fuchsia.cc
+  zxdump/read-memory-string.cc
+  zxdump/read-memory.cc
+  zxdump/read.cc
+  zxdump/task.cc
+)
+target_include_directories(zxdump PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/zxdump/include")
+target_compile_definitions(zxdump PRIVATE ZSTD_STATIC_LINKING_ONLY)
+target_link_libraries(zxdump PUBLIC elfldltl fit fbl zx_result zircon_headers PRIVATE rapidjson zstd zircon_assert)

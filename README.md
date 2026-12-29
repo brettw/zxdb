@@ -2,7 +2,7 @@
 
 This repository builds the Fuchsia debugger as a standalone Linux executable for x86-64
 and little-endian arm64. It includes the console, Debug Adapter Protocol (DAP) server, ELF/DWARF
-symbols, expression evaluation, symbol downloads, and minidump reading.
+symbols, expression evaluation, symbol downloads, and dump reading.
 
 zxdb reads DWARF from ELF executables, shared libraries, and separate debug
 files, including `.dwo` and `.dwp`. The loader accepts little-endian ELF32 and ELF64.
@@ -41,7 +41,9 @@ On both supported architectures, zxdb starts the built-in local agent by default
 program and arguments for `run`, use `./build/zxdb -- /path/to/program arg`.
 Use `--no-local` to start disconnected, `--connect=host:port` or
 `--unix-connect=path` for a remote agent, and `--core=file` to open a dump.
-Only local mode accepts positional program arguments.
+The dump reader accepts Crashpad minidumps, Zircon process dumps, and Zircon job archives,
+including zstd-compressed Zircon dumps. A single-process dump attaches automatically.
+For a job archive, use `ps` and then `attach <koid>`. Only local mode accepts positional program arguments.
 
 In the console, `connect` replaces the current connection or dump. It asks
 before detaching processes. Use `connect -f` to skip confirmation.

@@ -551,4 +551,241 @@ TEST_F(ThreadImplTest, FutureThreadController) {
   EXPECT_TRUE(thread_observer.got_stopped());
 }
 
+TEST_F(ThreadImplTest, SyncFramesFromTargetKeepsDeeperHostFrames) {
+  constexpr uint64_t kProcessKoid = 1234;
+  InjectProcessWithModule(kProcessKoid);
+  constexpr uint64_t kThreadKoid = 5678;
+  ThreadImpl* thread = static_cast<ThreadImpl*>(InjectThread(kProcessKoid, kThreadKoid));
+
+  // Case 1: Host frames (2) deeper than target reply (1, kMinimal) -> keep host frames and
+  // promote stack_amount to kFull.
+  debug_ipc::ThreadStatusReply short_reply;
+  short_reply.record.id = {.process = kProcessKoid, .thread = kThreadKoid};
+  short_reply.record.state = debug_ipc::ThreadRecord::State::kBlocked;
+  short_reply.record.stack_amount = debug_ipc::ThreadRecord::StackAmount::kMinimal;
+  short_reply.record.frames.emplace_back(0xAAAA, 0x1000);
+  mock_remote_api()->set_thread_status_reply(short_reply);
+
+  std::vector<debug_ipc::StackFrame> host_frames = {
+      debug_ipc::StackFrame(0x1111, 0x2000),
+      debug_ipc::StackFrame(0x2222, 0x2100),
+  };
+  Err err;
+  thread->SyncFramesFromTarget(
+      {},
+      [&err](const Err& e) {
+        err = e;
+        debug::MessageLoop::Current()->QuitNow();
+      },
+      host_frames);
+  loop().Run();
+
+  EXPECT_FALSE(err.has_error());
+  EXPECT_TRUE(thread->GetStack().has_all_frames());
+  ASSERT_EQ(2u, thread->GetStack().size());
+  EXPECT_EQ(0x1111u, thread->GetStack()[0]->GetAddress());
+  EXPECT_EQ(0x2222u, thread->GetStack()[1]->GetAddress());
+
+  // Case 2: Target reply (3) deeper than host frames (1) -> use target frames.
+  debug_ipc::ThreadStatusReply deep_reply;
+  deep_reply.record.id = {.process = kProcessKoid, .thread = kThreadKoid};
+  deep_reply.record.state = debug_ipc::ThreadRecord::State::kBlocked;
+  deep_reply.record.stack_amount = debug_ipc::ThreadRecord::StackAmount::kFull;
+  deep_reply.record.frames.emplace_back(0x3333, 0x3000);
+  deep_reply.record.frames.emplace_back(0x4444, 0x3100);
+  deep_reply.record.frames.emplace_back(0x5555, 0x3200);
+  mock_remote_api()->set_thread_status_reply(deep_reply);
+
+  thread->SyncFramesFromTarget({},
+                               [&err](const Err& e) {
+                                 err = e;
+                                 debug::MessageLoop::Current()->QuitNow();
+                               },
+                               {debug_ipc::StackFrame(0x1111, 0x2000)});
+  loop().Run();
+
+  EXPECT_FALSE(err.has_error());
+  EXPECT_TRUE(thread->GetStack().has_all_frames());
+  ASSERT_EQ(3u, thread->GetStack().size());
+  EXPECT_EQ(0x3333u, thread->GetStack()[0]->GetAddress());
+  EXPECT_EQ(0x4444u, thread->GetStack()[1]->GetAddress());
+  EXPECT_EQ(0x5555u, thread->GetStack()[2]->GetAddress());
+
+  // Case 3: Running thread (StackAmount::kNone) must not cache stale host frames.
+  debug_ipc::ThreadStatusReply running_reply;
+  running_reply.record.id = {.process = kProcessKoid, .thread = kThreadKoid};
+  running_reply.record.state = debug_ipc::ThreadRecord::State::kRunning;
+  running_reply.record.stack_amount = debug_ipc::ThreadRecord::StackAmount::kNone;
+  mock_remote_api()->set_thread_status_reply(running_reply);
+
+  thread->SyncFramesFromTarget(
+      {},
+      [&err](const Err& e) {
+        err = e;
+        debug::MessageLoop::Current()->QuitNow();
+      },
+      host_frames);
+  loop().Run();
+
+  EXPECT_FALSE(err.has_error());
+  EXPECT_FALSE(thread->GetStack().has_all_frames());
+  EXPECT_EQ(0u, thread->GetStack().size());
+}
+
+namespace {
+
+class ErrorThreadStatusRemoteAPI : public MockRemoteAPI {
+ public:
+  void ThreadStatus(const debug_ipc::ThreadStatusRequest& request,
+                    fit::callback<void(const Err&, debug_ipc::ThreadStatusReply)> cb) override {
+    debug::MessageLoop::Current()->PostTask(
+        FROM_HERE, [cb = std::move(cb)] mutable { cb(Err("status failed"), {}); });
+  }
+};
+
+class ThreadImplErrorFallbackTest : public RemoteAPITest {
+ protected:
+  std::unique_ptr<RemoteAPI> GetRemoteAPIImpl() override {
+    return std::make_unique<ErrorThreadStatusRemoteAPI>();
+  }
+};
+
+}  // namespace
+
+TEST_F(ThreadImplErrorFallbackTest, SyncFramesFromTargetOnError) {
+  constexpr uint64_t kProcessKoid = 1234;
+  InjectProcessWithModule(kProcessKoid);
+  constexpr uint64_t kThreadKoid = 5678;
+  ThreadImpl* thread = static_cast<ThreadImpl*>(InjectThread(kProcessKoid, kThreadKoid));
+
+  // Single kContext frame (host unwinder failed at frame 0) must propagate the ThreadStatus error.
+  Err err;
+  thread->SyncFramesFromTarget({},
+                               [&err](const Err& e) {
+                                 err = e;
+                                 debug::MessageLoop::Current()->QuitNow();
+                               },
+                               {debug_ipc::StackFrame(0x1111, 0x2000)});
+  loop().Run();
+
+  EXPECT_TRUE(err.has_error());
+  EXPECT_FALSE(thread->GetStack().has_all_frames());
+
+  // Unwound host frames (> 1 frame) are preserved when ThreadStatus returns an error.
+  thread->SyncFramesFromTarget(
+      {},
+      [&err](const Err& e) {
+        err = e;
+        debug::MessageLoop::Current()->QuitNow();
+      },
+      {debug_ipc::StackFrame(0x1111, 0x2000), debug_ipc::StackFrame(0x2222, 0x2100)});
+  loop().Run();
+
+  EXPECT_FALSE(err.has_error());
+  EXPECT_TRUE(thread->GetStack().has_all_frames());
+  ASSERT_EQ(2u, thread->GetStack().size());
+  EXPECT_EQ(0x1111u, thread->GetStack()[0]->GetAddress());
+  EXPECT_EQ(0x2222u, thread->GetStack()[1]->GetAddress());
+}
+
+namespace {
+
+class PauseTrackingRemoteAPI : public MockRemoteAPI {
+ public:
+  int pause_count() const { return pause_count_; }
+  int modules_count() const { return modules_count_; }
+
+  void Pause(const debug_ipc::PauseRequest& request,
+             fit::callback<void(const Err&, debug_ipc::PauseReply)> cb) override {
+    pause_count_++;
+    MockRemoteAPI::Pause(request, std::move(cb));
+  }
+
+  void Modules(const debug_ipc::ModulesRequest& request,
+               fit::callback<void(const Err&, debug_ipc::ModulesReply)> cb) override {
+    modules_count_++;
+    debug_ipc::ModulesReply reply;
+    debug_ipc::Module mod;
+    mod.name = "test.so";
+    mod.base = 0x10000;
+    mod.build_id = "deadbeef";
+    reply.modules.push_back(std::move(mod));
+    debug::MessageLoop::Current()->PostTask(
+        FROM_HERE,
+        [cb = std::move(cb), reply = std::move(reply)] mutable { cb(Err(), std::move(reply)); });
+  }
+
+ private:
+  int pause_count_ = 0;
+  int modules_count_ = 0;
+};
+
+class ThreadImplPauseTest : public RemoteAPITest {
+ public:
+  PauseTrackingRemoteAPI& tracking_remote_api() { return *tracking_remote_api_; }
+
+ protected:
+  std::unique_ptr<RemoteAPI> GetRemoteAPIImpl() override {
+    auto api = std::make_unique<PauseTrackingRemoteAPI>();
+    tracking_remote_api_ = api.get();
+    return api;
+  }
+
+ private:
+  PauseTrackingRemoteAPI* tracking_remote_api_ = nullptr;
+};
+
+TEST_F(ThreadImplPauseTest, PauseSyncsModulesWhenSymbolsNotLoaded) {
+  constexpr uint64_t kProcessKoid = 1234;
+  constexpr uint64_t kThreadKoid = 5678;
+  Process* process = InjectProcess(kProcessKoid);
+  Thread* thread = InjectThread(kProcessKoid, kThreadKoid);
+  EXPECT_FALSE(process->HasLoadedSymbols());
+
+  debug_ipc::PauseReply reply;
+  debug_ipc::ThreadRecord record;
+  record.id = {.process = kProcessKoid, .thread = kThreadKoid};
+  record.state = debug_ipc::ThreadRecord::State::kSuspended;
+  record.frames.emplace_back(0x10040, 0x7000);
+  reply.threads.push_back(std::move(record));
+  tracking_remote_api().set_pause_reply(reply);
+
+  bool paused = false;
+  thread->Pause([&paused] { paused = true; });
+  loop().RunUntilNoTasks();
+
+  EXPECT_TRUE(paused);
+  EXPECT_EQ(tracking_remote_api().pause_count(), 1);
+  EXPECT_EQ(tracking_remote_api().modules_count(), 1);
+  EXPECT_TRUE(process->HasLoadedSymbols());
+  EXPECT_EQ(thread->GetState(), debug_ipc::ThreadRecord::State::kSuspended);
+  EXPECT_EQ(thread->GetStack().size(), 1u);
+}
+
+TEST_F(ThreadImplPauseTest, PauseAlreadyStoppedSkipsRemoteAndPreservesFrames) {
+  constexpr uint64_t kProcessKoid = 1234;
+  constexpr uint64_t kThreadKoid = 5678;
+  InjectProcessWithModule(kProcessKoid);
+  debug_ipc::NotifyThreadStarting notify;
+  notify.record.id = {.process = kProcessKoid, .thread = kThreadKoid};
+  notify.record.state = debug_ipc::ThreadRecord::State::kCoreDump;
+  notify.record.frames.emplace_back(0x10040, 0x7000);
+  session().DispatchNotifyThreadStarting(notify);
+
+  Process* process = session().system().ProcessFromKoid(kProcessKoid);
+  ASSERT_NE(process, nullptr);
+  Thread* thread = process->GetThreadFromKoid(kThreadKoid);
+  ASSERT_NE(thread, nullptr);
+  ASSERT_EQ(thread->GetStack().size(), 1u);
+
+  bool paused = false;
+  thread->Pause([&paused] { paused = true; });
+  loop().RunUntilNoTasks();
+
+  EXPECT_TRUE(paused);
+  EXPECT_EQ(tracking_remote_api().pause_count(), 0);
+  EXPECT_EQ(thread->GetStack().size(), 1u);
+}
+
+}  // namespace
 }  // namespace zxdb

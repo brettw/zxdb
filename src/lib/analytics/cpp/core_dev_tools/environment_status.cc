@@ -4,6 +4,7 @@
 
 #include "environment_status.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -34,6 +35,18 @@ constexpr BotInfo kBotEnvironments[] = {{"TEST_ONLY_ENV", "test-only"},
 // TODO(fxr/126204): Remove this when better alternative is available
 constexpr BotInfo kBotBuilder{"USER", "builder"};
 
+// Environment variables that AI agents set for the tools they invoke. The names come from the Fuchsia
+// tools/devshell/lib/agents.txt and agent_session_ids.txt lists.
+constexpr const char* kAgentEnvironments[] = {
+    "ANTIGRAVITY_AGENT",
+    "GEMINI_CLI",
+    "ANTIGRAVITY_EDITOR_APP_ROOT",
+    "CLAUDECODE",
+    "FFX_AGENT_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CLAUDE_CODE_SESSION_ID",
+};
+
 }  // namespace
 
 bool IsRunByBot() { return GetBotInfo().IsRunByBot(); }
@@ -52,6 +65,13 @@ BotInfo GetBotInfo() {
   }
 
   return {};
+}
+
+bool IsRunByAgent() {
+  return std::ranges::any_of(kAgentEnvironments, [](const char* name) {
+    const char* value = std::getenv(name);
+    return value && value[0] != '\0';
+  });
 }
 
 bool BotInfo::IsRunByBot() const { return environment != nullptr; }

@@ -37,7 +37,7 @@ using container_compatible_range_t =
 
 [[noreturn]] inline void throw_abort_out_of_range() {
 #if __cpp_exceptions
-  throw std::out_of_range();
+  throw std::out_of_range("inplace_vector index");
 #else
   __builtin_abort();
 #endif

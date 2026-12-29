@@ -343,6 +343,9 @@ Callers and implementations must preserve these invariants:
   length by subtraction before they add it, and their memory use must stay
   in proportion to the input. Don't reserve memory from a count in the data.
   See "Malformed input" in `line_tables.md`.
+- For a standalone binary with a usable `.debug_names` index, the debugger
+  initially indexes source files and builds the full DIE index on demand.
+  Split DWARF uses the full index to associate skeletons with companion units.
 - When `.debug_names` has no readable contribution or `force_slow_index`
   is set, `ModuleSymbolsImpl` uses the full-DIE `Index`.
 

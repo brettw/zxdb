@@ -2,7 +2,7 @@
 
 Source: Fuchsia `sdk/lib/stdcompat`
 
-Revision: `d6be97150582a56d5b731e686ad507dd17686b00`
+Revision: `035cd9a3f29aa16d5d13c9b3b128427769d4344f`
 
 Only the files needed by the standalone host build are imported.
-Imported source files are unchanged. See `LICENSE`.
+The inplace-vector bounds error supplies a message for libstdc++ compatibility. See `LICENSE`.

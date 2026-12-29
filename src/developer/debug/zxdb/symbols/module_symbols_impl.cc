@@ -26,6 +26,7 @@
 #include "src/developer/debug/zxdb/symbols/dwarf_expr_eval.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_symbol_factory.h"
 #include "src/developer/debug/zxdb/symbols/dwarf_unit.h"
+#include "src/developer/debug/zxdb/common/worker_pool.h"
 #include "src/developer/debug/zxdb/symbols/elf_symbol.h"
 #include "src/developer/debug/zxdb/symbols/file_line.h"
 #include "src/developer/debug/zxdb/symbols/find_line.h"
@@ -278,7 +279,9 @@ ModuleSymbolStatus ModuleSymbolsImpl::GetStatus() const {
   status.build_id = binary_->GetBuildID();
   status.base = 0;               // We don't know this, only ProcessSymbols does.
   status.symbols_loaded = true;  // Since this instance exists at all.
-  status.functions_indexed = index_->CountSymbolsIndexed();
+  status.functions_indexed = source_only_index_ && !force_slow_index_
+                                 ? binary_->GetDebugNames()->name_count()
+                                 : GetIndex().CountSymbolsIndexed();
   status.files_indexed = index_->files_indexed();
   status.symbol_file = binary_->GetName();
   return status;
@@ -408,7 +411,7 @@ std::vector<fxl::RefPtr<Function>> ModuleSymbolsImpl::GetMainFunctions() const {
   }
 
   std::vector<fxl::RefPtr<Function>> result;
-  for (const auto& ref : index_->main_functions()) {
+  for (const auto& ref : GetIndex().main_functions()) {
     auto symbol_ref = IndexSymbolRefToSymbol(ref);
     const Function* func = symbol_ref.Get()->As<Function>();
     if (func)
@@ -417,7 +420,20 @@ std::vector<fxl::RefPtr<Function>> ModuleSymbolsImpl::GetMainFunctions() const {
   return result;
 }
 
-const Index& ModuleSymbolsImpl::GetIndex() const { return *index_; }
+const Index& ModuleSymbolsImpl::GetIndex() const {
+  if (!source_only_index_)
+    return *index_;
+  // The standalone debugger also indexes function spellings and type specifications.
+  // Build those tables on demand when a caller needs a full index.
+  std::call_once(build_full_index_, [this] {
+    WorkerPool pool;
+    full_index_ = std::make_unique<Index>(function_name_parser_);
+    auto phase = binary_->BeginIndexing();
+    full_index_->CreateIndex(pool, *binary_, IndexNode::SymbolRef::kMainBinary);
+    full_index_->Finalize();
+  });
+  return *full_index_;
+}
 
 bool ModuleSymbolsImpl::HasDebugNames() const { return GetDebugNames() != nullptr; }
 
@@ -563,7 +579,7 @@ std::vector<Location> ModuleSymbolsImpl::ResolveSymbolInputLocation(
   if (HasDebugNames()) {
     symbols = FindDebugNamesSymbols(symbol_to_find);
   } else {
-    for (const auto& ref : index_->FindExact(symbol_to_find))
+    for (const auto& ref : GetIndex().FindExact(symbol_to_find))
       symbols.push_back(IndexSymbolRefToSymbol(ref));
   }
   symbol_to_find.set_qualification(IdentifierQualification::kGlobal);
@@ -571,13 +587,15 @@ std::vector<Location> ModuleSymbolsImpl::ResolveSymbolInputLocation(
 }
 
 const FunctionNameIndex& ModuleSymbolsImpl::GetFunctionNames() const {
-  std::call_once(index_elf_functions_, [this] {
+  GetIndex();
+  Index& index = full_index_ ? *full_index_ : *index_;
+  std::call_once(index_elf_functions_, [this, &index] {
     for (const auto* record : elf_addresses_) {
       if (record->is_function)
-        index_->function_names().AddLinkageName(record->linkage_name.c_str(), record);
+        index.function_names().AddLinkageName(record->linkage_name.c_str(), record);
     }
   });
-  return index_->function_names();
+  return index.function_names();
 }
 
 std::vector<Location> ModuleSymbolsImpl::ResolveNamedSymbols(
@@ -1173,6 +1191,24 @@ Location ModuleSymbolsImpl::MakeElfSymbolLocation(const SymbolContext& symbol_co
 }
 
 void ModuleSymbolsImpl::CreateIndex(WorkerPool& pool) {
+  if (auto* names = GetDebugNames(); names && names->error().ok() && !binary_->GetDWOUnitCount()) {
+    // Split units need their skeleton-to-companion mapping before name lookups.
+    bool standalone = true;
+    for (uint32_t i = 0; i < binary_->GetNormalUnitCount(); ++i) {
+      const auto& unit = binary_->GetUnitContext(UnitIndex(false, i));
+      if (unit.has_error() || unit.value()->is_skeleton()) {
+        standalone = false;
+        break;
+      }
+    }
+    if (standalone) {
+      index_->IndexSourceFiles(*binary_);
+      binary_->ClearDwarfCaches();
+      source_only_index_ = true;
+      return;
+    }
+  }
+
   // Create the index for the main binary.
   //
   // We could consider creating a new binary/object file just for indexing. The indexing will page

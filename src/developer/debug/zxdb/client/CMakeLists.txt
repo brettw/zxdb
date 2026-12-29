@@ -24,6 +24,11 @@ add_library(zxdb_client STATIC
   exception_settings.cc
   execution_scope.cc
   fdf_dispatcher_task_provider.cc
+  zxdump_loader.cc
+  zxdump_memory.cc
+  zxdump_preparer.cc
+  zxdump_remote_api.cc
+  zxdump_thread_state.cc
   file_memory_region.cc
   filter.cc
   finish_physical_frame_thread_controller.cc
@@ -80,3 +85,5 @@ target_link_libraries(zxdb_client
 )
 target_sources(zxdb_client PRIVATE minidump_memory.cc minidump_remote_api.cc)
 target_link_libraries(zxdb_client PUBLIC crashpad)
+
+target_link_libraries(zxdb_client PUBLIC zxdump)
