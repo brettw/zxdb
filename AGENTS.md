@@ -7,6 +7,18 @@ including `.dwo` and `.dwp`. It does not support bare relocatable object files
 (`.o` files or `ld -r` output). An object with more than one section of the same
 DWARF kind fails to load with an error that names the section.
 
+## Differences from Fuchsia
+
+Keep [docs/fuchsia_differences.md](docs/fuchsia_differences.md) up to date
+when a bug fix, feature, or significant performance improvement changes how
+standalone zxdb differs from Fuchsia. During Fuchsia syncs, remove changes
+that upstream has adopted and narrow entries that now apply only in part.
+
+Use the core or Linux section according to the affected target. Briefly
+describe the behavior and include a commit ID, symbol name, or regression
+test that helps a porter find the change. Avoid transient implementation
+details and minor startup defaults.
+
 ## Imported Fuchsia libraries
 
 - Place support libraries imported from Fuchsia under `src/lib/`.
