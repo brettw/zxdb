@@ -9,6 +9,8 @@ files, including `.dwo` and `.dwp`. The loader accepts little-endian ELF32 and E
 It supports zlib and zstd compression with `SHF_COMPRESSED`. Link relocatable
 objects before loading their symbols.
 
+See [Differences from Fuchsia zxdb](docs/fuchsia_differences.md) for a summary of changes in this fork.
+
 ## System packages
 
 On Debian 13, install all required packages with:
