@@ -64,6 +64,11 @@ foreach(disposition IN ITEMS default ignored)
     ENVIRONMENT FUCHSIA_ANALYTICS_DISABLED=1 TIMEOUT 45 LABELS integration)
 endforeach()
 
+# Manual test for automatic attachment across two generations of forks.
+add_executable(linux_fork_inferior linux_fork_inferior.cc)
+target_compile_options(linux_fork_inferior PRIVATE -O0 -g -fno-omit-frame-pointer)
+target_link_options(linux_fork_inferior PRIVATE -Wl,--build-id)
+
 add_executable(linux_lifecycle_inferior linux_lifecycle_inferior.cc)
 target_link_libraries(linux_lifecycle_inferior PRIVATE pthread ${CMAKE_DL_LIBS})
 target_compile_options(linux_lifecycle_inferior PRIVATE -O0 -g -gdwarf-4 -fno-pie)
